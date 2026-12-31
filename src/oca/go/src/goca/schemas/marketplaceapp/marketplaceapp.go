@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -19,7 +19,6 @@ package marketplaceapp
 import (
 	"encoding/xml"
 
-	dyn "github.com/OpenNebula/one/src/oca/go/src/goca/dynamic"
 	"github.com/OpenNebula/one/src/oca/go/src/goca/schemas/shared"
 )
 
@@ -52,7 +51,7 @@ type MarketPlaceApp struct {
 	AppTemplate64 string              `xml:"APPTEMPLATE64,omitempty"`
 	MarketPlaceID *int                `xml:"MARKETPLACE_ID,omitempty"`
 	MarketPlace   string              `xml:"MARKETPLACE,omitempty"`
-	State         int                 `xml:"STATE,omitempty"`
+	StateRaw      int                 `xml:"STATE,omitempty"`
 	Type          int                 `xml:"TYPE,omitempty"`
-	Template      dyn.Template        `xml:"TEMPLATE"`
+	Template      Template            `xml:"TEMPLATE"`
 }

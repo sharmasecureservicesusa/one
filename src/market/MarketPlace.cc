@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -28,19 +28,20 @@ using namespace std;
 /* ************************************************************************ */
 
 MarketPlace::MarketPlace(
-    int                   uid,
-    int                   gid,
-    const std::string&    uname,
-    const std::string&    gname,
-    int                   umask,
-    unique_ptr<MarketPlaceTemplate> mp_template):
-        PoolObjectSQL(-1, MARKETPLACE, "", uid, gid, uname, gname, one_db::mp_table),
-        market_mad(""),
-        total_mb(0),
-        free_mb(0),
-        used_mb(0),
-        zone_id(-1),
-        marketapps("MARKETPLACEAPPS")
+        int                   uid,
+        int                   gid,
+        const std::string&    uname,
+        const std::string&    gname,
+        int                   umask,
+        unique_ptr<MarketPlaceTemplate> mp_template):
+    PoolObjectSQL(-1, MARKETPLACE, "", uid, gid, uname, gname, one_db::mp_table),
+    state(ENABLED),
+    market_mad(""),
+    total_mb(0),
+    free_mb(0),
+    used_mb(0),
+    zone_id(-1),
+    marketapps("MARKETPLACEAPPS")
 {
     if (mp_template)
     {
@@ -118,7 +119,10 @@ error_common:
 
 int MarketPlace::parse_template(string& error_str)
 {
-	//MarketPlacePool::allocate checks NAME & ZONE_ID
+    string state_str;
+    MarketPlaceState state_new;
+
+    //MarketPlacePool::allocate checks NAME & ZONE_ID
     erase_template_attribute("NAME", name);
     remove_template_attribute("ZONE_ID");
 
@@ -132,6 +136,13 @@ int MarketPlace::parse_template(string& error_str)
     if (set_market_mad(market_mad, error_str) != 0)
     {
         goto error_common;
+    }
+
+    if (get_template_attribute("STATE", state_str) &&
+        str_to_state(state_str, state_new) == 0)
+    {
+        state = state_new;
+        remove_template_attribute("STATE");
     }
 
     return 0;
@@ -253,27 +264,28 @@ int MarketPlace::bootstrap(SqlDB * db)
 /* *************************************************************************** */
 std::string& MarketPlace::to_xml(std::string& xml) const
 {
-	std::ostringstream oss;
-	std::string        template_xml;
-	std::string        collection_xml;
-	std::string        perm_str;
+    std::ostringstream oss;
+    std::string        template_xml;
+    std::string        collection_xml;
+    std::string        perm_str;
 
 
     oss << "<MARKETPLACE>"
-			"<ID>"    << oid   << "</ID>"  <<
-			"<UID>"   << uid   << "</UID>" <<
-			"<GID>"   << gid   << "</GID>" <<
-			"<UNAME>" << uname << "</UNAME>" <<
-			"<GNAME>" << gname << "</GNAME>" <<
-			"<NAME>"  << name  << "</NAME>"  <<
-			"<MARKET_MAD>"<<one_util::escape_xml(market_mad)<<"</MARKET_MAD>"<<
-			"<ZONE_ID>"   <<one_util::escape_xml(zone_id)<<"</ZONE_ID>"<<
-			"<TOTAL_MB>" << total_mb << "</TOTAL_MB>" <<
-			"<FREE_MB>"  << free_mb  << "</FREE_MB>"  <<
-			"<USED_MB>"  << used_mb  << "</USED_MB>"  <<
-            marketapps.to_xml(collection_xml) <<
-			perms_to_xml(perm_str) <<
-			obj_template->to_xml(template_xml) <<
+        "<ID>"    << oid   << "</ID>"  <<
+        "<UID>"   << uid   << "</UID>" <<
+        "<GID>"   << gid   << "</GID>" <<
+        "<UNAME>" << uname << "</UNAME>" <<
+        "<GNAME>" << gname << "</GNAME>" <<
+        "<NAME>"  << name  << "</NAME>"  <<
+        "<STATE>"  << state << "</STATE>"  <<
+        "<MARKET_MAD>"<<one_util::escape_xml(market_mad)<<"</MARKET_MAD>"<<
+        "<ZONE_ID>"   <<one_util::escape_xml(zone_id)<<"</ZONE_ID>"<<
+        "<TOTAL_MB>" << total_mb << "</TOTAL_MB>" <<
+        "<FREE_MB>"  << free_mb  << "</FREE_MB>"  <<
+        "<USED_MB>"  << used_mb  << "</USED_MB>"  <<
+        marketapps.to_xml(collection_xml) <<
+        perms_to_xml(perm_str) <<
+        obj_template->to_xml(template_xml) <<
         "</MARKETPLACE>";
 
     xml = oss.str();
@@ -285,7 +297,7 @@ std::string& MarketPlace::to_xml(std::string& xml) const
 /* --------------------------------------------------------------------------- */
 
 static void set_supported_actions(ActionSet<MarketPlaceApp::Action>& as,
-        const string& astr)
+                                  const string& astr)
 {
     std::vector<std::string> actions;
 
@@ -311,6 +323,7 @@ static void set_supported_actions(ActionSet<MarketPlaceApp::Action>& as,
 int MarketPlace::from_xml(const std::string &xml_str)
 {
     int rc = 0;
+    int int_state = 0;
     std::vector<xmlNodePtr> content;
 
     // Initialize the internal XML object
@@ -324,6 +337,9 @@ int MarketPlace::from_xml(const std::string &xml_str)
     rc += xpath(gname, "/MARKETPLACE/GNAME", "not_found");
     rc += xpath(name,  "/MARKETPLACE/NAME",  "not_found");
 
+    xpath(int_state, "/MARKETPLACE/STATE", 0);
+    state = static_cast<MarketPlaceState>(int_state);
+
     rc += xpath(market_mad, "/MARKETPLACE/MARKET_MAD", "not_found");
     rc += xpath(zone_id,    "/MARKETPLACE/ZONE_ID", -1);
 
@@ -331,13 +347,13 @@ int MarketPlace::from_xml(const std::string &xml_str)
     rc += xpath<long long>(free_mb,  "/MARKETPLACE/FREE_MB",  0);
     rc += xpath<long long>(used_mb,  "/MARKETPLACE/USED_MB",  0);
 
-	// ----- Permissions -----
+    // ----- Permissions -----
     rc += perms_from_xml();
 
-	// ----- MARKETPLACEAPP Collection  -----
+    // ----- MARKETPLACEAPP Collection  -----
     rc += marketapps.from_xml(this, "/MARKETPLACE/");
 
-	// ----- TEMPLATE -----
+    // ----- TEMPLATE -----
     ObjectXML::get_nodes("/MARKETPLACE/TEMPLATE", content);
 
     if (content.empty())
@@ -383,9 +399,9 @@ int MarketPlace::from_xml(const std::string &xml_str)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int MarketPlace::post_update_template(std::string& error)
+int MarketPlace::post_update_template(std::string& error, Template *_old_tmpl)
 {
-	std::string new_market_mad;
+    std::string new_market_mad;
 
     erase_template_attribute("MARKET_MAD", new_market_mad);
 
@@ -402,7 +418,7 @@ int MarketPlace::post_update_template(std::string& error)
 
     add_template_attribute("MARKET_MAD", market_mad);
 
-	return 0;
+    return 0;
 }
 
 /* -------------------------------------------------------------------------- */

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -32,17 +32,17 @@ public:
     History(int oid, int _seq = -1);
 
     History(
-        int oid,
-        int seq,
-        int hid,
-        const std::string& hostname,
-        int cid,
-        const std::string& vmm,
-        const std::string& tmm,
-        int           ds_id,
-        const std::string& vm_info);
-
-    ~History(){};
+            int oid,
+            int seq,
+            int hid,
+            const std::string& hostname,
+            int cid,
+            const std::string& vmm,
+            const std::string& tmm,
+            int ds_id,
+            int plan_id,
+            int action_id,
+            const std::string& vm_info);
 
     /**
      *  Function to write the History Record in an output stream
@@ -90,6 +90,9 @@ private:
 
     int          ds_id;
 
+    int          plan_id   = -2;
+    int          action_id = -1;
+
     time_t       stime;
     time_t       etime;
 
@@ -125,7 +128,7 @@ private:
      *    @param db pointer to the database.
      *    @return 0 on success.
      */
-    int insert(SqlDB * db, std::string& error_str)
+    int insert(SqlDB * db, std::string& error_str) override
     {
         error_str.clear();
 
@@ -137,24 +140,24 @@ private:
      *    @param db pointer to the database.
      *    @return 0 on success.
      */
-    int select(SqlDB * db);
+    int select(SqlDB * db) override;
 
     /**
      *  Updates the history record
      *    @param db pointer to the database.
      *    @return 0 on success.
      */
-     int update(SqlDB * db)
-     {
+    int update(SqlDB * db) override
+    {
         return insert_replace(db, true);
-     }
+    }
 
     /**
      *  Removes the all history records from the DB
      *    @param db pointer to the database.
      *    @return 0 on success.
      */
-    int drop(SqlDB * db);
+    int drop(SqlDB * db) override;
 
     /**
      *  Execute an INSERT or REPLACE Sql query.
@@ -191,8 +194,6 @@ private:
     std::string& to_xml(std::string& xml, bool database) const;
 
     std::string& to_json(std::string& json) const;
-
-    std::string& to_token(std::string& text) const;
 
     /**
      *  Rebuilds the object from an xml node

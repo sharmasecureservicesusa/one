@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -26,6 +26,7 @@ require "rexml/document"
 include REXML
 require 'ipaddr'
 require 'set'
+require 'base64'
 
 require 'nokogiri'
 
@@ -51,8 +52,11 @@ require 'fsck/vrouter'
 require 'fsck/template'
 
 require 'fsck/quotas'
+require 'fsck/scheduled_actions'
 
 module OneDBFsck
+
+    attr_accessor :errors
 
     def db_version
         if defined?(@db_version) && @db_version
@@ -100,6 +104,18 @@ EOT
     FEDERATED_TABLES = ["group_pool", "user_pool", "acl", "zone_pool",
         "vdc_pool", "marketplace_pool", "marketplaceapp_pool", "db_versioning"].freeze
 
+    PERMISSIONS = {
+        'OWNER_U' => '1',
+        'OWNER_M' => '1',
+        'OWNER_A' => '0',
+        'GROUP_U' => '1',
+        'GROUP_M' => '0',
+        'GROUP_A' => '0',
+        'OTHER_U' => '0',
+        'OTHER_M' => '0',
+        'OTHER_A' => '0'
+    }
+
     def tables
         TABLES
     end
@@ -117,6 +133,92 @@ EOT
         # old versions of nokogiri
         return add_element(elem, name).add_child(
                         Nokogiri::XML::CDATA.new(elem.document(), text))
+    end
+
+    # Check & fix objects perrmissions
+    def fix_permissions(object, id, doc)
+        cperm = doc.xpath("/#{object}/PERMISSIONS")
+        return false if !(cperm.nil? || cperm.empty?)
+
+        log_error("#{object} #{id} missing permissions")
+
+        p_new_elem = doc.create_element('PERMISSIONS')
+        doc.root.add_child(p_new_elem)
+
+        PERMISSIONS.each do |key, value|
+            p_new_elem.add_child(
+                doc.create_element(key)
+            ).content = value
+        end
+
+        true
+    end
+
+    # Check if object UID/GID exist
+    #
+    # @param doc [XML] XML document
+    def check_ugid(doc)
+        obj = doc.root.name
+        id  = doc.root.at_xpath('ID').text
+        uid = Integer(doc.root.at_xpath('UID').text)
+        gid = Integer(doc.root.at_xpath('GID').text)
+
+        return if @users.include?(uid) && @groups.include?(gid)
+
+        if !@users.include?(uid)
+            log_error("#{obj} ID=#{id}, UID=#{uid} doesn't exist", false)
+        end
+
+        if !@groups.include?(gid)
+            log_error("#{obj} ID=#{id}, GID=#{uid} doesn't exist", false)
+        end
+    end
+
+    def read_config
+        begin
+            require 'augeas'
+        rescue Gem::LoadError
+            STDERR.puts(
+                'Augeas gem is not installed, run `gem install ' \
+                'ruby-augeas` to install it'
+            )
+            exit(-1)
+        end
+
+        work_file_dir  = File.dirname(ONED_CONF)
+        work_file_name = File.basename(ONED_CONF)
+
+        aug = Augeas.create(:no_modl_autoload => true,
+                            :no_load          => true,
+                            :root             => work_file_dir,
+                            :loadpath         => ONED_CONF)
+
+        aug.clear_transforms
+        aug.transform(:lens => 'Oned.lns', :incl => work_file_name)
+        aug.context = "/files/#{work_file_name}"
+        aug.load
+
+        @zone_id = aug.get('FEDERATION/ZONE_ID').to_i
+        @mac_global_space = aug.get('MAC_GLOBAL_SPACE')&.gsub('"', '') == 'YES'
+        mac_prefix_s = aug.get('MAC_PREFIX').to_s || '02:00'
+        mac_prefix_s = mac_prefix_s.gsub('"', '')
+        @mac_prefix_i = mac_prefix_s.split(':').first.to_i(16)
+
+        @generic_quotas = []
+
+        i = 0
+        loop do
+            i += 1
+
+            quota = aug.get("QUOTA_VM_ATTRIBUTE[#{i}]")
+
+            break if quota.nil?
+
+            @generic_quotas << quota.chomp('"').reverse.chomp('"').reverse
+        end
+    rescue StandardError => e
+        STDERR.puts "Unable to parse oned.conf: #{e}"
+        exit(-1)
     end
 
     ########################################################################
@@ -209,7 +311,16 @@ EOT
         end
     end
 
-    def fsck
+    def fsck(dry = false)
+        # ----------------------------------------------------------------------
+        # Read existing UIDs and GIDs
+        # ----------------------------------------------------------------------
+        @users  = []
+        @groups = []
+
+        @db.fetch('SELECT oid FROM user_pool') do |r| @users << r[:oid] end
+        @db.fetch('SELECT oid FROM group_pool') do |r| @groups << r[:oid] end
+
         init_log_time()
 
         @errors = 0
@@ -226,7 +337,7 @@ EOT
 
         check_pool_control
 
-        fix_pool_control
+        fix_pool_control unless dry
 
         log_time()
 
@@ -243,12 +354,12 @@ EOT
         ########################################################################
 
         check_user
-        fix_user
+        fix_user unless dry
 
         log_time
 
         check_group
-        fix_group
+        fix_group unless dry
 
         log_time
 
@@ -279,25 +390,25 @@ EOT
         init_cluster
 
         check_host_cluster
-        fix_host_cluster
+        fix_host_cluster unless dry
 
         log_time
 
         check_datastore_cluster
-        fix_datastore_cluster
+        fix_datastore_cluster unless dry
 
         log_time
 
         check_network_cluster
-        fix_network_cluster
+        fix_network_cluster unless dry
 
         log_time
 
-        check_fix_cluster
+        check_cluster
+        fix_cluster unless dry
 
-        log_time
-
-        check_fix_cluster_relations
+        check_cluster_relations
+        fix_cluster_relations unless dry
 
         log_time
 
@@ -317,11 +428,12 @@ EOT
         log_time
 
         check_datastore_image
-        fix_datastore_image
+        fix_datastore_image unless dry
 
         log_time
 
-        check_fix_datastore
+        check_datastore
+        fix_datastore unless dry
 
         log_time
 
@@ -346,7 +458,7 @@ EOT
         log_time
 
         check_vm
-        fix_vm
+        fix_vm unless dry
 
         log_time
 
@@ -356,14 +468,14 @@ EOT
         # DATA: VNC Bitmap
 
         check_cluster_vnc_bitmap
-        fix_cluster_vnc_bitmap
+        fix_cluster_vnc_bitmap unless dry
 
         log_time
 
         # history
 
         check_history
-        fix_history
+        fix_history unless dry
 
         log_time
 
@@ -374,7 +486,7 @@ EOT
         ########################################################################
 
         check_vrouter
-        fix_vrouter
+        fix_vrouter unless dry
 
         log_time
 
@@ -388,7 +500,7 @@ EOT
         ########################################################################
 
         check_host
-        fix_host
+        fix_host unless dry
 
         log_time
 
@@ -406,13 +518,13 @@ EOT
 
         check_marketplaceapp
 
-        fix_marketplaceapp
+        fix_marketplaceapp unless dry
 
         log_time()
 
         check_marketplace
 
-        fix_marketplace
+        fix_marketplace unless dry
 
         log_time()
 
@@ -433,7 +545,7 @@ EOT
 
         check_image
 
-        fix_image
+        fix_image unless dry
 
         log_time
 
@@ -446,7 +558,10 @@ EOT
         init_network_lease_counters
 
         check_network
-        fix_network
+        fix_network unless dry
+
+        check_global_mac_space
+        fix_global_mac_space unless dry
 
         log_time
 
@@ -456,9 +571,11 @@ EOT
         # USER QUOTAS
         ########################################################################
 
-        check_fix_quotas('user')
+        @fix_quotas = {}
 
-        check_fix_quotas('user', 'running')
+        check_quotas('user')
+
+        fix_quotas('user') unless dry
 
         log_time
         ########################################################################
@@ -467,9 +584,9 @@ EOT
         # GROUP QUOTAS
         ########################################################################
 
-        check_fix_quotas('group')
+        check_quotas('group')
 
-        check_fix_quotas('group', 'running')
+        fix_quotas('group') unless dry
 
         log_time
 
@@ -481,9 +598,22 @@ EOT
 
         check_template
 
-        fix_template
+        fix_template unless dry
 
-        log_total_errors
+        log_time
+
+        ########################################################################
+        # Scheduled Actions
+        ########################################################################
+
+        check_scheduled_actions
+
+        fix_scheduled_actions unless dry
+
+        log_time
+
+        # Log results
+        log_total_errors(dry)
 
         return true
     end
@@ -513,11 +643,17 @@ EOT
         @log_file.flush
     end
 
-    def log_total_errors()
+    def log_total_errors(dry)
         puts
         log_msg "Total errors found: #{@errors}"
-        log_msg "Total errors repaired: #{@repaired_errors}"
-        log_msg "Total errors unrepaired: #{@unrepaired_errors}"
+        if dry
+            log_msg "Total repairable errors: #{@repaired_errors}"
+            log_msg "Total unrepairable errors: #{@unrepaired_errors}"
+            log_msg "Dry run, no changes have been written to the DB"
+        else
+            log_msg "Total errors repaired: #{@repaired_errors}"
+            log_msg "Total errors unrepaired: #{@unrepaired_errors}"
+        end
 
         puts "A copy of this output was stored in #{LOG}"
     end

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -53,7 +53,7 @@ int Quota::get_quota(
         return -1;
     }
 
-    for ( it = attributes.begin(); it != attributes.end(); it++)
+    for ( it = attributes.begin(); it != attributes.end(); ++it)
     {
         q = static_cast<VectorAttribute *>(it->second);
 
@@ -73,7 +73,7 @@ int Quota::get_quota(
 void Quota::add_to_quota(VectorAttribute * attr, const string& va_name, float num)
 {
     istringstream iss;
-    float         total;
+    float         total = 0;
 
     iss.str(attr->vector_value(va_name));
 
@@ -94,7 +94,7 @@ int Quota::set(vector<VectorAttribute*> * new_quotas, string& error)
     VectorAttribute * tq;
     string            id;
 
-    for ( it = new_quotas->begin(); it != new_quotas->end(); it++)
+    for (it = new_quotas->begin(); it != new_quotas->end(); ++it)
     {
         id = (*it)->vector_value("ID");
 
@@ -153,8 +153,8 @@ bool Quota::check_quota(const string& qid,
     VectorAttribute * default_q;
 
     bool check;
-    float limit;
-    float usage;
+    float limit = DEFAULT;
+    float usage = 0;
 
     if ( get_quota(qid, &q) == -1 )
     {
@@ -178,13 +178,11 @@ bool Quota::check_quota(const string& qid,
     {
         map<string, string> values;
 
-        for (int i=0; i < num_metrics; i++)
+        for (const string& metric : metrics)
         {
-            string metrics_used = metrics[i];
+            string metrics_used = metric + "_USED";
 
-            metrics_used += "_USED";
-
-            values.insert(make_pair(metrics[i], DEFAULT_STR));
+            values.insert(make_pair(metric, DEFAULT_STR));
             values.insert(make_pair(metrics_used, "0"));
         }
 
@@ -201,27 +199,25 @@ bool Quota::check_quota(const string& qid,
     // -------------------------------------------------------------------------
     //  Check the quotas for each usage request
     // -------------------------------------------------------------------------
-    for (int i=0; i < num_metrics; i++)
+    for (const string& metric : metrics)
     {
-        string metrics_used = metrics[i];
+        string metrics_used = metric + "_USED";
 
-        metrics_used += "_USED";
-
-        auto it = usage_req.find(metrics[i]);
+        auto it = usage_req.find(metric);
 
         if (it == usage_req.end())
         {
             continue;
         }
 
-        q->vector_value(metrics[i],   limit);
-        q->vector_value(metrics_used, usage);
+        q->vector_value(metric, limit, static_cast<float>(DEFAULT));
+        q->vector_value(metrics_used, usage, 0.0f);
 
         if ( limit == DEFAULT )
         {
             if ( default_q != 0 )
             {
-                default_q->vector_value(metrics[i], limit);
+                default_q->vector_value(metric, limit, static_cast<float>(UNLIMITED));
             }
             else
             {
@@ -235,7 +231,7 @@ bool Quota::check_quota(const string& qid,
         {
             ostringstream oss;
 
-            oss << "limit of " << limit << " reached for " << metrics[i]
+            oss << "limit of " << limit << " reached for " << metric
                 << " quota in " << template_name;
 
             if ( !qid.empty() )
@@ -252,13 +248,11 @@ bool Quota::check_quota(const string& qid,
     // -------------------------------------------------------------------------
     //  Add resource usage to quotas
     // -------------------------------------------------------------------------
-    for (int i=0; i < num_metrics; i++)
+    for (const string& metric : metrics)
     {
-        string metrics_used = metrics[i];
+        string metrics_used = metric + "_USED";
 
-        metrics_used += "_USED";
-
-        auto it = usage_req.find(metrics[i]);
+        auto it = usage_req.find(metric);
 
         if (it == usage_req.end())
         {
@@ -269,6 +263,40 @@ bool Quota::check_quota(const string& qid,
     }
 
     return true;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+void Quota::add_quota(const string& qid, map<string, float>& usage_req)
+{
+    VectorAttribute * q;
+
+    if ( get_quota(qid, &q) == -1)
+    {
+        return;
+    }
+
+    if ( q == 0 )
+    {
+        return;
+    }
+
+    for (const string& metric : metrics)
+    {
+        string metrics_used = metric;
+
+        metrics_used += "_USED";
+
+        auto it = usage_req.find(metric);
+
+        if (it == usage_req.end())
+        {
+            continue;
+        }
+
+        add_to_quota(q, metrics_used, it->second);
+    }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -288,13 +316,11 @@ void Quota::del_quota(const string& qid, map<string, float>& usage_req)
         return;
     }
 
-    for (int i=0; i < num_metrics; i++)
+    for (const string& metric : metrics)
     {
-        string metrics_used = metrics[i];
+        string metrics_used = metric + "_USED";
 
-        metrics_used += "_USED";
-
-        auto it = usage_req.find(metrics[i]);
+        auto it = usage_req.find(metric);
 
         if (it == usage_req.end())
         {
@@ -315,7 +341,9 @@ void Quota::cleanup_quota(const string& qid)
     VectorAttribute * q;
     map<string, Attribute *>::iterator q_it;
 
-    float usage, limit, implicit_limit;
+    float usage = 0;
+    float limit = 0;
+    float implicit_limit;
 
     if ( get_quota(qid, &q, q_it) == -1)
     {
@@ -327,7 +355,13 @@ void Quota::cleanup_quota(const string& qid)
         return;
     }
 
-    if ( is_default )
+    string cluster_ids;
+
+    q->vector_value("CLUSTER_IDS", cluster_ids);
+
+    bool is_cluster = !cluster_ids.empty();
+
+    if ( is_default || is_cluster )
     {
         implicit_limit = UNLIMITED;
     }
@@ -336,16 +370,30 @@ void Quota::cleanup_quota(const string& qid)
         implicit_limit = DEFAULT;
     }
 
-    for (int i=0; i < num_metrics; i++)
+    // For cluster quotas replace DEFAULT limit with UNLIMITED
+    if (is_cluster)
     {
-        string metrics_used = metrics[i];
+        for (const string& metric : metrics)
+        {
+            int limit_i = UNLIMITED;
 
-        metrics_used += "_USED";
+            q->vector_value(metric, limit_i);
 
-        q->vector_value(metrics[i], limit);
-        q->vector_value(metrics_used, usage);
+            if (limit_i == DEFAULT)
+            {
+                q->replace(metric, UNLIMITED);
+            }
+        }
+    }
 
-        if ( usage != 0 || limit != implicit_limit )
+    for (const string& metric : metrics)
+    {
+        string metrics_used = metric + "_USED";
+
+        q->vector_value(metric, limit, implicit_limit);
+        q->vector_value(metrics_used, usage, 0.0f);
+
+        if ( (!is_cluster && usage != 0) || limit != implicit_limit )
         {
             return;
         }
@@ -363,14 +411,13 @@ int Quota::update_limits(
         VectorAttribute *       quota,
         const VectorAttribute * va)
 {
-    string  limit;
     float   limit_f;
 
-    for (int i=0; i < num_metrics; i++)
+    for (const string& metric : metrics)
     {
-        limit = va->vector_value_str(metrics[i], limit_f);
+        const string& limit = va->vector_value_str(metric, limit_f);
 
-        if (limit == "")
+        if (limit.empty())
         {
             if ( is_default )
             {
@@ -382,7 +429,7 @@ int Quota::update_limits(
             }
         }
 
-            // Negative. Default & unlimited allowed
+        // Negative. Default & unlimited allowed
         if (( !is_default && limit_f < 0 && limit_f != UNLIMITED && limit_f != DEFAULT )
             ||
             // Negative. Unlimited allowed
@@ -392,7 +439,7 @@ int Quota::update_limits(
             return -1;
         }
 
-        quota->replace(metrics[i], one_util::float_to_str(limit_f));
+        quota->replace(metric, one_util::float_to_str(limit_f));
     }
 
     return 0;
@@ -401,22 +448,19 @@ int Quota::update_limits(
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-VectorAttribute * Quota::new_quota(VectorAttribute * va)
+VectorAttribute * Quota::new_quota(const VectorAttribute * va)
 {
-    map<string,string> limits;
+    map<string, string> limits;
 
-    string limit;
     float  limit_f;
 
-    for (int i=0; i < num_metrics; i++)
+    for (const string& metric : metrics)
     {
-        string metrics_used = metrics[i];
+        string metrics_used = metric + "_USED";
 
-        metrics_used += "_USED";
+        const string& limit = va->vector_value_str(metric, limit_f);
 
-        limit = va->vector_value_str(metrics[i], limit_f);
-
-        if (limit == "")
+        if (limit.empty())
         {
             if ( is_default )
             {
@@ -427,26 +471,33 @@ VectorAttribute * Quota::new_quota(VectorAttribute * va)
                 limit_f = DEFAULT;
             }
         }
-            // Negative. Default & unlimited allowed
+        // Negative. Default & unlimited allowed
         if (( !is_default && limit_f < 0 && limit_f != UNLIMITED && limit_f != DEFAULT )
             ||
             // Negative. Unlimited allowed
             ( is_default && limit_f < 0 && limit_f != UNLIMITED )
            )
         {
-            return 0;
+            return nullptr;
         }
 
-        limits.insert(make_pair(metrics[i], one_util::float_to_str(limit_f)));
+        limits.insert(make_pair(metric, one_util::float_to_str(limit_f)));
         limits.insert(make_pair(metrics_used, "0"));
     }
 
-    string id = va->vector_value("ID");
+    const string& id = va->vector_value("ID");
 
     if ( !id.empty() )
     {
         limits.insert(make_pair("ID", id));
     }
 
-    return new VectorAttribute(template_name,limits);
+    const string& cluster_ids = va->vector_value("CLUSTER_IDS");
+
+    if ( !cluster_ids.empty() )
+    {
+        limits.insert(make_pair("CLUSTER_IDS", cluster_ids));
+    }
+
+    return new VectorAttribute(template_name, limits);
 }

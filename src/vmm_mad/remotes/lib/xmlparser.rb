@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -50,6 +50,10 @@ class XMLElement
         element = XMLElement.new(e) if e
 
         element
+    end
+
+    def exist?(key)
+        !@xml.elements[key.to_s].nil?
     end
 
     # Get elements by xpath. This function returns an Array of XMLElements

@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -19,9 +19,7 @@ require 'thread'
 class CloudAuth
     # These are the authentication methods for the user requests
     AUTH_MODULES = {
-        "occi"       => 'OCCICloudAuth',
         "sunstone"   => 'SunstoneCloudAuth' ,
-        "ec2"        => 'EC2CloudAuth',
         "x509"       => 'X509CloudAuth',
         "remote"     => 'RemoteCloudAuth',
         "opennebula" => 'OpenNebulaCloudAuth',
@@ -56,7 +54,27 @@ class CloudAuth
 
         @lock   = Mutex.new
 
-        @token_expiration_time = Time.now.to_i + EXPIRE_DELTA
+        # Read configuration attributes
+        if conf[:expire_delta]
+            @expire_delta = conf[:expire_delta]
+        else
+            @expire_delta = EXPIRE_DELTA
+        end
+
+        if conf[:expire_margin]
+            @expire_margin = conf[:expire_margin]
+        else
+            @expire_margin = EXPIRE_MARGIN
+        end
+
+        # If user set wrong parameters, use defaults to avoid auth issues
+        if @expire_delta < @expire_margin
+            @expire_delta  = EXPIRE_DELTA
+            @expire_margin = EXPIRE_MARGI
+        end
+
+        @server_tokens = {}
+        @token_expiration_time = Time.now.to_i + @expire_delta
         @upool_expiration_time = 0
 
         @conf[:use_user_pool_cache] = true
@@ -93,17 +111,17 @@ class CloudAuth
     # username:: _String_ Name of the User
     # [return] _Client_
     def client(username=nil, endpoint=nil)
-        expiration_time = @lock.synchronize {
+        token = @lock.synchronize {
             time_now = Time.now.to_i
 
-            if time_now > @token_expiration_time - EXPIRE_MARGIN
-                @token_expiration_time = time_now + EXPIRE_DELTA
+            if time_now > @token_expiration_time - @expire_margin
+                @token_expiration_time = time_now + @expire_delta
+                @server_tokens.clear
             end
 
-            @token_expiration_time
+            @server_tokens[username] ||=
+                @server_auth.login_token(@token_expiration_time, username)
         }
-
-        token = @server_auth.login_token(expiration_time, username)
 
         options = { :subscriber_endpoint => @conf[:subscriber_endpoint] }
 

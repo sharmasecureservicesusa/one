@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                  #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                  #
 #                                                                              #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may      #
 # not use this file except in compliance with the License. You may obtain      #
@@ -15,7 +15,9 @@
 # ---------------------------------------------------------------------------- #
 
 require 'rubygems'
-require 'opennebula'
+require 'opennebula/xml_utils'
+require 'opennebula/lib/client'
+require 'opennebula/group_pool'
 require 'net/ldap'
 require 'yaml'
 
@@ -87,7 +89,7 @@ class OpenNebula::LdapAuth
         file=@options[:mapping_file_path]
         generate = false
 
-        if File.exists?(file)
+        if File.exist?(file)
             stat = File.stat(file)
             age = Time.now.to_i - stat.mtime.to_i
             generate = true if age > @options[:mapping_timeout]
@@ -122,7 +124,7 @@ class OpenNebula::LdapAuth
 
         @mapping = {}
 
-        if File.exists?(file)
+        if File.exist?(file)
             @mapping = YAML.load(File.read(file))
         end
 
@@ -145,7 +147,9 @@ class OpenNebula::LdapAuth
 
             [@user.dn,
              @user[@options[:user_field]].first,
-             @user[@options[:user_group_field]]]
+             @user[@options[:user_group_field]],
+             @user['memberof']
+            ]
         else
             result=@ldap.search(:base => name)
 
@@ -153,19 +157,27 @@ class OpenNebula::LdapAuth
                 @user = result.first
                 [name,
                  @user[@options[:user_field]].first,
-                 @user[@options[:user_group_field]]]
+                 @user[@options[:user_group_field]],
+                 @user['memberof']
+                ]
             else
-                [nil, nil, nil]
+                [nil, nil, nil, nil]
             end
         end
     end
 
-    def is_in_group?(user, group)
-        username = user.first.force_encoding(Encoding::UTF_8)
+    def is_in_group?(user, group, memberof)
+        if @options[:rfc2307bis]
+            # compare case in-sensitive, like LDAP does
+            return memberof.map(&:downcase).include?(group.downcase)
+        end
+
+        username = Net::LDAP::Filter.escape(
+            user.first.force_encoding(Encoding::UTF_8))
         result=@ldap.search(
                     :base   => group,
                     :attributes => [@options[:group_field]],
-                    :filter => "(#{@options[:group_field]}=#{username})")
+                    :filter => "(#{@options[:group_field]}:=#{username})")
 
         if result && result.first
             true
@@ -199,7 +211,7 @@ class OpenNebula::LdapAuth
             ldap_groups = [@user['memberOf']].flatten
         else
             group_base = @options[:group_base] ? @options[:group_base] : @options[:base]
-            filter = Net::LDAP::Filter.equals(@options[:group_field], @user[@options[:user_group_field]].first)
+            filter = Net::LDAP::Filter.ex(@options[:group_field], @user[@options[:user_group_field]].first)
             ldap_groups = @ldap.search(
                 :base       => group_base,
                 :attributes => [ "dn" ],
@@ -210,7 +222,9 @@ class OpenNebula::LdapAuth
         groups = []
         ldap_groups.each do |group|
             if (g = in_hash_ignore_case?(@mapping, group))
-                if ldap_groups.include? @options[:group_admin_group_dn]
+                if !@options[:group_admin_group_dn].nil? and ldap_groups.any? {
+                        |s| s.casecmp(@options[:group_admin_group_dn])==0
+                }
                     groups << "*#{@mapping[g]}"
                 else
                     groups << @mapping[g]
@@ -273,6 +287,7 @@ def get_server_order(opts, user)
                 user = m[1] if m[1]
 
                 order << to_array(server)
+                break
             end
         end
 

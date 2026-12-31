@@ -1,40 +1,47 @@
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
-/*                                                                            */
-/* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
-/* not use this file except in compliance with the License. You may obtain    */
-/* a copy of the License at                                                   */
-/*                                                                            */
-/* http://www.apache.org/licenses/LICENSE-2.0                                 */
-/*                                                                            */
-/* Unless required by applicable law or agreed to in writing, software        */
-/* distributed under the License is distributed on an "AS IS" BASIS,          */
-/* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.   */
-/* See the License for the specific language governing permissions and        */
-/* limitations under the License.                                             */
-/* -------------------------------------------------------------------------- */
+/* ------------------------------------------------------------------------- *
+ * Copyright 2002-2026, OpenNebula Project, OpenNebula Systems               *
+ *                                                                           *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may   *
+ * not use this file except in compliance with the License. You may obtain   *
+ * a copy of the License at                                                  *
+ *                                                                           *
+ * http://www.apache.org/licenses/LICENSE-2.0                                *
+ *                                                                           *
+ * Unless required by applicable law or agreed to in writing, software       *
+ * distributed under the License is distributed on an "AS IS" BASIS,         *
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  *
+ * See the License for the specific language governing permissions and       *
+ * limitations under the License.                                            *
+ * ------------------------------------------------------------------------- */
 
 const {
   from: { resource, postBody, query },
-  httpMethod: { GET, POST, PUT, DELETE }
-} = require('../defaults');
+  httpMethod: { GET, POST, PUT, DELETE },
+} = require('../defaults')
 
-const VN_ALLOCATE = 'vn.allocate';
-const VN_DELETE = 'vn.delete';
-const VN_AR_ADD = 'vn.add_ar';
-const VN_AR_RM = 'vn.rm_ar';
-const VN_AR_UPDATE = 'vn.update_ar';
-const VN_RESERVE = 'vn.reserve';
-const VN_AR_FREE = 'vn.free_ar';
-const VN_HOLD = 'vn.hold';
-const VN_RELEASE = 'vn.release';
-const VN_UPDATE = 'vn.update';
-const VN_CHMOD = 'vn.chmod';
-const VN_CHOWN = 'vn.chown';
-const VN_RENAME = 'vn.rename';
-const VN_INFO = 'vn.info';
-const VN_LOCK = 'vn.lock';
-const VN_UNLOCK = 'vn.unlock';
-const VN_POOL_INFO = 'vnpool.info';
+const VN_ALLOCATE = 'vn.allocate'
+const VN_DELETE = 'vn.delete'
+const VN_AR_ADD = 'vn.add_ar'
+const VN_AR_RM = 'vn.rm_ar'
+const VN_AR_UPDATE = 'vn.update_ar'
+const VN_RESERVE = 'vn.reserve'
+const VN_AR_FREE = 'vn.free_ar'
+const VN_HOLD = 'vn.hold'
+const VN_RELEASE = 'vn.release'
+const VN_UPDATE = 'vn.update'
+const VN_CHMOD = 'vn.chmod'
+const VN_CHOWN = 'vn.chown'
+const VN_RENAME = 'vn.rename'
+const VN_INFO = 'vn.info'
+const VN_LOCK = 'vn.lock'
+const VN_UNLOCK = 'vn.unlock'
+const VN_RECOVER = 'vn.recover'
+const VN_POOL_INFO = 'vnpool.info'
+const VN_MIRROR_CREATE = 'vn.mirror_create'
+const VN_MIRROR_UPDATE = 'vn.mirror_update'
+const VN_MIRROR_ADDPORT = 'vn.mirror_addport'
+const VN_MIRROR_DELPORT = 'vn.mirror_delport'
+const VN_MIRROR_DELETE = 'vn.mirror_delete'
 
 const Actions = {
   VN_ALLOCATE,
@@ -53,8 +60,14 @@ const Actions = {
   VN_INFO,
   VN_LOCK,
   VN_UNLOCK,
-  VN_POOL_INFO
-};
+  VN_RECOVER,
+  VN_POOL_INFO,
+  VN_MIRROR_CREATE,
+  VN_MIRROR_UPDATE,
+  VN_MIRROR_ADDPORT,
+  VN_MIRROR_DELPORT,
+  VN_MIRROR_DELETE,
+}
 
 module.exports = {
   Actions,
@@ -65,13 +78,13 @@ module.exports = {
       params: {
         template: {
           from: postBody,
-          default: ''
+          default: '',
         },
         cluster: {
           from: postBody,
-          default: -1
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [VN_DELETE]: {
       // inspected
@@ -79,9 +92,9 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [VN_AR_ADD]: {
       // inspected
@@ -89,13 +102,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         template: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [VN_AR_RM]: {
       // inspected
@@ -103,13 +116,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         address: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+        force: {
+          from: postBody,
+          default: false,
+        },
+      },
     },
     [VN_AR_UPDATE]: {
       // inspected
@@ -117,13 +134,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         template: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [VN_RESERVE]: {
       // inspected
@@ -131,13 +148,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         template: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [VN_AR_FREE]: {
       // inspected
@@ -145,13 +162,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         range: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VN_HOLD]: {
       // inspected
@@ -159,13 +176,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         template: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [VN_RELEASE]: {
       // inspected
@@ -173,13 +190,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         template: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [VN_UPDATE]: {
       // inspected
@@ -187,17 +204,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         template: {
           from: postBody,
-          default: ''
+          default: '',
         },
         replace: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VN_CHMOD]: {
       // inspected
@@ -205,45 +222,45 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
-        user_use: {
+        ownerUse: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        user_manage: {
+        ownerManage: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        user_admin: {
+        ownerAdmin: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        group_use: {
+        groupUse: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        group_manage: {
+        groupManage: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        group_admin: {
+        groupAdmin: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        other_use: {
+        otherUse: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        other_manage: {
+        otherManage: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        other_admin: {
+        otherAdmin: {
           from: postBody,
-          default: -1
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [VN_CHOWN]: {
       // inspected
@@ -251,17 +268,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         user: {
           from: postBody,
-          default: -1
+          default: -1,
         },
         group: {
           from: postBody,
-          default: -1
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [VN_RENAME]: {
       // inspected
@@ -269,13 +286,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         name: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [VN_INFO]: {
       // inspected
@@ -283,13 +300,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         decrypt: {
           from: query,
-          default: false
-        }
-      }
+          default: false,
+        },
+      },
     },
     [VN_LOCK]: {
       // inspected
@@ -297,13 +314,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         level: {
           from: postBody,
-          default: 4
-        }
-      }
+          default: 4,
+        },
+      },
     },
     [VN_UNLOCK]: {
       // inspected
@@ -311,9 +328,23 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
-        }
-      }
+          default: -1,
+        },
+      },
+    },
+    [VN_RECOVER]: {
+      // inspected
+      httpMethod: PUT,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        operation: {
+          from: postBody,
+          default: 1,
+        },
+      },
     },
     [VN_POOL_INFO]: {
       // inspected
@@ -321,17 +352,102 @@ module.exports = {
       params: {
         filter: {
           from: query,
-          default: -3
+          default: -2,
         },
         start: {
           from: query,
-          default: -1
+          default: -1,
         },
         end: {
           from: query,
-          default: -1
-        }
-      }
-    }
-  }
-};
+          default: -1,
+        },
+        zone: {
+          from: query,
+          default: 0,
+        },
+      },
+    },
+    [VN_MIRROR_CREATE]: {
+      httpMethod: POST,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        template: {
+          from: postBody,
+          default: '',
+        },
+      },
+    },
+    [VN_MIRROR_UPDATE]: {
+      httpMethod: PUT,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        mirrorId: {
+          from: postBody,
+          default: -1,
+        },
+        template: {
+          from: postBody,
+          default: '',
+        },
+        replace: {
+          from: postBody,
+          default: 0,
+        },
+      },
+    },
+    [VN_MIRROR_ADDPORT]: {
+      httpMethod: PUT,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        mirrorId: {
+          from: postBody,
+          default: -1,
+        },
+        ports: {
+          from: postBody,
+          default: '',
+        },
+      },
+    },
+    [VN_MIRROR_DELPORT]: {
+      httpMethod: PUT,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        mirrorId: {
+          from: postBody,
+          default: -1,
+        },
+        ports: {
+          from: postBody,
+          default: '',
+        },
+      },
+    },
+    [VN_MIRROR_DELETE]: {
+      httpMethod: DELETE,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        mirrorId: {
+          from: postBody,
+          default: -1,
+        },
+      },
+    },
+  },
+}

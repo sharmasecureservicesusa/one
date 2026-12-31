@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -20,43 +20,34 @@
 using namespace std;
 
 int VMGroupPool::allocate(int uid, int gid, const string& uname,
-        const string& gname, int umask, unique_ptr<Template> vmgroup_template,
-        int * oid, string& error_str)
+                          const string& gname, int umask, unique_ptr<Template> vmgroup_template,
+                          int * oid, string& error_str)
 {
-    VMGroup * vmgrp;
+    VMGroup vmgrp {uid, gid, uname, gname, umask, move(vmgroup_template)};
 
-    int    db_oid;
     string name;
+    vmgrp.get_template_attribute("NAME", name);
 
-    ostringstream os;
-
-    vmgrp = new VMGroup(uid, gid, uname, gname, umask, move(vmgroup_template));
-
-    vmgrp->get_template_attribute("NAME", name);
+    *oid = -1;
 
     if ( !PoolObjectSQL::name_is_valid(name, error_str) )
     {
-        goto error_name;
+        return *oid;
     }
 
-    db_oid = exist(name, uid);
+    const auto db_oid = exist(name, uid);
 
     if( db_oid != -1 )
     {
-        goto error_duplicated;
+        ostringstream os;
+
+        os << "NAME is already taken by VMGroup " << db_oid << ".";
+        error_str = os.str();
+
+        return *oid;
     }
 
     *oid = PoolSQL::allocate(vmgrp, error_str);
-
-    return *oid;
-
-error_duplicated:
-    os << "NAME is already taken by VMGroup " << db_oid << ".";
-    error_str = os.str();
-
-error_name:
-    delete vmgrp;
-    *oid = -1;
 
     return *oid;
 }
@@ -65,11 +56,11 @@ error_name:
 /* -------------------------------------------------------------------------- */
 
 std::unique_ptr<VMGroup> VMGroupPool::get_from_attribute(
-    const VectorAttribute *va, int _uid)
+        const VectorAttribute *va, int _uid)
 {
     std::unique_ptr<VMGroup> vmgroup;
 
-    string vmg_name = va->vector_value("VMGROUP_NAME");
+    const string& vmg_name = va->vector_value("VMGROUP_NAME");
     int vmg_id;
 
     if ( !vmg_name.empty() )
@@ -94,7 +85,7 @@ std::unique_ptr<VMGroup> VMGroupPool::get_from_attribute(
 /* -------------------------------------------------------------------------- */
 
 int VMGroupPool::vmgroup_attribute(VectorAttribute * va, int uid, int vid,
-    string& error)
+                                   string& error)
 {
     string vmg_role = va->vector_value("ROLE");
 
@@ -140,7 +131,7 @@ void VMGroupPool::del_vm(const VectorAttribute * va, int vid)
         return;
     }
 
-    string vmg_role = va->vector_value("ROLE");
+    const string& vmg_role = va->vector_value("ROLE");
 
     if ( vmg_role.empty() )
     {

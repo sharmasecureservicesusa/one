@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -18,6 +18,7 @@
 #define OBJECT_COLLECTION_H_
 
 #include <set>
+#include <vector>
 #include <string>
 #include <libxml/tree.h>
 
@@ -31,12 +32,22 @@ class ObjectCollection
 public:
 
     ObjectCollection(const std::string& _collection_name)
-        :collection_name(_collection_name){};
+        :collection_name(_collection_name) {};
 
     ObjectCollection(const std::string& cname, const std::set<int>& cset)
-        :collection_name(cname), collection_set(cset){};
+        :collection_name(cname), collection_set(cset) {};
 
-    ~ObjectCollection(){};
+    template <typename T> ObjectCollection(const std::string& cname, const std::vector<T>& cvector)
+        :collection_name(cname)
+    {
+        for (const auto& i: cvector)
+        {
+            collection_set.insert(static_cast<int>(i));
+        }
+
+    }
+
+    ~ObjectCollection() {};
 
     /**
      *  Adds an ID to the set.
@@ -46,6 +57,15 @@ public:
      */
     int add(int id);
 
+    template <typename T>
+    void add(const T& collection)
+    {
+        for (const auto& i: collection)
+        {
+            collection_set.insert(static_cast<int>(i));
+        }
+    }
+
     /**
      *  Deletes an ID from the set.
      *    @param id The id
@@ -53,6 +73,14 @@ public:
      *    @return 0 on success, -1 if the ID was not in the set
      */
     int del(int id);
+
+    /**
+     *  Deletes IDs not present in the base collection
+     *    @param base the reference collection
+     *
+     *    @return number of elements deleted
+     */
+    int del_not_present(const ObjectCollection& base);
 
     /**
      *  Deletes all IDs from the set.
@@ -118,6 +146,16 @@ public:
      *
      */
     ObjectCollection& operator<<(const ObjectCollection& r);
+
+    ObjectCollection& operator<<(const std::set<int>& r);
+
+    /**
+     *  Compute the set difference (substract elements in the right hand side
+     *  from this collection)
+     */
+    ObjectCollection& operator-=(const ObjectCollection& r);
+
+    ObjectCollection& operator-=(const std::set<int>& r);
 
 private:
 

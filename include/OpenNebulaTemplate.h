@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -30,12 +30,11 @@ class OpenNebulaTemplate : public NebulaTemplate
 public:
 
     OpenNebulaTemplate(const std::string& etc_location,
-                       const std::string& _var_location):
-        NebulaTemplate(etc_location, conf_name, "OPENNEBULA_CONFIGURATION"),
+                       const std::string& _var_location,
+                       const std::string& _conf_name = conf_name):
+        NebulaTemplate(etc_location, _conf_name.c_str(), "OPENNEBULA_CONFIGURATION"),
         var_location(_var_location)
-        {};
-
-    ~OpenNebulaTemplate() = default;
+    {};
 
     /**
      *  Read or Generate the master key file to encrypt DB data when needed
@@ -47,13 +46,13 @@ public:
     /**
      *  Parse and loads the configuration in the template
      */
-    virtual int load_configuration();
+    int load_configuration() override;
 
     /**
      *  Returns action set from a string of actions seperated by commas
      */
     static int set_vm_auth_ops(const std::string& ops_str,
-       ActionSet<VMActions::Action>& ops_set, std::string& error);
+                               ActionSet<VMActions::Action>& ops_set, std::string& error);
 
     /**
      *  @param  action
@@ -83,12 +82,12 @@ private:
     /**
      *  Sets the defaults value for the template
      */
-    void set_conf_default();
+    void set_conf_default() override;
 
     /**
      *  Sets the defaults value for multiple attributes
      */
-    void set_multiple_conf_default();
+    void set_multiple_conf_default() override;
 
     /**
      *  register the multiple configuration attributes and clean the
@@ -111,13 +110,18 @@ private:
                      const std::string& clone_target,
                      const std::string& shared,
                      const std::string& ds_migrate,
-                     const std::string& driver);
+                     const std::string& ds_live_migrate,
+                     const std::string& ds_migrate_snap,
+                     const std::string& driver,
+                     const std::string& interactive_backup,
+                     const std::string& interactive_backup_formats);
 
     /**
      *  Sets a the defaults for a Market
      */
     void set_conf_market(const std::string& name,
-                         const std::string& required_attrs);
+                         const std::string& required_attrs,
+                         const std::string& app_actions);
     /**
      *  Sets a the defaults for a Auth drivers
      */

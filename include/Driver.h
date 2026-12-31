@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -26,6 +26,7 @@
 #include <string>
 #include <thread>
 #include <atomic>
+#include <mutex>
 #include "StreamManager.h"
 
 /**
@@ -42,19 +43,20 @@ public:
      *  A call to the start() method is needed to start the driver
      *    @param c the command to execute the driver
      *    @param a the arguments for the command
-     *    @param th true to execute driver action in a thread
      *    @param ct max number of concurrent threads
      */
     Driver(const std::string& c, const std::string& a, int ct)
         : cmd(c)
         , arg(a)
         , concurrency(ct)
-        , pid(-1)
     {}
 
     ~Driver()
     {
-        stream_thr.join();
+        if (stream_thr.joinable())
+        {
+            stream_thr.join();
+        }
     }
 
     /**
@@ -90,7 +92,9 @@ public:
      */
     void write(const std::string&  str) const
     {
-        (void) ::write(to_drv, str.c_str(), str.size());
+        std::lock_guard<std::mutex> lock(write_mutex);
+
+        (void) write_all(to_drv, str);
     };
 
     /**
@@ -98,7 +102,14 @@ public:
      */
     void write(const MSG& msg) const
     {
-        msg.write_to(to_drv);
+        std::string out;
+
+        if (msg.write_to(out) == -1)
+        {
+            return;
+        }
+
+        write(out);
     };
 
     /**
@@ -113,6 +124,14 @@ public:
         streamer.register_action(t, a);
     };
 
+    /**
+     *  Set a callback to be called when the driver is restarted and reconnects
+     */
+    void set_reconnect_callback(std::function<void()> callback)
+    {
+        reconnect_callback = callback;
+    }
+
 protected:
     Driver() = default;
 
@@ -126,12 +145,20 @@ private:
     /**
      *  Communication pipe file descriptor (daemon <- driver)
      */
-    int from_drv;
+    int from_drv = -1;
 
     /**
      *  Communication pipe file descriptor (daemon -> driver)
      */
-    int to_drv;
+    int to_drv = -1;
+
+    /**
+     *  Serializes writes to the driver. Messages are written from several
+     *  threads (API requests, driver listener callbacks) and are usually larger
+     *  than PIPE_BUF, so unsynchronized writes can interleave and the driver
+     *  silently drops the garbled lines.
+     */
+    mutable std::mutex write_mutex;
 
     /**
      *  Driver configuration: path and arguments
@@ -140,12 +167,12 @@ private:
 
     std::string arg;
 
-    int  concurrency;
+    int  concurrency = 0;
 
     /**
      *  Process ID of the driver
      */
-    pid_t pid;
+    pid_t pid = -1;
 
     /**
      *  Class to read lines from the stream
@@ -158,6 +185,11 @@ private:
      *  sync listner thread termination
      */
     std::atomic<bool> terminate = {false};
+
+    /**
+     *  Reconnect callback, called when the driver restarts
+     */
+    std::function<void()> reconnect_callback;
 
     /**
      *  Starts the driver. This function creates a new process and sets up the
@@ -188,19 +220,21 @@ private:
 
 template<typename MSG>
 void Driver<MSG>
-    ::stop_driver(int secs)
+::stop_driver(int secs)
 {
     if ( pid == -1 )
     {
         return;
     }
 
-    char buf[]="FINALIZE\n";
+    {
+        std::lock_guard<std::mutex> lock(write_mutex);
 
-    ::write(to_drv, buf, strlen(buf));
+        (void) write_all(to_drv, "FINALIZE\n");
 
-    close(from_drv);
-    close(to_drv);
+        close(from_drv);
+        close(to_drv);
+    }
 
     bool success = false;
 
@@ -228,7 +262,7 @@ void Driver<MSG>
 
 template<typename MSG>
 int Driver<MSG>
-    ::start_driver(std::string& error)
+::start_driver(std::string& error)
 {
     // Open communication pipes
     int to_drv_pipe[2];
@@ -247,35 +281,35 @@ int Driver<MSG>
 
     switch (pid)
     {
-    case -1: // Error
-        error = "Error forking to start driver, ";
-        error.append(strerror(errno));
-        return -1;
-
-    case 0:  // Child process (driver)
-        close(to_drv_pipe[1]);
-        close(from_drv_pipe[0]);
-
-        if ( dup2(to_drv_pipe[0], 0) != 0 || dup2(from_drv_pipe[1], 1) != 1 )
-        {
-            error = "Error setting communication pipes, ";
+        case -1: // Error
+            error = "Error forking to start driver, ";
             error.append(strerror(errno));
             return -1;
-        }
 
-        close(to_drv_pipe[0]);
-        close(from_drv_pipe[1]);
+        case 0:  // Child process (driver)
+            close(to_drv_pipe[1]);
+            close(from_drv_pipe[0]);
 
-        close(2);
+            if ( dup2(to_drv_pipe[0], 0) != 0 || dup2(from_drv_pipe[1], 1) != 1 )
+            {
+                error = "Error setting communication pipes, ";
+                error.append(strerror(errno));
+                return -1;
+            }
 
-        execlp(cmd.c_str(), cmd.c_str(), arg.c_str(), (char*)NULL);
+            close(to_drv_pipe[0]);
+            close(from_drv_pipe[1]);
 
-        error = "Error starting driver, ";
-        error.append(strerror(errno));
-        return -1;
+            close(2);
 
-    default:
-        break;
+            execlp(cmd.c_str(), cmd.c_str(), arg.c_str(), (char*)NULL);
+
+            error = "Error starting driver, ";
+            error.append(strerror(errno));
+            return -1;
+
+        default:
+            break;
     }
 
     // Parent process (daemon)
@@ -312,6 +346,12 @@ int Driver<MSG>
 
     rc = read(from_drv, (void *) buffer, sizeof(char) * 31);
 
+    if ( rc < 0 )
+    {
+        error = "Driver initialization failed, unable to read from driver\n";
+        return -1;
+    }
+
     buffer[rc]='\0';
 
     std::istringstream iss(buffer);
@@ -323,7 +363,7 @@ int Driver<MSG>
 
     if ( action != "INIT" || result != "SUCCESS" )
     {
-        error = "Driver initialization failed\n";
+        error = "Driver initialization failed, expected INIT SUCCESS message\n";
         return -1;
     }
 
@@ -335,11 +375,12 @@ int Driver<MSG>
 
 template<typename MSG>
 void Driver<MSG>
-    ::start_listener()
+::start_listener()
 {
     streamer.fd(from_drv);
 
-    stream_thr = std::thread([this](){
+    stream_thr = std::thread([this]()
+    {
         while(streamer.action_loop(concurrency) == -1 && !terminate.load())
         {
             std::string error;
@@ -349,6 +390,8 @@ void Driver<MSG>
             start_driver(error);
 
             streamer.fd(from_drv);
+
+            if (reconnect_callback) reconnect_callback();
         }
     });
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -28,14 +28,9 @@ else
     ETC_LOCATION      = ONE_LOCATION + '/etc/'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 
@@ -206,6 +201,39 @@ class DummyDriver < VirtualMachineDriver
         result = retrieve_result("resize")
 
         send_message(ACTION[:resize], result, id)
+    end
+
+    def backup(id, drv_message)
+        result = retrieve_result("backup")
+
+        send_message(ACTION[:backup], result, id, 'dummy-backup-id 1024')
+    end
+
+    def backup_cancel(id, drv_message)
+        result = retrieve_result("backup_cancel")
+
+        send_message(ACTION[:backup_cancel], result, id)
+    end
+
+    def update_nic(id, drv_message)
+        result = retrieve_result("update_nic")
+
+        xml_data = decode(drv_message)
+        nic_id   = xml_data.elements['VIRTUAL_NETWORK_ID'].text
+
+        send_message(ACTION[:update_nic], result, id, nic_id)
+    end
+
+    def exec(id, drv_message)
+        result = retrieve_result("exec")
+
+        send_message(ACTION[:exec], result, id)
+    end
+
+    def exec_cancel(id, drv_message)
+        result = retrieve_result("exec_cancel")
+
+        send_message(ACTION[:exec_cancel], result, id)
     end
 
     def poll(id, drv_message)

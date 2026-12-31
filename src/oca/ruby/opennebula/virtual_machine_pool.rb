@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -135,6 +135,15 @@ module OpenNebula
             alias_method "info_#{ifilter}_extended!".to_sym, "info_#{ifilter}_extended".to_sym
         end
 
+        # Retrieves VMs matching conditions joined by &. Use = for substring
+        # matching. Use == and != for case-sensitive equality and inequality
+        # on the entire string. If the attribute is missing, != matches and
+        # == does not. The operators >, <, >= and <= require numeric values.
+        # All operators except = require a path starting with "VM.".
+        # Otherwise, text such as "version>2" searches the whole VM.
+        # Each [*] condition can match a different element. With ==, at least
+        # one element must equal the value. With !=, none may equal it, so an
+        # empty array also matches.
         def info_search(args = {})
             default_args = {
                 :who      => INFO_ALL,
@@ -348,7 +357,6 @@ module OpenNebula
         #
         # @return [String] the xml representing the accounting data
         def accounting_xml(filter_flag=INFO_ALL, options={})
-            acct_hash = Hash.new
             xml_str = "<HISTORY_RECORDS>\n"
 
             rc = build_accounting(filter_flag, options) do |history|
@@ -450,6 +458,10 @@ module OpenNebula
         private
 
         def build_accounting(filter_flag, options, &block)
+
+            options[:start_time] = -1 if options[:start_time].nil?
+            options[:end_time]   = -1 if options[:end_time].nil?
+
             xml_str = @client.call(VM_POOL_METHODS[:accounting],
                         filter_flag,
                         options[:start_time],

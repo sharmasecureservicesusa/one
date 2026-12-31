@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -14,7 +14,6 @@
 # limitations under the License.                                             #
 #--------------------------------------------------------------------------- #
 
-gem 'augeas', '~> 0.6'
 require 'augeas'
 
 # rubocop:disable Style/ClassAndModuleChildren
@@ -79,18 +78,24 @@ module OneCfg::Config::Type
             end
 
             # validate there was no Augeas error
-            if aug.exists("/augeas#{aug.context}/error")
-                raise OneCfg::Exception::FileReadError,
-                      'Failed to parse file'
+            aug_error = "/augeas#{aug.context}/error"
+            if aug.exists(aug_error)
+                msg  = aug.get("#{aug_error}/message")
+                line = aug.get("#{aug_error}/line")
+
+                details = "Failed to parse file"
+                details << " (#{msg})" if msg
+                details << " at line #{line}" if line
+
+                raise OneCfg::Exception::FileReadError, details
             end
 
             # validate we parsed file, even empty
             # file should have a node in a tree
             begin
                 aug.match(aug.context)
-            rescue ::Augeas::NoMatchError
-                raise OneCfg::Exception::FileReadError,
-                      'Failed to parse file'
+            rescue ::Augeas::NoMatchError => e
+                raise OneCfg::Exception::FileReadError "Failed to parse file #{e}"
             end
 
             @content = aug

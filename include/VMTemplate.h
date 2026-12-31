@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -29,8 +29,6 @@
 class VMTemplate : public PoolObjectSQL
 {
 public:
-
-    virtual ~VMTemplate() = default;
 
     /**
      * Function to print the VMTemplate object into a string in XML format
@@ -146,7 +144,7 @@ private:
      *    @param error Returns the error reason, if any
      *    @return 0 one success
      */
-    int post_update_template(std::string& error) override;
+    int post_update_template(std::string& error, Template *_old_tmpl) override;
 
     /**
      *  Bootstraps the database table(s) associated to the VMTemplate

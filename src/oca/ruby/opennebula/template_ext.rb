@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -21,7 +21,7 @@ require 'opennebula/wait_ext'
 # exposed through the OpenNebula XMLRPC API. The extensions include
 #   - mp_import helper that imports a template into a marketplace
 #
-# rubocop:disable Style/ClassAndModuleChildren
+# rubocop:disable-next Style/ClassAndModuleChildren
 module OpenNebula::TemplateExt
 
     def self.extend_object(obj)
@@ -63,10 +63,10 @@ module OpenNebula::TemplateExt
                 #---------------------------------------------------------------
                 logger.info 'Processing VM disks' if logger
 
-                retrieve_xmlelements('TEMPLATE/DISK').each_with_index do
-                    |disk, idx|
-
+                retrieve_xmlelements('TEMPLATE/DISK').each_with_index do |disk, idx|
                     image = image_lookup(disk)
+
+                    next unless image
 
                     if OpenNebula.is_error?(image)
                         logger.fatal image.message if logger
@@ -79,7 +79,7 @@ module OpenNebula::TemplateExt
                         image['STATE'].to_i
                     ]
 
-                    unless %w[LOCKED READY USED].include?(i_state)
+                    unless ['LOCKED', 'READY', 'USED'].include?(i_state)
                         logger.fatal "Wrong image state #{i_state}" if logger
 
                         rollback(ids)
@@ -204,7 +204,7 @@ module OpenNebula::TemplateExt
             #   @param nic [XMLElement] to delete attributes from
             #-------------------------------------------------------------------
             def delete_nic_attributes(nic)
-                %w[NETWORK NETWORK_ID NETWORK_UNAME SECURITY_GROUPS].each do |a|
+                ['NETWORK', 'NETWORK_ID', 'NETWORK_UNAME', 'SECURITY_GROUPS'].each do |a|
                     nic.delete_element(a)
                 end
             end
@@ -318,6 +318,9 @@ module OpenNebula::TemplateExt
                     uname = disk['IMAGE_UNAME']
                     uname ||= self['UNAME']
 
+                    # Volatile disk
+                    return unless name
+
                     name.gsub!('"', '')
                     image = @image_lookup_cache.find do |v|
                         v['NAME'] == name && v['UNAME'] == uname
@@ -339,4 +342,3 @@ module OpenNebula::TemplateExt
     end
 
 end
-# rubocop:enable Style/ClassAndModuleChildren

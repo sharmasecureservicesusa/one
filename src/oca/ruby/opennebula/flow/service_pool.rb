@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and        #
 # limitations under the License.                                             #
 #--------------------------------------------------------------------------- #
+
+require 'opennebula/document_pool_json'
 
 module OpenNebula
 
@@ -55,19 +57,27 @@ module OpenNebula
             @one_pool   = nil
 
             if @client
-                info     = Nokogiri::XML(@client.call('user.info', -1))
-                @user_id = Integer(info.xpath('/USER/ID').text)
+                rc = @client.call('user.info', -1)
+
+                unless OpenNebula.is_error?(rc)
+                    info     = Nokogiri::XML(rc)
+                    @user_id = Integer(info.xpath('/USER/ID').text)
+                end
             end
 
             super('DOCUMENT_POOL', 'DOCUMENT', @client)
         end
 
-        def client
+        def client(user_name = nil)
             # If there's a client defined use it
             return @client unless @client.nil?
 
             # If not, get one via cloud_auth
-            @cloud_auth.client
+            if user_name.nil?
+                @cloud_auth.client
+            else
+                @cloud_auth.client(user_name)
+            end
         end
 
         def info
@@ -125,14 +135,17 @@ module OpenNebula
         #   The mutex will be unlocked after the block execution.
         #
         # @return [Service, OpenNebula::Error] The Service in case of success
-        def get(service_id, external_client = nil, &block)
+        def get(service_id, external_user = nil, &block)
             service_id = service_id.to_i if service_id
             aux_client = nil
 
-            if external_client.nil?
+            # WARNING!!!
+            # No validation will be performed for external_user, the credentials
+            # for this user must be validated previously.
+            if external_user.nil?
                 aux_client = client
             else
-                aux_client = external_client
+                aux_client = client(external_user)
             end
 
             service = Service.new_with_id(service_id, aux_client)
@@ -168,7 +181,7 @@ module OpenNebula
                         return rc
                     end
 
-                    block.call(service)
+                    block.call(service, client)
                 end
 
                 @@mutex.synchronize do

@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -34,12 +34,13 @@ module OpenNebula
             :enable     => "datastore.enable"
         }
 
-        DATASTORE_TYPES=%w{IMAGE SYSTEM FILE}
+        DATASTORE_TYPES=%w{IMAGE SYSTEM FILE BACKUP}
 
         SHORT_DATASTORE_TYPES = {
             "IMAGE" => "img",
             "SYSTEM"=> "sys",
-            "FILE"  => "fil"
+            "FILE"  => "fil",
+            "BACKUP"=> "bck"
         }
 
         DATASTORE_STATES=%w{READY DISABLED}

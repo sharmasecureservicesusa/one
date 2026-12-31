@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -19,12 +19,12 @@
 #include "IPAMManager.h"
 
 #include "Nebula.h"
-#include "NebulaUtil.h"
 
 /* ************************************************************************** */
 /* ************************************************************************** */
 
-int AddressRangeIPAM::from_vattr(VectorAttribute * attr, std::string& error_msg)
+int AddressRangeIPAM::from_vattr(VectorAttribute * attr, bool reservation,
+                                 std::string& error_msg)
 {
     IPAMManager * ipamm = Nebula::instance().get_ipamm();
 
@@ -45,14 +45,14 @@ int AddressRangeIPAM::from_vattr(VectorAttribute * attr, std::string& error_msg)
         return -1;
     }
 
-    return AddressRange::from_attr(attr, error_msg);
+    return AddressRange::from_attr(attr, reservation, error_msg);
 }
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
 int AddressRangeIPAM::allocate_addr(unsigned int index, unsigned int rsize,
-    std::string& error_msg)
+                                    std::string& error_msg)
 {
     IPAMManager *      ipamm = Nebula::instance().get_ipamm();
     std::ostringstream oss;
@@ -86,7 +86,7 @@ int AddressRangeIPAM::allocate_addr(unsigned int index, unsigned int rsize,
 /* -------------------------------------------------------------------------- */
 
 int AddressRangeIPAM::get_addr(unsigned int& index, unsigned int rsize,
-    std::string& error_msg)
+                               std::string& error_msg)
 {
     IPAMManager *      ipamm = Nebula::instance().get_ipamm();
     std::ostringstream oss;
@@ -172,4 +172,3 @@ int AddressRangeIPAM::free_addr(unsigned int index, std::string& error_msg)
 
     return 0;
 }
-

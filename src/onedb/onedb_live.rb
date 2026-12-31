@@ -16,14 +16,17 @@ class OneDBLive
         @client ||= OpenNebula::Client.new
     end
 
-    # rubocop:disable Naming/MemoizedInstanceVariableName
+    # rubocop:disable-next Naming/MemoizedInstanceVariableName
     def system_db
         @system ||= OpenNebula::System.new(client)
     end
-    # rubocop:enable Naming/MemoizedInstanceVariableName
 
     def db_escape(string)
         escaped = string.gsub("'", "''")
+
+        # Provision documents are already scaped
+        return escaped if string.include?('"ar_template":"AR=[')
+
         escaped.gsub('\\') { '\\\\' }
     end
 
@@ -117,94 +120,230 @@ class OneDBLive
     end
 
     def purge_history(options = {})
-        vmpool = OpenNebula::VirtualMachinePool.new(client)
-        vmpool.info_all
-
-        ops = {
+        default_options = {
             :start_time => 0,
             :end_time => Time.now
-        }.merge(options)
+        }
 
-        start_time  = ops[:start_time].to_i
-        end_time    = ops[:end_time].to_i
+        options = default_options.merge(options)
 
-        last_id = vmpool['/VM_POOL/VM[last()]/ID']
+        options[:start_time] = options[:start_time].to_i
+        options[:end_time] = options[:end_time].to_i
 
-        vmpool.each do |vm|
-            print percentage_line(vm.id, last_id, true)
+        if options[:start_time] > options[:end_time]
+            STDERR.puts "ERROR: start can't be greater than end"
+            exit(-1)
+        end
 
-            time = vm['STIME'].to_i
-            next unless time >= start_time && time < end_time
+        if options[:id]
+            vm = OpenNebula::VirtualMachine.new_with_id(options[:id], client)
 
-            # vmpool info only returns the last history record. We can check
-            # if this VM can have more than one record using the sequence
-            # number. If it's 0 or it does not exist we can skip the VM.
-            # Also take tone that xpaths on VM info that comes from VMPool
-            # or VM is different. We can not use absolute searches with
-            # objects coming from pool.
-            seq = vm['HISTORY_RECORDS/HISTORY/SEQ']
-            next if !seq || seq == '0'
+            rc = vm.info
+            return rc if OpenNebula.is_error?(rc)
 
-            # If the history can contain more than one record we get
-            # all the info for two reasons:
-            #
-            #   * Make sure that all the info is written back
-            #   * Refresh the information so it's less probable that the info
-            #     was modified during this process
-            vm.info
+            return purge_vm_history_range(vm, options[:start_time], options[:end_time])
+        end
 
-            hash = vm.to_hash
-            val_history = hash['VM']['HISTORY_RECORDS']['HISTORY']
+        vmpool = OpenNebula::VirtualMachinePool.new(client)
+        rc     = vmpool.info_all
 
-            history_num = 2
+        return rc if OpenNebula.is_error?(rc)
 
-            val_history = [val_history].flatten
-            last_seq = val_history.last['SEQ'].to_i rescue 0
+        last_vm_id = vmpool['/VM_POOL/VM[last()]/ID']
 
-            next unless last_seq >= history_num
+        vmpool.each do |v|
+            print percentage_line(v.id, last_vm_id, true)
 
-            last_history = val_history.last(history_num)
+            purge_vm_history(v, options)
+        end
+    end
 
-            old_seq = []
-            seq_num = last_history.first['SEQ']
+    def purge_vm_history_range(vm, start_time, end_time)
+        vm_start_time = vm['STIME'].to_i
 
-            # Renumerate the sequence
-            last_history.each_with_index do |history, index|
-                old_seq << history['SEQ'].to_i
-                history['SEQ'] = index
+        return unless vm_start_time < end_time
+
+        # vmpool info only returns the last history record. We can check
+        # if this VM can have more than one record using the sequence
+        # number. If it's 0 or it does not exist we can skip the VM.
+        # Also take tone that xpaths on VM info that comes from VMPool
+        # or VM is different. We can not use absolute searches with
+        # objects coming from pool.
+        seq = vm['HISTORY_RECORDS/HISTORY/SEQ']
+
+        return if !seq || seq == '0'
+
+        # If the history can contain more than one record we get
+        # all the info for two reasons:
+        #
+        #   * Make sure that all the info is written back
+        #   * Refresh the information so it's less probable that the info
+        ##     was modified during this process
+        vm.info
+
+        hash = vm.to_hash
+        vm_history = hash['VM']['HISTORY_RECORDS']['HISTORY']
+
+        vm_history = [vm_history].flatten
+
+        # History should contain at least 2 records
+        min_history_num = 2
+        records_num = vm_history.size
+
+        return unless records_num > min_history_num
+
+        # Looking for the index of the first record which is inside desired range
+        start_index = records_num
+
+        vm_history.each_with_index do |record, index|
+            if record['STIME'].to_i >= start_time
+                start_index = index
+                break
             end
+        end
 
-            # Only the last history record is saved in vm_pool
-            vm.delete_element('HISTORY_RECORDS/HISTORY')
-            vm.add_element('HISTORY_RECORDS',
-                           'HISTORY' => last_history.last)
+        # Looking for the index of the last record which is inside desired range
+        end_index = 0
 
-            # Update VM body to leave only the last history record
-            body = db_escape(vm.to_xml)
-            update_body('vm_pool', vm.to_xml, "oid = #{vm.id}", false)
+        vm_history.each_with_index do |record, index|
+            break if record['ETIME'].to_i == 0 || record['ETIME'].to_i > end_time
 
-            # Delete any history record that does not have the same
-            # SEQ number as the last history record
-            delete('history', "vid = #{vm.id} and seq < #{seq_num}", false)
+            end_index = index
+        end
 
-            # Get VM history
-            history = select('history', "vid = #{vm.id}")
+        if start_index > end_index
+            return
+        end
 
-            # Renumerate sequence numbers
-            old_seq.each_with_index do |o_seq, index|
-                row = history.find {|r| o_seq.to_s == r['seq'] }
-                next unless row
+        # Check if required minimum amount of records
+        # will be present after range removal.
+        num_to_be_deleted = end_index - start_index + 1
 
-                body = Base64.decode64(row['body64'])
+        if num_to_be_deleted + min_history_num > records_num
+            end_index -= (num_to_be_deleted + min_history_num - records_num)
+        end
 
-                doc = Nokogiri::XML(body)
-                doc.xpath('/HISTORY/SEQ').first.content = index.to_s
-                new_body = doc.root.to_xml
+        # Delete all the records from the vm that has to be assigned new SEQ
+        vm.delete_element('HISTORY_RECORDS/HISTORY')
 
-                update('history',
-                       { :seq => index, :body => new_body },
-                       "vid = #{vm.id} and seq = #{o_seq}", false)
-            end
+        start_seq = vm_history[start_index]['SEQ']
+        end_seq = vm_history[end_index]['SEQ']
+
+        ## Renumerate the sequence
+        old_seq = []
+
+        last_history = vm_history.last(records_num - end_index - 1)
+
+        last_history.each_with_index do |history, index|
+            old_seq << history['SEQ'].to_i
+            history['SEQ'] = (start_seq.to_i + index).to_s
+        end
+
+        vm.add_element('HISTORY_RECORDS',
+                       'HISTORY' => last_history.last)
+
+        # Update VM body
+        update_body('vm_pool', vm.to_xml, "oid = #{vm.id}", false)
+
+        # Delete any history record that does not have the same
+        # SEQ number as the last history record
+        delete('history', "vid = #{vm.id} and seq >= #{start_seq} and seq <= #{end_seq}", false)
+
+        # Get VM history
+        history = select('history', "vid = #{vm.id}")
+
+        # Renumerate sequence numbers
+        old_seq.each_with_index do |o_seq, index|
+            row = history.find {|r| o_seq.to_s == r['seq'] }
+            next unless row
+
+            seq = start_seq.to_i + index
+
+            body = Base64.decode64(row['body64'])
+
+            doc = Nokogiri::XML(body)
+            doc.xpath('/HISTORY/SEQ').first.content = seq.to_s
+
+            new_body = doc.root.to_xml
+
+            update('history',
+                   { :seq => seq, :body => new_body },
+                   "vid = #{vm.id} and seq = #{o_seq}", false)
+        end
+    end
+
+    def purge_vm_history(vm, options = {})
+        time = vm['STIME'].to_i
+        return unless time >= options[:start_time] && time < options[:end_time]
+
+        # vmpool info only returns the last history record. We can check
+        # if this VM can have more than one record using the sequence
+        # number. If it's 0 or it does not exist we can skip the VM.
+        # Also take tone that xpaths on VM info that comes from VMPool
+        # or VM is different. We can not use absolute searches with
+        # objects coming from pool.
+        seq = vm['HISTORY_RECORDS/HISTORY/SEQ']
+        return if !seq || seq == '0'
+
+        # If the history can contain more than one record we get
+        # all the info for two reasons:
+        #
+        #   * Make sure that all the info is written back
+        #   * Refresh the information so it's less probable that the info
+        #     was modified during this process
+        vm.info
+
+        hash = vm.to_hash
+        val_history = hash['VM']['HISTORY_RECORDS']['HISTORY']
+
+        history_num = 2
+
+        val_history = [val_history].flatten
+        last_seq = val_history.last['SEQ'].to_i rescue 0
+
+        return unless last_seq >= history_num
+
+        last_history = val_history.last(history_num)
+
+        old_seq = []
+        seq_num = last_history.first['SEQ']
+
+        # Renumerate the sequence
+        last_history.each_with_index do |history, index|
+            old_seq << history['SEQ'].to_i
+            history['SEQ'] = index
+        end
+
+        # Only the last history record is saved in vm_pool
+        vm.delete_element('HISTORY_RECORDS/HISTORY')
+        vm.add_element('HISTORY_RECORDS',
+                       'HISTORY' => last_history.last)
+
+        # Update VM body to leave only the last history record
+        body = db_escape(vm.to_xml)
+        update_body('vm_pool', vm.to_xml, "oid = #{vm.id}", false)
+
+        # Delete any history record that does not have the same
+        # SEQ number as the last history record
+        delete('history', "vid = #{vm.id} and seq < #{seq_num}", false)
+
+        # Get VM history
+        history = select('history', "vid = #{vm.id}")
+
+        # Renumerate sequence numbers
+        old_seq.each_with_index do |o_seq, index|
+            row = history.find {|r| o_seq.to_s == r['seq'] }
+            next unless row
+
+            body = Base64.decode64(row['body64'])
+
+            doc = Nokogiri::XML(body)
+            doc.xpath('/HISTORY/SEQ').first.content = index.to_s
+            new_body = doc.root.to_xml
+
+            update('history',
+                   { :seq => index, :body => new_body },
+                   "vid = #{vm.id} and seq = #{o_seq}", false)
         end
     end
 
@@ -217,7 +356,7 @@ class OneDBLive
         end_time    = ops[:end_time].to_i
         done        = OpenNebula::VirtualMachine::VM_STATE.index('DONE')
 
-        vmpool.each_page_delete(ops[:pages], done, false) do |obj|
+        rc = vmpool.each_page_delete(ops[:pages], done, false) do |obj|
             time = obj['ETIME'].to_i
 
             # return false because the VM wasn't deleted
@@ -230,6 +369,8 @@ class OneDBLive
 
             true
         end
+
+        return rc if OpenNebula.is_error?(rc)
     end
 
     def check_expr(object, expr)
@@ -391,7 +532,12 @@ class OneDBLive
             raise 'A value or --delete should specified'
         end
 
-        rc = object.info_all
+        if object.instance_of?(VirtualMachinePool)
+            rc = object.info_search(:state => VirtualMachinePool::INFO_ALL_VM)
+        else
+            rc = object.info_all
+        end
+
         raise rc.message if OpenNebula.is_error?(rc)
 
         object.each do |o|
@@ -409,7 +555,7 @@ class OneDBLive
             rescue StandardError => e
                 STDERR.puts "Error getting object id #{o.id}"
                 STDERR.puts e.message
-                next
+                return nil
             end
 
             row = db_data.first
@@ -423,7 +569,10 @@ class OneDBLive
                 if options[:delete]
                     el.remove
                 else
-                    el.content = value
+                    if !options[:append]
+                        el.children.remove
+                        el.add_child(doc.create_cdata(value))
+                    end
                 end
             end
 
@@ -484,26 +633,30 @@ class OneDBLive
         File.read(tmp.path)
     end
 
-    def update_body_cli(object, id)
+    def update_body_cli(object, id, file)
         table, _object, federate = get_pool_config(object)
 
-        # Get body from the database
-        begin
-            db_data = select(table, "oid = #{id}")
-        rescue StandardError => e
-            STDERR.puts "Error getting #{object} with id #{id}"
-            STDERR.puts e.message
-            exit(-1)
+        if file
+            doc = File.read(file)
+        else
+            # Get body from the database
+            begin
+                db_data = select(table, "oid = #{id}")
+            rescue StandardError => e
+                STDERR.puts "Error getting #{object} with id #{id}"
+                STDERR.puts e.message
+                exit(-1)
+            end
+
+            row  = db_data.first
+            body = Base64.decode64(row['body64'])
+
+            doc = Nokogiri::XML(body, nil, NOKOGIRI_ENCODING) do |c|
+                c.default_xml.noblanks
+            end
+
+            doc = editor_body(doc.root.to_s)
         end
-
-        row = db_data.first
-        body = Base64.decode64(row['body64'])
-
-        doc = Nokogiri::XML(body, nil, NOKOGIRI_ENCODING) do |c|
-            c.default_xml.noblanks
-        end
-
-        doc = editor_body(doc.root.to_s)
 
         begin
             xml_doc = Nokogiri::XML(doc, nil, NOKOGIRI_ENCODING) do |c|
@@ -555,6 +708,7 @@ class OneDBLive
         rescue StandardError => e
             STDERR.puts "Error getting object id #{id}"
             STDERR.puts e.message
+            return
         end
 
         row = db_data.first
@@ -582,7 +736,7 @@ class OneDBLive
         begin
             db_data = select('history', "vid = #{vid} and seq = #{seq}")
         rescue StandardError => e
-            error_str = "Error getting history record #{seq} for VM #{vid}"
+            error_str = "Error getting history record #{seq} for VM #{vid}\n"
             error_str << e.message
 
             raise error_str
@@ -591,11 +745,9 @@ class OneDBLive
         row  = db_data.first
         body = Base64.decode64(row['body64'])
 
-        doc = Nokogiri::XML(body, nil, NOKOGIRI_ENCODING) do |c|
+        Nokogiri::XML(body, nil, NOKOGIRI_ENCODING) do |c|
             c.default_xml.noblanks
         end
-
-        doc
     end
 
 end

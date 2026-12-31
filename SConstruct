@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -18,6 +18,7 @@
 import os
 import sys
 import shutil
+import importlib
 from subprocess import Popen, PIPE
 
 import SCons
@@ -26,7 +27,6 @@ from SCons.Script import ARGUMENTS, SConscript
 
 sys.path.append("./share/scons")
 from lex_bison import *
-
 
 # Get git version
 try:
@@ -43,7 +43,7 @@ cwd = os.getcwd()
 main_env = Environment()
 main_env['ENV']['PATH'] = os.environ['PATH']
 
-main_env['CXXFLAGS'] = " -DGITVERSION=\'\"" + git_version + "\"\'"
+main_env['GITVERSION'] = git_version
 
 # snippet borrowed from http://dev.gentoo.org/~vapier/scons-blows.txt
 # makes scons aware of build related environment variables
@@ -67,6 +67,8 @@ add_bison(main_env)
 # Include dirs
 main_env.Append(CPPPATH=[
     cwd+'/include',
+    cwd+'/src/rm/xml-rpc',
+    cwd+'/src/rm/api',
     cwd+'/src/monitor/include',
     cwd+'/src/parsers'
 ])
@@ -111,14 +113,17 @@ main_env.Append(LIBPATH=[
     cwd+'/src/market',
     cwd+'/src/ipamm',
     cwd+'/src/data_model',
-    cwd+'/src/protocol'
+    cwd+'/src/protocol',
+    cwd+'/src/sam',
+    cwd+'/src/schedm'
 ])
 
 # Compile flags
 main_env.Append(CPPFLAGS=[
     "-g",
     "-Wall",
-    "-std=c++14"
+    "-std=c++20",
+    "-Wno-overloaded-virtual"
 ])
 
 # Linking flags & common libraries
@@ -128,6 +133,23 @@ main_env.Append(LIBS=['z'])
 #######################
 # EXTRA CONFIGURATION #
 #######################
+
+# Generate help text
+vars = Variables('custom.py')
+vars.Add('sqlite_dir', 'Path to sqlite directory', '')
+vars.Add('sqlite', 'Build with SQLite support', 'yes')
+vars.Add('mysql', 'Build with MySQL support', 'no')
+vars.Add('parsers', 'Rebuild flex/bison files', 'no')
+vars.Add('fireedge', 'Build FireEdge', 'no')
+vars.Add('systemd', 'Build with systemd support', 'no')
+vars.Add('rubygems', 'Generate Ruby gems', 'no')
+vars.Add('svncterm', 'Build VNC support for LXD drivers', 'yes')
+vars.Add('context', 'Download guest contextualization packages', 'no')
+vars.Add('strict', 'Strict C++ compiler, more warnings, treat warnings as errors', 'no')
+vars.Add('download', 'Download 3rdParty tools', 'no')
+vars.Add('xmlrpc_pkgconf', 'Use pkg-config for xmlrpc-c libs dependency', 'no')
+env = Environment(variables = vars)
+Help(vars.GenerateHelpText(env))
 
 # SQLITE
 sqlite_dir = ARGUMENTS.get('sqlite_dir', "none")
@@ -152,29 +174,38 @@ if mysql == 'yes':
 else:
     main_env.Append(mysql='no')
 
-# PostgreSql
-postgresql = ARGUMENTS.get('postgresql', 'no')
-if postgresql == 'yes':
-    main_env.Append(postgresql='yes')
-    main_env.Append(CPPPATH=['/usr/include/postgresql'])
-    main_env.Append(CPPFLAGS=["-DPOSTGRESQL_DB"])
-    main_env.Append(LIBS=['libpq'])
-else:
-    main_env.Append(postgresql='no')
+# grpc
+grpc = ARGUMENTS.get('grpc', 'yes')
 
-# Flag to compile with xmlrpc-c versions prior to 1.31 (September 2012)
-new_xmlrpc = ARGUMENTS.get('new_xmlrpc', 'no')
-if new_xmlrpc == 'yes':
-    main_env.Append(new_xmlrpc='yes')
-else:
-    main_env.Append(new_xmlrpc='no')
-    main_env.Append(CPPFLAGS=["-DOLD_XMLRPC"])
+if grpc == 'yes':
+    main_env.Append(grpc='yes')
 
-# xmlrpc
-xmlrpc_dir = ARGUMENTS.get('xmlrpc', 'none')
-if xmlrpc_dir != 'none':
-    main_env.Append(LIBPATH=[xmlrpc_dir+"/lib", xmlrpc_dir+"/lib64"])
-    main_env.Append(CPPPATH=[xmlrpc_dir+"/include"])
+    main_env.Append(CPPFLAGS=["-DGRPC", "-DGRPC_CALLBACK_API_NONEXPERIMENTAL"])
+
+    main_env.Append(CPPPATH=[
+        cwd+'/src/rm/grpc',
+        cwd+'/src/rm/grpc/src',
+    ])
+
+    main_env.ParseConfig('pkg-config --cflags --libs grpc++ protobuf')
+
+    main_env.Append(LIBS=['grpc++_reflection'])
+else:
+    main_env.Append(grpc='no')
+
+# grpc
+grpcproto = ARGUMENTS.get('grpcproto', 'no')
+
+if grpcproto == 'yes':
+    main_env.Append(proto='yes')
+
+    # Generate Python grpc bindings
+    if importlib.util.find_spec('grpc_tools'):
+        main_env.Command('src/oca/python/pyone/grpc/grpc_api_registry.py', [], "make -C src/oca/python grpc")
+    else:
+        print("Warning: 'grpc_tools' (python3-grpcio-tools) not found. Skipping Python grpc bindings generation.")
+else:
+    main_env.Append(proto='no')
 
 # systemd
 systemd = ARGUMENTS.get('systemd', 'no')
@@ -192,27 +223,44 @@ if build_parsers == 'yes':
 else:
     main_env.Append(parsers='no')
 
+# strict: Add more warnings add treat warnings as errors
+strict = ARGUMENTS.get('strict', 'no')
+if strict == 'yes':
+    main_env.Append(CPPFLAGS=[
+        "-Wextra",
+        "-Werror",
+        "-Wno-error=deprecated-declarations",
+        "-Wno-unused-parameter",
+        "-Wno-unused-result"
+    ])
+
+# Download: Download 3rdParty tools
+download = ARGUMENTS.get('download', 'no')
+if download == 'yes':
+    tools = Popen(['find', '.', '-type', 'f', '-executable', '-path', '*/vendor/download'], stdout=PIPE).stdout.readlines()
+
+    for t in tools:
+        tool = t.rstrip().decode()
+        print("Executing: {}".format(tool))
+        Popen(tool)
+
 # Rubygem generation
 main_env.Append(rubygems=ARGUMENTS.get('rubygems', 'no'))
 
 # Enterprise Edition
 main_env.Append(enterprise=ARGUMENTS.get('enterprise', 'no'))
 
-# Sunstone minified files generation
-main_env.Append(sunstone=ARGUMENTS.get('sunstone', 'no'))
+if main_env['enterprise'] == 'yes':
+    main_env.Append(CPPDEFINES=['ENTERPRISE'])
 
 # FireEdge minified files generation
 main_env.Append(fireedge=ARGUMENTS.get('fireedge', 'no'))
 
-# TODO this should be aligned with one-ee-tools workflows
-# Onedb Marshal files generation
-main_env.Append(marshal=ARGUMENTS.get('marshal', 'no'))
-
-# Docker-machine addon generation
-main_env.Append(docker_machine=ARGUMENTS.get('docker_machine', 'no'))
-
 # Context packages download
 main_env.Append(context=ARGUMENTS.get('context', 'no'))
+
+# Use pkg-config to detect xmlrpc-c libs
+main_env.Append(xmlrpc_pkgconf=ARGUMENTS.get('xmlrpc_pkgconf', 'no'))
 
 if not main_env.GetOption('clean'):
     try:
@@ -229,42 +277,29 @@ if not main_env.GetOption('clean'):
         print("")
         exit(-1)
 
-    try:
-        env_xmlrpc_flags = "LDFLAGS='%s' CXXFLAGS='%s' CPPFLAGS='%s'" % (
-                           os.environ.get('LDFLAGS', ''),
-                           os.environ.get('CXXFLAGS', ''),
-                           os.environ.get('CPPFLAGS', ''))
+    xmlrpc_pkgconf = ARGUMENTS.get('xmlrpc_pkgconf', 'no')
+    # xmlrpc-c-config doesn't work well in el8/9 use pkg-config directly
+    if xmlrpc_pkgconf == 'yes':
+        try:
+            main_env.ParseConfig('pkg-config xmlrpc xmlrpc++ xmlrpc_util xmlrpc_util++ xmlrpc_client xmlrpc_client++ --libs --cflags')
+            main_env.ParseConfig('pkg-config xmlrpc_abyss xmlrpc_server_abyss++ xmlrpc_server xmlrpc_server++ xmlrpc_util xmlrpc_util++ xmlrpc_server_pstream --libs --cflags')
+        except Exception:
+            print("")
+            print("pkg-config failed")
+            print("")
+            exit(-1)
+    else:
+        try:
+            main_env.ParseConfig('xmlrpc-c-config c++2 client --libs --cflags')
+            main_env.ParseConfig('xmlrpc-c-config c++2 abyss-server --libs --cflags')
 
-        main_env.ParseConfig("%s share/scons/get_xmlrpc_config server" % (
-                             env_xmlrpc_flags,))
-        main_env.ParseConfig("%s share/scons/get_xmlrpc_config client" % (
-                             env_xmlrpc_flags,))
-
-    except Exception:
-        print("")
-        print("Error searching for xmlrpc-c libraries. Please check this "
-              "things:")
-        print("")
-        print(" * You have installed development libraries for xmlrpc-c."
-              "One way to check")
-        print("   this is calling xmlrpc-c-config that is provided with the "
-              "development")
-        print("   package.")
-        print(" * Check that the version of xmlrpc-c is at least 1.06. You "
-              "can do this also")
-        print("   calling:")
-        print("   $ xmlrpc-c-config --version")
-        print(" * If all this requirements are already met please send log") +\
-            (" files located in")
-        print("   .xmlrpc_test to the mailing list.")
-        print("")
-        exit(-1)
+        except Exception:
+            print("")
+            print("xmlrpc-c-config was not found in the path")
+            print("")
+            exit(-1)
 else:
     main_env.Replace(mysql='yes')
-    shutil.rmtree('.xmlrpc_test', True)
-    shutil.rmtree('src/nebula/.xmlrpc_test', True)
-    shutil.rmtree('src/scheduler/.xmlrpc_test', True)
-
 
 # libxml2
 main_env.ParseConfig('xml2-config --libs --cflags')
@@ -295,7 +330,7 @@ build_scripts = [
     'src/im/SConstruct',
     'src/image/SConstruct',
     'src/dm/SConstruct',
-    'src/scheduler/SConstruct',
+    'src/schedm_mad/remotes/rank/SConstruct',
     'src/vnm/SConstruct',
     'src/vn_template/SConstruct',
     'src/hm/SConstruct',
@@ -310,15 +345,13 @@ build_scripts = [
     'src/vrouter/SConstruct',
     'src/market/SConstruct',
     'src/ipamm/SConstruct',
-    'src/sunstone/public/locale/languages/SConstruct',
-    'src/sunstone/public/SConstruct',
     'src/fireedge/SConstruct',
     'share/rubygems/SConstruct',
     'src/client/SConstruct',
-    'src/docker_machine/SConstruct',
     'src/monitor/SConstruct',
-    'src/onedb/SConstruct',
     'src/protocol/SConstruct',
+    'src/sam/SConstruct',
+    'src/schedm/SConstruct',
     svncterm_path,
     'share/context/SConstruct'
 ]

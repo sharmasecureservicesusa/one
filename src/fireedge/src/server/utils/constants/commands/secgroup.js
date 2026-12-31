@@ -1,33 +1,34 @@
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
-/*                                                                            */
-/* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
-/* not use this file except in compliance with the License. You may obtain    */
-/* a copy of the License at                                                   */
-/*                                                                            */
-/* http://www.apache.org/licenses/LICENSE-2.0                                 */
-/*                                                                            */
-/* Unless required by applicable law or agreed to in writing, software        */
-/* distributed under the License is distributed on an "AS IS" BASIS,          */
-/* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.   */
-/* See the License for the specific language governing permissions and        */
-/* limitations under the License.                                             */
-/* -------------------------------------------------------------------------- */
+/* ------------------------------------------------------------------------- *
+ * Copyright 2002-2026, OpenNebula Project, OpenNebula Systems               *
+ *                                                                           *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may   *
+ * not use this file except in compliance with the License. You may obtain   *
+ * a copy of the License at                                                  *
+ *                                                                           *
+ * http://www.apache.org/licenses/LICENSE-2.0                                *
+ *                                                                           *
+ * Unless required by applicable law or agreed to in writing, software       *
+ * distributed under the License is distributed on an "AS IS" BASIS,         *
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  *
+ * See the License for the specific language governing permissions and       *
+ * limitations under the License.                                            *
+ * ------------------------------------------------------------------------- */
 
 const {
   from: { resource, postBody, query },
-  httpMethod: { GET, POST, PUT, DELETE }
-} = require('../defaults');
+  httpMethod: { GET, POST, PUT, DELETE },
+} = require('../defaults')
 
-const SECGROUP_ALLOCATE = 'secgroup.allocate';
-const SECGROUP_CLONE = 'secgroup.clone';
-const SECGROUP_DELETE = 'secgroup.delete';
-const SECGROUP_UPDATE = 'secgroup.update';
-const SECGROUP_COMMIT = 'secgroup.commit';
-const SECGROUP_CHMOD = 'secgroup.chmod';
-const SECGROUP_CHOWN = 'secgroup.chown';
-const SECGROUP_RENAME = 'secgroup.rename';
-const SECGROUP_INFO = 'secgroup.info';
-const SECGROUP_POOL_INFO = 'secgrouppool.info';
+const SECGROUP_ALLOCATE = 'secgroup.allocate'
+const SECGROUP_CLONE = 'secgroup.clone'
+const SECGROUP_DELETE = 'secgroup.delete'
+const SECGROUP_UPDATE = 'secgroup.update'
+const SECGROUP_COMMIT = 'secgroup.commit'
+const SECGROUP_CHMOD = 'secgroup.chmod'
+const SECGROUP_CHOWN = 'secgroup.chown'
+const SECGROUP_RENAME = 'secgroup.rename'
+const SECGROUP_INFO = 'secgroup.info'
+const SECGROUP_POOL_INFO = 'secgrouppool.info'
 
 const Actions = {
   SECGROUP_ALLOCATE,
@@ -39,8 +40,8 @@ const Actions = {
   SECGROUP_CHOWN,
   SECGROUP_RENAME,
   SECGROUP_INFO,
-  SECGROUP_POOL_INFO
-};
+  SECGROUP_POOL_INFO,
+}
 
 module.exports = {
   Actions,
@@ -51,9 +52,9 @@ module.exports = {
       params: {
         template: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [SECGROUP_CLONE]: {
       // inspected
@@ -61,13 +62,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         name: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [SECGROUP_DELETE]: {
       // inspected
@@ -75,9 +76,9 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [SECGROUP_UPDATE]: {
       // inspected
@@ -85,17 +86,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         template: {
           from: postBody,
-          default: ''
+          default: '',
         },
         replace: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [SECGROUP_COMMIT]: {
       // inspected
@@ -103,13 +104,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
-        vms: {
+        recover: {
           from: postBody,
-          default: false
-        }
-      }
+          default: false,
+        },
+      },
     },
     [SECGROUP_CHMOD]: {
       // inspected
@@ -117,45 +118,45 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
-        user_use: {
+        ownerUse: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        user_manage: {
+        ownerManage: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        user_admin: {
+        ownerAdmin: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        group_use: {
+        groupUse: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        group_manage: {
+        groupManage: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        group_admin: {
+        groupAdmin: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        other_use: {
+        otherUse: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        other_manage: {
+        otherManage: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        other_admin: {
+        otherAdmin: {
           from: postBody,
-          default: -1
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [SECGROUP_CHOWN]: {
       // inspected
@@ -163,17 +164,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         user: {
           from: postBody,
-          default: -1
+          default: -1,
         },
         group: {
           from: postBody,
-          default: -1
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [SECGROUP_RENAME]: {
       // inspected
@@ -181,13 +182,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         name: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [SECGROUP_INFO]: {
       // inspected
@@ -195,13 +196,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         decrypt: {
           from: query,
-          default: false
-        }
-      }
+          default: false,
+        },
+      },
     },
     [SECGROUP_POOL_INFO]: {
       // inspected
@@ -209,17 +210,17 @@ module.exports = {
       params: {
         filter: {
           from: query,
-          default: -3
+          default: -2,
         },
         start: {
           from: query,
-          default: -1
+          default: -1,
         },
         end: {
           from: query,
-          default: -1
-        }
-      }
-    }
-  }
-};
+          default: -1,
+        },
+      },
+    },
+  },
+}

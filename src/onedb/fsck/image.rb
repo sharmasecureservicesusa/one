@@ -35,8 +35,11 @@ module OneDBFsck
         @db.transaction do
             @db[:image_pool].each do |row|
                 doc = nokogiri_doc(row[:body], 'image_pool')
-
                 oid = row[:oid]
+
+                check_ugid(doc)
+
+                error = fix_permissions('IMAGE', row[:oid], doc)
 
                 persistent = ( doc.root.xpath('PERSISTENT').text == "1" )
                 current_state = doc.root.xpath('STATE').text.to_i
@@ -46,37 +49,43 @@ module OneDBFsck
                 rvms          = counters_img[:vms].size
                 n_cloning_ops = counters_img[:clones].size + counters_img[:app_clones].size
 
-                # DATA: CHECK: running vm counter with this image
-                # rewrite running_vms
-                doc.root.xpath("RUNNING_VMS") {|e|
-                    if e.text != rvms.to_s
-                        log_error("Image #{oid} RUNNING_VMS has #{e.text} \tis\t#{rvms}")
-                        e.text = rvms
-                    end
-                }
+                # For non-backup Images check VM references
+                image_type = doc.root.xpath('TYPE').text.to_i
+                if image_type != 6
+                    # DATA: CHECK: running vm counter with this image
+                    # rewrite running_vms
+                    old_rvms = doc.root.at_xpath("RUNNING_VMS")
 
-                # re-do list of VM IDs
-                vms_elem = doc.root.xpath("VMS").remove
-
-                vms_new_elem = doc.create_element("VMS")
-                doc.root.add_child(vms_new_elem)
-
-                # DATA: CHECK: running vm list with this image
-                counters_img[:vms].each do |id|
-                    id_elem = vms_elem.xpath("ID[.=#{id}]").remove
-
-                    if id_elem.nil?
-                        log_error("VM #{id} is missing from Image #{oid} VM id list")
+                    if !old_rvms.nil? && old_rvms.text != rvms.to_s
+                        log_error("Image #{oid} RUNNING_VMS has #{old_rvms.text} \tis\t#{rvms}")
+                        old_rvms.content = rvms
+                        error = true
                     end
 
-                    i_e = doc.create_element('ID')
-                    vms_new_elem.add_child(i_e).content = id.to_s
-                end
+                    # re-do list of VM IDs
+                    vms_elem = doc.root.xpath("VMS").remove
 
-                vms_elem.children.each do |id_elem|
-                    log_error("VM #{id_elem.text} is in Image #{oid} VM id list, but it should not")
-                end
+                    vms_new_elem = doc.create_element("VMS")
+                    doc.root.add_child(vms_new_elem)
 
+                    # DATA: CHECK: running vm list with this image
+                    counters_img[:vms].each do |id|
+                        id_elem = vms_elem.xpath("ID[.=#{id}]").remove
+
+                        if id_elem.empty?
+                            log_error("VM #{id} is missing from Image #{oid} VM id list")
+                            error = true
+                        end
+
+                        i_e = doc.create_element('ID')
+                        vms_new_elem.add_child(i_e).content = id.to_s
+                    end
+
+                    vms_elem.children.each do |id_elem|
+                        log_error("VM #{id_elem.text} is in Image #{oid} VM id list, but it should not")
+                        error = true
+                    end
+                end
 
                 if ( persistent && rvms > 0 )
                     n_cloning_ops = 0
@@ -85,12 +94,13 @@ module OneDBFsck
                 end
 
                 # DATA: CHECK: Check number of clones
-                doc.root.xpath("CLONING_OPS") { |e|
-                    if e.text != n_cloning_ops.to_s
-                        log_error("Image #{oid} CLONING_OPS has #{e.text} \tis\t#{n_cloning_ops}")
-                        e.text = n_cloning_ops
-                    end
-                }
+                cloning_ops = doc.root.at_xpath('CLONING_OPS')
+
+                if cloning_ops.text != n_cloning_ops.to_s
+                    log_error("Image #{oid} CLONING_OPS has #{cloning_ops.text} \tis\t#{n_cloning_ops}")
+                    cloning_ops.content = n_cloning_ops
+                    error = true
+                end
 
                 # re-do list of Images cloning this one
                 clones_elem = doc.root.xpath("CLONES").remove
@@ -104,6 +114,7 @@ module OneDBFsck
 
                     if id_elem.nil?
                         log_error("Image #{id} is missing from Image #{oid} CLONES id list")
+                        error = true
                     end
 
                     i_e = doc.create_element('ID')
@@ -112,6 +123,7 @@ module OneDBFsck
 
                 clones_elem.children.each do |id_elem|
                     log_error("Image #{id_elem.text} is in Image #{oid} CLONES id list, but it should not")
+                    error = true
                 end
 
                 # re-do list of Apps cloning this one
@@ -127,6 +139,7 @@ module OneDBFsck
 
                     if id_elem.nil?
                         log_error("Marketplace App #{id} is missing from Image #{oid} APP_CLONES id list")
+                        error = true
                     end
 
                     i_e = doc.create_element('ID')
@@ -135,6 +148,7 @@ module OneDBFsck
 
                 clones_elem.children.each do |id_elem|
                     log_error("Marketplace App #{id_elem.text} is in Image #{oid} APP_CLONES id list, but it should not")
+                    error = true
                 end
 
 
@@ -165,30 +179,24 @@ module OneDBFsck
                     end
                 end
 
-                doc.root.xpath("STATE") { |e|
-                    if e.text != state.to_s
-                        log_error("Image #{oid} has STATE " <<
-                            OpenNebula::Image::IMAGE_STATES[e.text.to_i] <<
-                            " \tis\t#{OpenNebula::Image::IMAGE_STATES[state]}")
-                        e.text = state
-                    end
-                }
+                # Update state if needed
+                old_state = doc.root.at_xpath("STATE")
 
-                # row[:body] = doc.root.to_s
+                if !old_state.nil? && old_state.text.to_i != state
+                    log_error("Image #{oid} has STATE " <<
+                        OpenNebula::Image::IMAGE_STATES[old_state.text.to_i] <<
+                        " \tis\t#{OpenNebula::Image::IMAGE_STATES[state]}")
+                    old_state.content = state
+                    error = true
+                end
 
-                # # commit
-                # @db[:image_pool_new].insert(row)
 
-                @fixes_image[oid] = doc.root.to_s
+                @fixes_image[oid] = doc.root.to_s if error
             end
         end
     end
 
     def fix_image
-        # # Rename table
-        # @db.run("DROP TABLE image_pool")
-        # @db.run("ALTER TABLE image_pool_new RENAME TO image_pool")
-
         @fixes_image.each do |oid, body|
             @db[:image_pool].where(oid: oid).update(body: body)
         end

@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -17,44 +17,55 @@
 require 'cli_helper'
 require 'open3'
 require 'io/console'
+require 'time'
+require 'io/wait'
+require 'logger'
+require 'English'
 
 begin
-    require 'opennebula'
-rescue Exception => e
-    puts "Error: "+e.message.to_s
+    require 'opennebula/version'
+    require 'opennebula/lib/client'
+    require 'opennebula/pool'
+rescue StandardError => e
+    puts 'Error: ' + e.message.to_s
     exit(-1)
 end
 
 include OpenNebula
 
+# OpenNebulaHelper module provides common methods for CLI helpers
 module OpenNebulaHelper
-    ONE_VERSION=<<-EOT
-OpenNebula #{OpenNebula::VERSION}
-Copyright 2002-2021, OpenNebula Project, OpenNebula Systems
-EOT
+
+    ONE_VERSION=<<~EOT
+        OpenNebula #{OpenNebula::VERSION}
+        Copyright 2002-2026, OpenNebula Project, OpenNebula Systems
+    EOT
 
     if ONE_LOCATION
-        TABLE_CONF_PATH     = ONE_LOCATION + "/etc/cli"
-        VAR_LOCATION        = ONE_LOCATION + "/var" if !defined?(VAR_LOCATION)
-        CLI_ADDONS_LOCATION = ONE_LOCATION + "/lib/ruby/cli/addons"
+        TABLE_CONF_PATH     = ONE_LOCATION + '/etc/cli'
+        VAR_LOCATION        = ONE_LOCATION + '/var' unless defined?(VAR_LOCATION)
+        CLI_ADDONS_LOCATION = ONE_LOCATION + '/lib/ruby/cli/addons'
         XSD_PATH            = ONE_LOCATION + '/share/schemas/xsd'
     else
-        TABLE_CONF_PATH     = "/etc/one/cli"
-        VAR_LOCATION        = "/var/lib/one" if !defined?(VAR_LOCATION)
-        CLI_ADDONS_LOCATION = "/usr/lib/one/ruby/cli/addons"
+        TABLE_CONF_PATH     = '/etc/one/cli'
+        VAR_LOCATION        = '/var/lib/one' unless defined?(VAR_LOCATION)
+        CLI_ADDONS_LOCATION = '/usr/lib/one/ruby/cli/addons'
         XSD_PATH            = '/usr/share/one/schemas/xsd'
     end
 
     EDITOR_PATH='/usr/bin/vi'
 
+    TEMPLATE_INPUT = 'A template can be passed as a file with or the content via STDIN
+Bash symbols must be escaped on STDIN passing'
+
     ########################################################################
     # Options
     ########################################################################
     XML={
-        :name  => "xml",
-        :short => "-x",
-        :large => "--xml",
-        :description => "Show the resource in xml format"
+        :name  => 'xml',
+        :short => '-x',
+        :large => '--xml',
+        :description => 'Show the resource in xml format'
     }
 
     JSON = {
@@ -75,30 +86,46 @@ EOT
     }
 
     NUMERIC={
-        :name  => "numeric",
-        :short => "-n",
-        :large => "--numeric",
-        :description => "Do not translate user and group IDs"
+        :name  => 'numeric',
+        :short => '-n',
+        :large => '--numeric',
+        :description => 'Do not translate user and group IDs'
     }
 
     KILOBYTES={
-        :name  => "kilobytes",
-        :short => "-k",
-        :large => "--kilobytes",
-        :description => "Show units in kilobytes"
+        :name  => 'kilobytes',
+        :short => '-k',
+        :large => '--kilobytes',
+        :description => 'Show units in kilobytes'
     }
 
     DESCRIBE={
-        :name  => "describe",
-        :large => "--describe",
-        :description => "Describe list columns"
+        :name  => 'describe',
+        :large => '--describe',
+        :description => 'Describe list columns'
     }
 
     APPEND = {
-        :name => "append",
-        :short => "-a",
-        :large => "--append",
-        :description => "Append new attributes to the current template"
+        :name => 'append',
+        :short => '-a',
+        :large => '--append',
+        :description => 'Append new attributes to the current template'
+    }
+
+    FILE = {
+        :name => 'file',
+        :short => '-f file',
+        :large => '--file file',
+        :description => 'Selects the template file',
+        :format => String,
+        :proc => lambda {|o, options|
+            if File.file?(o)
+                options[:file] = o
+            else
+                STDERR.puts "File `#{options[:file]}` doesn't exist"
+                exit(-1)
+            end
+        }
     }
 
     # Command line VM template options
@@ -122,7 +149,7 @@ EOT
             :large  => '--user name',
             :description => 'User name used to connect to OpenNebula',
             :format => String,
-            :proc => lambda do |o, options|
+            :proc => lambda do |o, _options|
                 OneHelper.set_user(o)
                 [0, o]
             end
@@ -132,7 +159,7 @@ EOT
             :large  => '--password password',
             :description => 'Password to authenticate with OpenNebula',
             :format => String,
-            :proc => lambda do |o, options|
+            :proc => lambda do |o, _options|
                 OneHelper.set_password(o)
                 [0, o]
             end
@@ -140,12 +167,17 @@ EOT
         {
             :name   => 'endpoint',
             :large  => '--endpoint endpoint',
-            :description => 'URL of OpenNebula xmlrpc frontend',
+            :description => 'URL of OpenNebula RPC frontend',
             :format => String,
-            :proc => lambda do |o, options|
+            :proc => lambda do |o, _options|
                 OneHelper.set_endpoint(o)
                 [0, o]
             end
+        },
+        {
+            :name   => 'grpc',
+            :large  => '--grpc',
+            :description => 'Use gRPC protocol to connect to OpenNebula'
         }
     ]
 
@@ -153,7 +185,7 @@ EOT
         {
             :name   => 'name',
             :large  => '--name name',
-            :short => "-n",
+            :short => '-n',
             :description =>
                 'Name for the new group',
             :format => String
@@ -161,7 +193,7 @@ EOT
         {
             :name   => 'admin_user',
             :large  => '--admin_user name',
-            :short => "-u",
+            :short => '-u',
             :description =>
                 'Creates an admin user for the group with name',
             :format => String
@@ -169,7 +201,7 @@ EOT
         {
             :name   => 'admin_password',
             :large  => '--admin_password pass',
-            :short => "-p",
+            :short => '-p',
             :description =>
                 'Password for the admin user of the group',
             :format => String
@@ -177,7 +209,7 @@ EOT
         {
             :name   => 'admin_driver',
             :large  => '--admin_driver driver',
-            :short => "-d",
+            :short => '-d',
             :description =>
                 'Auth driver for the admin user of the group',
             :format => String
@@ -185,43 +217,43 @@ EOT
         {
             :name   => 'resources',
             :large  => '--resources res_str',
-            :short => "-r",
+            :short => '-r',
             :description =>
-                "Which resources can be created by group users "<<
-                "(VM+NET+IMAGE+TEMPLATE by default)",
-            :format => String
+                'Which resources can be created by group users '<<
+                '(VM+NET+IMAGE+TEMPLATE by default)',
+            :format => Object
         }
     ]
 
     AS_USER = {
-            :name   => 'as_uid',
+        :name   => 'as_uid',
             :large  => '--as_uid uid',
             :format => Integer,
             :description => 'The User ID to instantiate the VM'
     }
 
     AS_GROUP = {
-            :name   => 'as_gid',
+        :name   => 'as_gid',
             :large  => '--as_gid gid',
             :format => Integer,
             :description => 'The Group ID to instantiate the VM'
     }
 
-    #NOTE: Other options defined using this array, add new options at the end
+    # NOTE: Other options defined using this array, add new options at the end
     TEMPLATE_OPTIONS=[
         {
             :name   => 'cpu',
             :large  => '--cpu cpu',
             :description =>
                 "CPU percentage reserved for the VM (1=100% one\n"<<
-                " "*31<<"CPU)",
+                ' '*31<<'CPU)',
             :format => Float
         },
         {
             :name   => 'vcpu',
             :large  => '--vcpu vcpu',
             :description =>
-                "Number of virtualized CPUs",
+                'Number of virtualized CPUs',
             :format => Integer
         },
         {
@@ -236,20 +268,20 @@ EOT
             :large  => '--memory memory',
             :description => 'Memory amount given to the VM. By default the '<<
                 "unit is megabytes. To use gigabytes add a 'g', floats "<<
-                "can be used: 8g=8192, 0.5g=512",
+                'can be used: 8g=8192, 0.5g=512',
             :format => String,
-            :proc   => lambda do |o,options|
+            :proc   => lambda do |o, _options|
                 m=o.strip.match(/^(\d+(?:\.\d+)?)(m|mb|g|gb)?$/i)
 
                 if !m
                     [-1, 'Memory value malformed']
                 else
                     multiplier=case m[2]
-                    when /(g|gb)/i
-                        1024
-                    else
-                        1
-                    end
+                               when /(g|gb)/i
+                                   1024
+                               else
+                                   1
+                               end
 
                     value=m[1].to_f*multiplier
 
@@ -260,29 +292,29 @@ EOT
         {
             :name   => 'disk',
             :large  => '--disk image0,image1',
-            :description => "Disks to attach. To use an image owned by"<<
-                            " other user use user[disk]. Add any additional"<<
+            :description => 'Disks to attach. To use an image owned by'<<
+                            ' other user use user[disk]. Add any additional'<<
                             " attributes separated by ':' and in the shape of"<<
-                            " KEY=VALUE. For example, if the disk must be"<<
-                            " resized, use image0:size=1000 . Or"<<
-                            " image0:size=1000:target=vda,image1:target=vdb",
+                            ' KEY=VALUE. For example, if the disk must be'<<
+                            ' resized, use image0:size=1000 . Or'<<
+                            ' image0:size=1000:target=vda,image1:target=vdb',
             :format => Array
         },
         {
             :name   => 'nic',
             :large  => '--nic network0,network1',
-            :description => "Networks to attach. To use a network owned by"<<
-                            " other user use user[network]. Additional"<<
-                            " attributes are supported like with the --disk"<<
-                            " option. Also you can use auto if you want that" <<
-                            " OpenNebula select automatically the network",
+            :description => 'Networks to attach. To use a network owned by'<<
+                            ' other user use user[network]. Additional'<<
+                            ' attributes are supported like with the --disk'<<
+                            ' option. Also you can use auto if you want that' <<
+                            ' OpenNebula select automatically the network',
             :format => Array
         },
         {
             :name   => 'raw',
             :large  => '--raw string',
             :description => "Raw string to add to the template. Not to be\n"<<
-                            " "*31<<"confused with the RAW attribute",
+                            ' '*31<<'confused with the RAW attribute',
             :format => String
         },
         {
@@ -338,9 +370,9 @@ EOT
             :large  => '--ssh [file]',
             :description => "Add an ssh public key to the context. If the \n"<<
                 (' '*31) << "file is omited then the user variable \n"<<
-                (' '*31) << "SSH_PUBLIC_KEY will be used.",
+                (' '*31) << 'SSH_PUBLIC_KEY will be used.',
             :format => String,
-            :proc => lambda do |o, options|
+            :proc => lambda do |o, _options|
                 if !o
                     [0, true]
                 else
@@ -357,7 +389,7 @@ EOT
             :name   => 'context',
             :large  => '--context line1,line2,line3',
             :format => Array,
-            :description => 'Lines to add to the context section'
+            :description => 'Replaces the context section with the specified lines'
         },
         {
             :name   => 'boot',
@@ -390,31 +422,72 @@ EOT
             :description => 'Sends READY=YES to OneGate, useful for OneFlow'
         },
         {
-            :name   => 'vcenter_vm_folder',
-            :large  => '--vcenter_vm_folder path',
-            :format => String,
-            :description => "In a vCenter environment sets the the VMs and Template folder where the VM will be placed in." \
-            " The path uses slashes to separate folders. For example: --vcenter_vm_folder \"/Management/VMs\""
-        },
-        {
             :name   => 'user_inputs',
             :large  => '--user-inputs ui1,ui2,ui3',
-            :format => Array,
+            :format => String,
             :description => 'Specify the user inputs values when instantiating',
-            :proc => lambda do |o, options|
-                # Store user inputs that has been already processed
-                options[:user_inputs_keys] = []
+            :proc => lambda do |_o, options|
+                keys   = options[:user_inputs].scan(/(?:^|,)([^,=]+)=/).flatten
+                values = options[:user_inputs].scan(/=(.+?)(?=,[^,]+=|$)/).flatten
 
-                # escape values
-                options[:user_inputs].map! do |user_input|
-                    user_input_split = user_input.split('=')
+                options[:user_inputs_keys] = keys
 
-                    options[:user_inputs_keys] << user_input_split[0]
+                options[:user_inputs] = keys.zip(values).map do |k, v|
+                    %(#{k}="#{v}")
+                end.join("\n")
+            end
+        },
+        {
+            :name   => 'video',
+            :large  => '--video type',
+            :format => String,
+            :description => 'Add a custom video device (none, vga, cirrus, virtio)'
+        },
+        {
+            :name   => 'video_iommu',
+            :large  => '--video-iommu',
+            :description => 'Enable IOMMU (I/O Memory Management Unit) for the video device'
+        },
+        {
+            :name   => 'video_ats',
+            :large  => '--video-ats',
+            :description => 'Enable ATS (Address Translation Services) for the video device'
+        },
+        {
+            :name   => 'video_vram',
+            :large  => '--video-vram vram',
+            :description => 'VRAM allocated to the video device. By default the ' +
+                "unit is megabytes. To use gigabytes add a 'g', floats " +
+                'can be used: 8g=8192, 0.5g=512',
+            :format => String,
+            :proc   => lambda do |o, _options|
+                m=o.strip.match(/^(\d+(?:\.\d+)?)(m|mb|g|gb)?$/i)
 
-                    "#{user_input_split[0]}=\"#{user_input_split[1]}\""
+                if !m
+                    [-1, 'VRAM value malformed']
+                else
+                    multiplier=case m[2]
+                               when /(g|gb)/i
+                                   1048576 # = 1024 * 1024
+                               else
+                                   1024
+                               end
+
+                    value=m[1].to_f*multiplier
+
+                    [0, value.floor]
                 end
-
-                options[:user_inputs] = o.join("\n")
+            end
+        },
+        {
+            :name   => 'video_resolution',
+            :large  => '--video-resolution resolution',
+            :format => String,
+            :description => 'Video resolution, in format like: 1280x720 or 1920x1080',
+            :proc   => lambda do |_o, _options|
+                if !m.match?(/\d{3,4}x\d{3,4}/)
+                    [-1, 'Video Resolution value malformed']
+                end
             end
         },
         AS_GROUP,
@@ -424,7 +497,7 @@ EOT
     FORCE={
         :name  => 'force',
         :large  => '--force',
-        :description => 'Overwrite the file'
+        :description => 'Ignore errors (if possible)'
     }
 
     EXTENDED={
@@ -439,22 +512,94 @@ EOT
         :description => 'Get decrypted attributes'
     }
 
+    SCHEDULE_OPTIONS=[
+        SCHEDULE = {
+            :name => 'schedule',
+            :large => '--schedule TIME',
+            :description => 'Schedules this action to be executed after' \
+            'the given time. For example: onevm resume 0 --schedule "09/23 14:15"',
+            :format => String,
+            :proc => lambda {|o, options|
+                if o[0] == '+'
+                    options[:schedule] = o
+                elsif o == 'now'
+                    options[:schedule] = Time.now.to_i
+                else
+                    begin
+                        options[:schedule] = Time.parse(o).to_i
+                    rescue StandardError
+                        STDERR.puts "Error parsing time spec: #{o}"
+                        exit(-1)
+                    end
+                end
+            }
+        },
+
+        WEEKLY = {
+            :name => 'weekly',
+            :large => '--weekly days',
+            :description => 'Repeats the schedule action the days of the week ' \
+            'specified, it can be a number between 0 (Sunday) to 6 (Saturday) ' \
+            'separated with commas. ' \
+            'For example: onevm resume 0 --schedule "09/23 14:15" --weekly 0,2,4',
+            :format => String
+        },
+
+        MONTHLY = {
+            :name => 'monthly',
+            :large => '--monthly days',
+            :description => 'Repeats the schedule action the days of the month ' \
+            'specified, it can be a number between 1,31 separated with commas. ' \
+            'For example: onevm resume 0 --schedule "09/23 14:15" --monthly 1,14',
+            :format => String
+        },
+
+        YEARLY = {
+            :name => 'yearly',
+            :large => '--yearly days',
+            :description => 'Repeats the schedule action the days of the year ' \
+            'specified, it can be a number between 0,365 separated with commas. ' \
+            'For example: onevm resume 0 --schedule "09/23 14:15" --yearly 30,60',
+            :format => String
+        },
+
+        HOURLY = {
+            :name => 'hourly',
+            :large => '--hourly hour',
+            :description => 'Repeats the schedule action with the given hourly frequency. ' \
+            'For example (every 5 hours): onevm resume 0 --schedule "09/23 14:15" --hourly 5',
+            :format => Numeric
+        },
+
+        END_TIME = {
+            :name => 'end',
+            :large => '--end number|TIME',
+            :description => '----',
+            :format => String
+        }
+    ]
+
     TEMPLATE_OPTIONS_VM   = [TEMPLATE_NAME_VM] + TEMPLATE_OPTIONS + [DRY]
 
     CAPACITY_OPTIONS_VM   = [TEMPLATE_OPTIONS[0], TEMPLATE_OPTIONS[1],
-      TEMPLATE_OPTIONS[3]]
+                             TEMPLATE_OPTIONS[3]]
 
     UPDATECONF_OPTIONS_VM = TEMPLATE_OPTIONS[6..15] + [TEMPLATE_OPTIONS[2],
-      TEMPLATE_OPTIONS[17], TEMPLATE_OPTIONS[18]]
+                                                       TEMPLATE_OPTIONS[17], TEMPLATE_OPTIONS[18]]
 
     FORMAT = [XML, JSON, YAML]
 
     OPTIONS = FORMAT, EXTENDED, NUMERIC, KILOBYTES
 
+    BACKUP_MODES = ['FULL', 'INCREMENT']
+
+    # rubocop:disable Style/ClassVars
+    # Base class for all OpenNebula CLI helper classes
     class OneHelper
+
         attr_accessor :client
 
-        def self.get_client(options={}, force=false)
+        def self.get_client(options = {}, force = false)
             if !force && defined?(@@client)
                 @@client
             else
@@ -470,7 +615,7 @@ EOT
                 end
 
                 if user
-                    password=password||options[:password]||self.get_password
+                    password=password||options[:password]||get_password
                     secret="#{user}:#{password}"
                 end
 
@@ -497,10 +642,11 @@ EOT
             if defined?(@@client)
                 @@client
             else
-                self.get_client
+                get_client
             end
         end
 
+        # rubocop:disable Naming/AccessorMethodName
         def self.set_user(user)
             @@user=user
         end
@@ -513,10 +659,10 @@ EOT
             @@endpoint=endpoint
         end
 
-        if RUBY_VERSION>="1.9.3"
+        if RUBY_VERSION>='1.9.3'
             require 'io/console'
             def self.get_password
-                print "Password: "
+                print 'Password: '
                 pass=nil
                 STDIN.noecho {|io| pass=io.gets }
                 puts
@@ -528,25 +674,35 @@ EOT
         else
             # This function is copied from ruby net/imap.rb
             def self.get_password
-                print "Password: "
-                system("stty", "-echo")
+                print 'Password: '
+                system('stty', '-echo')
                 begin
                     @@password = STDIN.gets.chop
-                    return @@password
+                    @@password
                 ensure
-                    system("stty", "echo")
+                    system('stty', 'echo')
                     print "\n"
                 end
             end
         end
+        # rubocop:enable Naming/AccessorMethodName
+        # rubocop:enable Style/ClassVars
 
-        def initialize(secret=nil, endpoint=nil)
+        def self.list_layout_help
+            "The default columns and their layout can be configured in #{conf_file}"
+        end
+
+        def self.template_input_help(object_name)
+            "#{TEMPLATE_INPUT}\nWhen using a template add only one #{object_name} instance."
+        end
+
+        def initialize(_secret = nil, _endpoint = nil)
             @client=nil
 
             @translation_hash = nil
         end
 
-        def set_client(options, client=nil)
+        def set_client(options, client = nil)
             if client.nil?
                 @client=OpenNebulaHelper::OneHelper.get_client(options, true)
             else
@@ -554,16 +710,24 @@ EOT
             end
         end
 
-        def create_resource(options, &block)
+        def create_resource(_options, &block)
             resource = factory
 
             rc = block.call(resource)
             if OpenNebula.is_error?(rc)
-                return -1, rc.message
+                [-1, rc.message]
             else
-                puts "ID: #{resource.id.to_s}"
-                return 0
+                puts "ID: #{resource.id}"
+                0
             end
+        end
+
+        def backup_mode_valid?(sus_backup_mode)
+            BACKUP_MODES.each do |backup_mode|
+                return true if backup_mode.casecmp?(sus_backup_mode)
+            end
+
+            false
         end
 
         #-----------------------------------------------------------------------
@@ -576,6 +740,7 @@ EOT
             p_r, p_w = IO.pipe
 
             Signal.trap('PIPE', 'SIG_IGN')
+            Signal.trap('PIPE', 'EXIT')
 
             lpid = fork do
                 $stdin.reopen(p_r)
@@ -595,7 +760,7 @@ EOT
             p_w.close
             p_r.close
 
-            return lpid
+            lpid
         end
 
         def stop_pager(lpid)
@@ -604,7 +769,7 @@ EOT
             begin
                 Process.wait(lpid)
             rescue Interrupt
-                Process.kill("TERM", lpid)
+                Process.kill('TERM', lpid)
                 Process.wait(lpid)
             rescue Errno::ECHILD
             end
@@ -612,13 +777,12 @@ EOT
 
         def print_page(pool, options)
             elements = 0
-            page     = ""
+            page     = ''
 
             if options[:xml]
-                pool.each {|e|
-                    elements += 1
-                    page << e.to_xml(true) << "\n"
-                }
+                elements += 1
+
+                page << pool.to_xml(true)
             else
                 pname = pool.pool_name
                 ename = pool.element_name
@@ -640,20 +804,19 @@ EOT
                 end
             end
 
-            return elements, page
+            [elements, page]
         end
 
         #-----------------------------------------------------------------------
         # List the pool in table form, it uses pagination for interactive
         # output
         #-----------------------------------------------------------------------
-        def list_pool_table(table, pool, options, filter_flag)
-            if $stdout.isatty and (!options.key?:no_pager)
+        def list_pool_table(table, pool, options, _filter_flag)
+            if $stdout.isatty && (!options.key? :no_pager)
                 size = $stdout.winsize[0] - 1
 
                 # ----------- First page, check if pager is needed -------------
                 rc = pool.get_page(size, 0, false, options[:state])
-                ps = ""
 
                 return -1, rc.message if OpenNebula.is_error?(rc)
 
@@ -710,30 +873,29 @@ EOT
                 elements, hash = print_page(pool, options)
 
                 if options[:ids] && elements
-                    arr = [hash[pool.pool_name][pool.element_name]].flatten
-                    arr.reject! do |element|
-                        !options[:ids].include?(element['ID'].to_i)
+                    hash = [hash[pool.pool_name][pool.element_name]].flatten
+                    hash.select! do |element|
+                        options[:ids].include?(element['ID'].to_i)
                     end
                 end
 
                 table.show(hash, options)
             end
 
-            return 0
+            0
         end
 
         #-----------------------------------------------------------------------
         # List pool in XML format, pagination is used in interactive output
         #-----------------------------------------------------------------------
-        def list_pool_xml(pool, options, filter_flag)
+        def list_pool_xml(pool, options, _filter_flag)
             extended = options.include?(:extended) && options[:extended]
 
-            if $stdout.isatty and (!options.key?:no_pager)
+            if $stdout.isatty && (!options.key? :no_pager)
                 size = $stdout.winsize[0] - 1
 
                 # ----------- First page, check if pager is needed -------------
                 rc = pool.get_page(size, 0, extended, options[:state])
-                ps = ""
 
                 return -1, rc.message if OpenNebula.is_error?(rc)
 
@@ -747,12 +909,9 @@ EOT
                     ppid = start_pager
                 end
 
-                puts "<#{pname}>"
-
                 puts page
 
                 if elements < size
-                    puts "</#{pname}>"
                     return 0
                 end
 
@@ -792,7 +951,7 @@ EOT
 
                 stop_pager(ppid)
             else
-                if pool.pool_name == "VM_POOL" && extended
+                if pool.pool_name == 'VM_POOL' && extended
                     rc = pool.info_all_extended
                 else
                     rc = pool.info
@@ -803,21 +962,20 @@ EOT
                 puts pool.to_xml(true)
             end
 
-            return 0
+            0
         end
 
         #-----------------------------------------------------------------------
         # List pool in JSON format, pagination is used in interactive output
         #-----------------------------------------------------------------------
-        def list_pool_format(pool, options, filter_flag)
+        def list_pool_format(pool, options, _filter_flag)
             extended = options.include?(:extended) && options[:extended]
 
-            if $stdout.isatty and (!options.key?:no_pager)
+            if $stdout.isatty && (!options.key? :no_pager)
                 size = $stdout.winsize[0] - 1
 
                 # ----------- First page, check if pager is needed -------------
                 rc = pool.get_page(size, 0, extended, options[:state])
-                ps = ""
 
                 return -1, rc.message if OpenNebula.is_error?(rc)
 
@@ -868,7 +1026,7 @@ EOT
 
                 stop_pager(ppid)
             else
-                if pool.pool_name == "VM_POOL" && extended
+                if pool.pool_name == 'VM_POOL' && extended
                     rc = pool.info_all_extended
                 else
                     rc = pool.info
@@ -879,26 +1037,28 @@ EOT
                 yield(pool) if block_given?
             end
 
-            return 0
+            0
         end
 
         #-----------------------------------------------------------------------
         # List pool table in top-like form
         #-----------------------------------------------------------------------
         def list_pool_top(table, pool, options)
-            table.top(options) {
+            table.top(options) do
                 array = pool.get_hash
 
                 return -1, array.message if OpenNebula.is_error?(array)
 
                 array
-            }
+            end
 
-            return 0
+            0
         end
 
+        def list_pool(options, top = false, filter_flag = nil)
+            # Capture Broken pipe
+            Signal.trap('PIPE', 'EXIT')
 
-        def list_pool(options, top=false, filter_flag=nil)
             table = format_pool(options)
 
             if options[:describe]
@@ -911,31 +1071,27 @@ EOT
 
             pool  = factory_pool(filter_flag)
             pname = pool.pool_name
-            ename = pool.element_name
 
             if top
                 return list_pool_top(table, pool, options)
             elsif options[:xml]
                 return list_pool_xml(pool, options, filter_flag)
             elsif options[:json]
-                list_pool_format(pool, options, filter_flag) do |pool|
-                    hash        = check_resource_xsd(pool, pname)
-                    hash[pname] = check_resource_xsd(hash[pname], ename)
-
+                return list_pool_format(pool, options, filter_flag) do |p|
+                    hash = check_resource_xsd(p, pname)
                     puts ::JSON.pretty_generate(hash)
                 end
             elsif options[:yaml]
-                list_pool_format(pool, options, filter_flag) do |pool|
-                    hash        = check_resource_xsd(pool, pname)
-                    hash[pname] = check_resource_xsd(hash[pname], ename)
-
+                return list_pool_format(pool, options, filter_flag) do |p|
+                    hash = check_resource_xsd(p, pname)
                     puts hash.to_yaml(:indent => 4)
                 end
             else
                 return list_pool_table(table, pool, options, filter_flag)
             end
-
-            return 0
+        rescue SystemExit, Interrupt
+            # Rescue ctrl + c when paginated
+            0
         end
 
         # Check if a resource defined by attributes is referenced in pool
@@ -973,21 +1129,21 @@ EOT
             return -1, rc.message if OpenNebula.is_error?(rc)
 
             if options[:xml]
-                return 0, resource.to_xml(true)
+                [0, resource.to_xml(true)]
             elsif options[:json]
                 # If body is set, the resource contains a JSON inside
                 if options[:body]
-                    return 0, check_resource_xsd(resource)
+                    [0, check_resource_xsd(resource)]
                 else
-                    return 0, ::JSON.pretty_generate(
+                    [0, ::JSON.pretty_generate(
                         check_resource_xsd(resource)
-                    )
+                    )]
                 end
             elsif options[:yaml]
-                return 0, check_resource_xsd(resource).to_yaml(:indent => 4)
+                [0, check_resource_xsd(resource).to_yaml(:indent => 4)]
             else
                 format_resource(resource, options)
-                return 0
+                0
             end
         end
 
@@ -996,19 +1152,19 @@ EOT
 
             rc = block.call(resource)
             if OpenNebula.is_error?(rc)
-                return -1, rc.message
+                [-1, rc.message]
             else
                 if options[:verbose]
                     puts "#{self.class.rname} #{id}: #{verbose}"
                 end
-                return 0
+                0
             end
         end
 
-        def perform_actions(ids,options,verbose,&block)
+        def perform_actions(ids, options, verbose, &block)
             exit_code = 0
             ids.each do |id|
-                rc = perform_action(id,options,verbose,&block)
+                rc = perform_action(id, options, verbose, &block)
 
                 unless rc[0]==0
                     STDERR.puts rc[1]
@@ -1022,7 +1178,7 @@ EOT
         ########################################################################
         # Id translation
         ########################################################################
-        def user_name(resource, options={})
+        def user_name(resource, options = {})
             if options[:numeric]
                 resource['UID']
             else
@@ -1030,7 +1186,7 @@ EOT
             end
         end
 
-        def group_name(resource, options={})
+        def group_name(resource, options = {})
             if options[:numeric]
                 resource['GID']
             else
@@ -1054,7 +1210,7 @@ EOT
         end
 
         def self.to_id_desc
-            "OpenNebula #{self.rname} name or id"
+            "OpenNebula #{rname} name or id"
         end
 
         def list_to_id(names)
@@ -1064,7 +1220,7 @@ EOT
             pool     = rc[1]
             poolname = self.class.rname
 
-            result = names.split(',').collect { |name|
+            result = names.split(',').collect do |name|
                 if name.match(/^[0123456789]+$/)
                     name.to_i
                 else
@@ -1076,76 +1232,70 @@ EOT
 
                     rc[1]
                 end
-            }
+            end
 
-            return 0, result
+            [0, result]
         end
 
         def self.list_to_id_desc
-            "Comma-separated list of OpenNebula #{self.rname} names or ids"
+            "Comma-separated list of OpenNebula #{rname} names or ids"
         end
 
         def self.name_to_id(name, pool, ename)
-            if ename=="CLUSTER" and name.upcase=="ALL"
-                return 0, "ALL"
+            if ename == 'CLUSTER' && name.upcase == 'ALL'
+                return 0, 'ALL'
             end
 
-            objects=pool.select {|object| object.name==name }
+            objects = pool.select {|object| object.name == name }
 
-            if objects.length>0
-                if objects.length>1
-                    return -1, "There are multiple #{ename}s with name #{name}."
-                else
-                    result = objects.first.id
-                end
-            else
-                return -1, "#{ename} named #{name} not found."
-            end
+            return -1, "#{ename} named #{name} not found." if objects.empty?
+            return -1, "There are multiple #{ename}s with name #{name}." if objects.length > 1
 
-            return 0, result
+            result = objects.first.id
+
+            [0, result]
         end
 
         def filterflag_to_i(str)
             filter_flag = case str
-            when "a", "all"   then OpenNebula::Pool::INFO_ALL
-            when "m", "mine"  then OpenNebula::Pool::INFO_MINE
-            when "g", "group" then OpenNebula::Pool::INFO_GROUP
-            when "G", "primary group" then OpenNebula::Pool::INFO_PRIMARY_GROUP
-            else
-                if str.match(/^[0123456789]+$/)
-                    str.to_i
-                else
-                    rc = OpenNebulaHelper.rname_to_id(str, "USER")
-                    if rc.first==-1
-                        return rc
-                    else
-                        rc[1]
-                    end
-                end
-            end
+                          when 'a', 'all'   then OpenNebula::Pool::INFO_ALL
+                          when 'm', 'mine'  then OpenNebula::Pool::INFO_MINE
+                          when 'g', 'group' then OpenNebula::Pool::INFO_GROUP
+                          when 'G', 'primary group' then OpenNebula::Pool::INFO_PRIMARY_GROUP
+                          else
+                              if str.match(/^[0123456789]+$/)
+                                  str.to_i
+                              else
+                                  rc = OpenNebulaHelper.rname_to_id(str, 'USER')
+                                  return rc if rc.first==-1
 
-            return 0, filter_flag
+                                  rc[1]
+
+                              end
+                          end
+
+            [0, filter_flag]
         end
 
         def self.filterflag_to_i_desc
-            desc=<<-EOT
-a, all            all the known #{self.rname}s
-m, mine           the #{self.rname} belonging to the user in ONE_AUTH
-g, group          'mine' plus the #{self.rname} belonging to the groups
-                  the user is member of
-G, primary group  the #{self.rname} owned the user's primary group
-uid               #{self.rname} of the user identified by this uid
-user              #{self.rname} of the user identified by the username
-EOT
+            <<~EOT
+                a, all            all the known #{rname}s
+                m, mine           the #{rname} belonging to the user in ONE_AUTH
+                g, group          'mine' plus the #{rname} belonging to the groups
+                                  the user is member of
+                G, primary group  the #{rname} owned the user's primary group
+                uid               #{rname} of the user identified by this uid
+                user              #{rname} of the user identified by the username
+            EOT
         end
 
-        def self.table_conf(conf_file=self.conf_file)
-            path = "#{ENV["HOME"]}/.one/cli/#{conf_file}"
+        def self.table_conf(conf_file = self.conf_file)
+            path = "#{Dir.home}/.one/cli/#{conf_file}"
 
-            if File.exists?(path)
-                return path
+            if File.exist?(path)
+                path
             else
-                return "#{TABLE_CONF_PATH}/#{conf_file}"
+                "#{TABLE_CONF_PATH}/#{conf_file}"
             end
         end
 
@@ -1165,34 +1315,35 @@ EOT
             rname = self.class.rname
 
             if phash["#{rname}_POOL"] &&
-                    phash["#{rname}_POOL"]["#{rname}"]
-                if phash["#{rname}_POOL"]["#{rname}"].instance_of?(Array)
-                    phash = phash["#{rname}_POOL"]["#{rname}"]
+                    phash["#{rname}_POOL"][rname]
+                if phash["#{rname}_POOL"][rname].instance_of?(Array)
+                    phash = phash["#{rname}_POOL"][rname]
                 else
-                    phash = [phash["#{rname}_POOL"]["#{rname}"]]
+                    phash = [phash["#{rname}_POOL"][rname]]
                 end
             else
-                phash = Array.new
+                phash = []
             end
 
             phash
         end
 
+        # rubocop:disable Naming/AccessorMethodName
         def get_pool
+            # rubocop:enable Naming/AccessorMethodName
             user_flag = OpenNebula::Pool::INFO_ALL
             pool = factory_pool(user_flag)
 
             rc = pool.info
             if OpenNebula.is_error?(rc)
-                if rc.message.empty?
-                    return -1, "OpenNebula #{self.class.rname} name not " <<
-                           "found, use the ID instead"
-                else
-                    return -1,rc.message
-                end
+                return -1, rc.message unless rc.message.empty?
+
+                return -1, "OpenNebula #{self.class.rname} name not " <<
+                       'found, use the ID instead'
+
             end
 
-            return 0, pool
+            [0, pool]
         end
 
         def get_format_size(pool, options)
@@ -1218,14 +1369,44 @@ EOT
         # @return [Object] Hash with correct values
         def check_resource_xsd(resource, ename = nil)
             hash  = resource.to_hash
-            ename = hash.keys.first unless ename
+            ename ||= hash.keys.first
             xsd   = read_xsd(ename)
 
             return hash unless xsd
 
-            hash[ename] = check_xsd(hash[ename], nil, ename, xsd)
+            if xsd.keys.include?('complexType')
+                xsd = xsd['complexType']['sequence']['element']
+            else
+                xsd = xsd['element']
+            end
+
+            # rubocop:disable-next Style/ArrayCoercion
+            xsd = [xsd] unless xsd.is_a? Array
+
+            check_xsd(hash[ename], xsd)
 
             hash
+        end
+
+        # Replaces refs in xsd definition
+        # limited func: only traverse hashes (not arrays), but works well for pools
+        #
+        # @param h [Hash] XSD in hash format
+        #
+        # @return [Object] XSD but where ref were, there inner XSD is loaded
+        def replace_refs(h)
+            return h unless h.is_a? Hash
+
+            if h.keys.include? 'ref'
+                ref_xsd = read_xsd(h['ref'])
+                return ref_xsd unless ref_xsd.nil?
+
+                h
+            else
+                h.each do |k, v|
+                    h[k] = replace_refs(v)
+                end
+            end
         end
 
         # Read XSD file and parse to XML
@@ -1234,6 +1415,7 @@ EOT
         #
         # @return [Hash] XSD in hash format, nil if not found
         def read_xsd(ename)
+            require 'active_support'
             require 'active_support/core_ext/hash/conversions'
 
             # Try GEM directory
@@ -1246,218 +1428,206 @@ EOT
 
             unless File.exist?(file)
                 STDERR.puts "WARNING: XSD for #{ename} not found, skipping check"
-                return nil
+                return
             end
 
             hash = Hash.from_xml(Nokogiri::XML(File.read(file)).to_s)
+
             hash = hash['schema']['element']
 
-            if hash.keys.include?('complexType')
-                hash['complexType']['sequence']['element']
-            else
-                hash['element']
+            # Schemas may define several top-level elements (e.g. vnet.xsd
+            # defines MIRROR and VNET), pick the one matching the resource
+            if hash.is_a?(Array)
+                hash = hash.find {|e| e['name'] == ename } || hash.first
             end
+
+            replace_refs(hash)
         end
 
-        # Check values XSD
+        # Decides if given xsd definiton should be array in xml
+        # Must be hash and contain either 'maxOccurs' => unbounded'
+        #                              or 'maxOccurs' => >1
         #
-        # @param hash     [Object] Resource information in hash format
-        # @param elements [Array]  Keys to check
-        # @param ename    [String] Element name to take XSD
-        # @param xsd      [Hash]   XSD file content
-        # @param parents  [Array]  Parent keys of current hash
-        def check_xsd(hash, elements, ename, xsd, parents = [])
-            return unless hash
+        # @param e [Hash] XSD definition transfomred in hash
+        #
+        # @return [Boolean]
+        #
+        def is_array?(e)
+            return false if e.nil?
+            return false unless e.is_a? Hash
 
-            if (hash.is_a? Hash) && !hash.empty?
-                hash.map do |ki, vi|
-                    vi = [vi].flatten if is_array?(xsd, [ki])
+            e['maxOccurs'] == 'unbounded' || e['maxOccurs'].to_i > 1
+        end
 
-                    if (vi.is_a? Hash) && !vi.empty?
-                        parents << ki
+        # Decides if given xsd definiton is complex type sequence
+        # Must be hash and contain nested hash
+        #   ['complexType']['sequence']['element']
+        #
+        # @param  [Hash] XSD definition transfomred in hash
+        #
+        # @return [Boolean]
+        #
+        def xsd_complex_sequence?(x)
+            x['complexType']['sequence']['element'] rescue return false
+            true
+        end
 
-                        vi.map do |kj, vj|
-                            parents << kj
+        # Decides if given xsd definiton is complex type all
+        # Must be hash and contain nested hash
+        #   ['complexType']['all']['element']
+        #
+        # @param  [Hash] XSD definition transfomred in hash
+        #
+        # @return [Boolean]
+        #
+        def xsd_complex_all?(x)
+            x['complexType']['all']['element'] rescue return false
+            true
+        end
 
-                            path = (parents + [ki, kj]).uniq
-                            vj   = [vj].flatten if is_array?(xsd, path)
+        # Recursively traverse the OpenNebula resource (in Hash) and it's XSD
+        # Where array is required in XSD, there encapsulate the entry into [ ]
+        # Typically usefull for single disk, snapshots etc.
+        #
+        # @param hash     [Hash]   Resource information in hash format
+        # @param xsd      [Hash]   XSD of the resource, transformed into hash
+        #
+        def check_xsd(hash, xsd)
+            return unless hash || hash.empty?
 
-                            hash[ki][kj] = check_xsd(vj,
-                                                     [ki, kj],
-                                                     ename,
-                                                     xsd,
-                                                     parents)
+            hash.each do |k, v|
+                # find the elem definition in xsd array
+                xsd_elem = xsd.select {|e| e['name'] == k }.first unless xsd.nil?
+
+                if xsd_complex_sequence?(xsd_elem) || xsd_complex_all?(xsd_elem)
+
+                    # go deeper in xsd, xsd is ehter complex sequence or all
+                    begin
+                        inner_xsd = xsd_elem['complexType']['sequence']['element']
+                    rescue StandardError
+                        inner_xsd = xsd_elem['complexType']['all']['element']
+                    end
+
+                    # recursively traverse resource - hash
+                    if v.is_a? Hash
+                        hash[k] = check_xsd(v, inner_xsd)
+
+                    # recursively traverse resource - array
+                    elsif v.is_a? Array
+                        hash[k] = []
+                        v.each do |e|
+                            hash[k] << check_xsd(e, inner_xsd)
                         end
-
-                        parents.clear
-                    elsif vi.is_a? Array
-                        hash[ki] = check_xsd(vi, [ki], ename, xsd, parents)
-                    else
-                        hash[ki] = check_xsd(vi, [ki], ename, xsd, parents)
                     end
                 end
 
-                hash
-            elsif hash.is_a? Array
-                ret = []
-
-                hash.each do |v|
-                    ret << check_xsd(v, elements, ename, xsd, parents)
-                end
-
-                ret
-            else
-                check_type(hash) do
-                    type = get_xsd_path(xsd, elements)
-                    type['type'] unless type.nil?
+                # if XSD requires array, do so in resource if missing
+                if is_array?(xsd_elem) && (!v.is_a? Array)
+                    hash[k] = [v]
                 end
             end
         end
 
-        # Get xsd path value
-        #
-        # @param xsd      [Hash]  XSD information
-        # @param elements [Array] Path to get
-        #
-        # @return [Hash] Path information
-        def get_xsd_path(xsd, elements)
-            return unless elements
-
-            element = elements.shift
-
-            # Return nil, because is an empty complexType
-            return unless element
-
-            element = [xsd].flatten.find do |v|
-                v['name'] == element || v['ref'] == element
-            end
-
-            # Return nil, because element was not find in XSD
-            return unless element
-
-            if element.keys.include?('complexType') && !elements.empty?
-                if element['complexType']['all']
-                    element = element['complexType']['all']['element']
-                else
-                    element = element['complexType']['sequence']['element']
-                end
-
-                get_xsd_path(element, elements)
-            else
-                element
-            end
-        end
-
-        # CHeck if current element is an array
-        #
-        # @param xsd      [Hash]  XSD information
-        # @param elements [Array] Path to check
-        #
-        # @return [Boolean] True if it's an array, false otherwise
-        def is_array?(xsd, elements)
-            max = get_xsd_path(xsd, elements)
-            max = max['maxOccurs'] if max
-
-            max == 'unbounded' || max.to_i > 1
-        end
-
-        # Check XSD type for especific value
-        #
-        # @param value [Object] Value to check
-        #
-        # @return [Object] nil if the type is not correct, value otherwise
-        def check_type(value)
-            type = yield if block_given?
-
-            # If there is no type, return current value
-            return value unless type
-
-            types = %w[string decimal integer boolean date time]
-            type  = type.split(':')[1]
-
-            if types.include?(type)
-                # If the current type is different, return string
-                # because this value doesn't respect the type
-                if (value.is_a? Hash) || (value.is_a? Array)
-                    ''
-                else
-                    value
-                end
-            else
-                value
-            end
-        end
     end
 
-    def OpenNebulaHelper.rname_to_id(name, poolname)
+    def self.rname_to_id(name, poolname)
         return 0, name.to_i if name.match(/^[0123456789]+$/)
 
         client=OneHelper.client
 
         pool = case poolname
-        when "HOST"          then OpenNebula::HostPool.new(client)
-        when "HOOK"          then OpenNebula::HookPool.new(client)
-        when "GROUP"         then OpenNebula::GroupPool.new(client)
-        when "USER"          then OpenNebula::UserPool.new(client)
-        when "DATASTORE"     then OpenNebula::DatastorePool.new(client)
-        when "CLUSTER"       then OpenNebula::ClusterPool.new(client)
-        when "VNET"          then OpenNebula::VirtualNetworkPool.new(client)
-        when "IMAGE"         then OpenNebula::ImagePool.new(client)
-        when "VMTEMPLATE"    then OpenNebula::TemplatePool.new(client)
-        when "VNTEMPLATES"   then OpenNebula::VNTemplatePool.new(client)
-        when "VM"            then OpenNebula::VirtualMachinePool.new(client)
-        when "ZONE"          then OpenNebula::ZonePool.new(client)
-        when "MARKETPLACE"   then OpenNebula::MarketPlacePool.new(client)
-        when "FLOWTEMPLATES" then OpenNebula::ServiceTemplatePool.new(client)
-        end
+               when 'HOST'
+                   require 'opennebula/host_pool'
+                   OpenNebula::HostPool.new(client)
+               when 'HOOK'
+                   require 'opennebula/hook_pool'
+                   OpenNebula::HookPool.new(client)
+               when 'GROUP'
+                   require 'opennebula/group_pool'
+                   OpenNebula::GroupPool.new(client)
+               when 'USER'
+                   require 'opennebula/user_pool'
+                   OpenNebula::UserPool.new(client)
+               when 'DATASTORE'
+                   require 'opennebula/datastore_pool'
+                   OpenNebula::DatastorePool.new(client)
+               when 'CLUSTER'
+                   require 'opennebula/cluster_pool'
+                   OpenNebula::ClusterPool.new(client)
+               when 'VNET'
+                   require 'opennebula/virtual_network_pool'
+                   OpenNebula::VirtualNetworkPool.new(client)
+               when 'IMAGE'
+                   require 'opennebula/image_pool'
+                   OpenNebula::ImagePool.new(client)
+               when 'VMTEMPLATE'
+                   require 'opennebula/template_pool'
+                   OpenNebula::TemplatePool.new(client)
+               when 'VNTEMPLATES'
+                   require 'opennebula/vntemplate_pool'
+                   OpenNebula::VNTemplatePool.new(client)
+               when 'VM'
+                   require 'opennebula/virtual_machine_pool'
+                   OpenNebula::VirtualMachinePool.new(client)
+               when 'VMGROUP'
+                   require 'opennebula/vm_group_pool'
+                   OpenNebula::VMGroupPool.new(client)
+               when 'ZONE'
+                   require 'opennebula/zone_pool'
+                   OpenNebula::ZonePool.new(client)
+               when 'MARKETPLACE'
+                   require 'opennebula/marketplace_pool'
+                   OpenNebula::MarketPlacePool.new(client)
+               when 'FLOWTEMPLATES'
+                   OpenNebula::ServiceTemplatePool.new(client)
+               end
 
         rc = pool.info
         if OpenNebula.is_error?(rc)
             return -1, "OpenNebula #{poolname} name not found," <<
-                       " use the ID instead"
+                       ' use the ID instead'
         end
 
         OneHelper.name_to_id(name, pool, poolname)
     end
 
-    def OpenNebulaHelper.size_in_mb(size)
+    def self.size_in_mb(size)
         m = size.match(/^(\d+(?:\.\d+)?)(t|tb|m|mb|g|gb)?$/i)
 
         if !m
             # return OpenNebula::Error.new('Size value malformed')
-            return -1, 'Size value malformed'
+            [-1, 'Size value malformed']
         else
             multiplier=case m[2]
-            when /(t|tb)/i
-                1024*1024
-            when /(g|gb)/i
-                1024
-            else
-                1
-            end
+                       when /(t|tb)/i
+                           1024*1024
+                       when /(g|gb)/i
+                           1024
+                       else
+                           1
+                       end
 
             value=m[1].to_f*multiplier
 
             # return value.ceil
-            return 0, value.ceil
+            [0, value.ceil]
         end
     end
 
-    def OpenNebulaHelper.rname_to_id_desc(poolname)
-        "OpenNebula #{poolname} name or id"
+    def self.rname_to_id_desc(poolname)
+        "OpenNebula #{poolname} id"
     end
 
-    def OpenNebulaHelper.boolean_to_str(str)
+    def self.boolean_to_str(str)
         if str.to_i == 1
-            "Yes"
+            'Yes'
         else
-            "No"
+            'No'
         end
     end
 
-    def OpenNebulaHelper.time_to_str(time, print_seconds=true,
-        print_hours=true, print_years=false)
-
+    def self.time_to_str(time, print_seconds = true,
+                         print_hours = true, print_years = false)
         value = time.to_i
 
         if value==0
@@ -1466,79 +1636,82 @@ EOT
             if print_hours
                 if print_seconds
                     if print_years
-                        value=Time.at(value).strftime("%m/%d/%y %H:%M:%S")
+                        value=Time.at(value).strftime('%m/%d/%y %H:%M:%S')
                     else
-                        value=Time.at(value).strftime("%m/%d %H:%M:%S")
+                        value=Time.at(value).strftime('%m/%d %H:%M:%S')
                     end
                 else
                     if print_years
-                        value=Time.at(value).strftime("%m/%d/%y %H:%M")
+                        value=Time.at(value).strftime('%m/%d/%y %H:%M')
                     else
-                        value=Time.at(value).strftime("%m/%d %H:%M")
+                        value=Time.at(value).strftime('%m/%d %H:%M')
                     end
                 end
             else
                 if print_years
-                    value=Time.at(value).strftime("%m/%d/%y")
+                    value=Time.at(value).strftime('%m/%d/%y')
                 else
-                    value=Time.at(value).strftime("%m/%d")
+                    value=Time.at(value).strftime('%m/%d')
                 end
             end
         end
 
-        return value
+        value
     end
 
-    def OpenNebulaHelper.period_to_str(time, print_seconds=true)
+    def self.period_to_str(time, print_seconds = true)
         seconds=time.to_i
         minutes, seconds=seconds.divmod(60)
         hours, minutes=minutes.divmod(60)
         days, hours=hours.divmod(24)
 
         if print_seconds
-            "%3dd %02dh%02dm%02ds" % [days, hours, minutes, seconds]
+            format('%<days>3dd %<hours>02dh%<minutes>02dm%<seconds>02ds',
+                   :days => days, :hours => hours, :minutes => minutes, :seconds => seconds)
         else
-            "%3dd %02dh%02dm" % [days, hours, minutes]
+            format('%<days>3dd %<hours>02dh%<minutes>02dm',
+                   :days => days, :hours => hours, :minutes => minutes)
         end
     end
 
-    def OpenNebulaHelper.short_period_to_str(time, print_seconds=true)
+    def self.short_period_to_str(time, print_seconds = true)
         seconds=time.to_i
         minutes, seconds=seconds.divmod(60)
         hours, minutes=minutes.divmod(60)
 
         if print_seconds
-            "%3dh%02dm%02ds" % [hours, minutes, seconds]
+            format('%<hours>3dh%<minutes>02dm%<seconds>02ds',
+                   :hours => hours, :minutes => minutes, :seconds => seconds)
         else
-            "%3dh%02dm" % [hours, minutes]
+            format('%<hours>3dh%<minutes>02dm', :hours => hours, :minutes => minutes)
         end
     end
 
-    BinarySufix = ["K", "M", "G", "T" ]
+    BINARY_SUFFIX = ['K', 'M', 'G', 'T']
 
-    def OpenNebulaHelper.unit_to_str(value, options, unit="K")
+    def self.unit_to_str(value, options, unit = 'K')
         if options[:kilobytes]
             value
         else
-            i=BinarySufix.index(unit).to_i
+            i = BINARY_SUFFIX.index(unit).to_i
 
-            while value > 1024 && i < 3 do
+            while value > 1024 && i < 3
                 value /= 1024.0
-                i+=1
+                i += 1
             end
 
             value = (value * 10).round / 10.0
 
             value = value.to_i if value - value.round == 0
-            st = value.to_s + BinarySufix[i]
+            value.to_s + BINARY_SUFFIX[i]
         end
     end
 
-    def OpenNebulaHelper.bytes_to_unit(value, unit = 'K')
+    def self.bytes_to_unit(value, unit = 'K')
         j = 0
-        i = BinarySufix.index(unit).to_i
+        i = BINARY_SUFFIX.index(unit).to_i
 
-        while j < i do
+        while j < i
             value /= 1024.0
             j += 1
         end
@@ -1550,51 +1723,54 @@ EOT
     #
     # @param str [String || Hash] Cluster name, or empty Hash (when <CLUSTER/>)
     # @return [String] the same Cluster name, or '-' if it is empty
-    def OpenNebulaHelper.cluster_str(str)
-        if str != nil && !str.empty?
+    def self.cluster_str(str)
+        if !str.nil? && !str.empty?
             str
         else
-            "-"
+            '-'
         end
     end
 
-    def OpenNebulaHelper.clusters_str(clusters)
+    def self.clusters_str(clusters)
         if clusters.nil?
-            "-"
+            '-'
         else
             [clusters].flatten.join(',')
         end
-
     end
 
-    def OpenNebulaHelper.update_template(id, resource, path=nil, xpath='TEMPLATE')
-        return update_template_helper(false, id, resource, path, xpath)
+    def self.update_template(id, resource, path = nil, xpath = 'TEMPLATE')
+        update_template_helper(false, id, resource, path, xpath)
     end
 
-    def OpenNebulaHelper.append_template(id, resource, path=nil, xpath='TEMPLATE')
-        return update_template_helper(true, id, resource, path, xpath)
+    def self.append_template(id, resource, path = nil, xpath = 'TEMPLATE')
+        update_template_helper(true, id, resource, path, xpath)
     end
 
-    def OpenNebulaHelper.update_template_helper(append, id, resource, path, xpath, update=true)
+    # rubocop:disable Metrics/ParameterLists
+    def self.update_template_helper(append, _id, resource, path, xpath, update = true)
+        # rubocop:enable Metrics/ParameterLists
         if path
-            return File.read(path)
+            File.read(path)
+        elsif !(stdin = read_stdin).empty?
+            stdin
         elsif append
-            return editor_input()
+            editor_input
         else
             if update
                 rc = resource.info
 
                 if OpenNebula.is_error?(rc)
                     puts rc.message
-                    exit -1
+                    exit(-1)
                 end
             end
 
-            return editor_input(resource.template_like_str(xpath))
+            editor_input(resource.template_like_str(xpath))
         end
     end
 
-    def OpenNebulaHelper.update_obj(obj, file, plain = false)
+    def self.update_obj(obj, file, plain = false)
         rc = obj.info(true)
 
         return rc if OpenNebula.is_error?(rc)
@@ -1631,28 +1807,27 @@ EOT
         end
     end
 
-    def OpenNebulaHelper.editor_input(contents=nil)
+    def self.editor_input(contents = nil)
         require 'tempfile'
 
-        tmp  = Tempfile.new("one_cli")
+        tmp = Tempfile.new('one_cli')
 
         if contents
             tmp << contents
             tmp.flush
         end
 
-        editor_path = ENV["EDITOR"] ? ENV["EDITOR"] : EDITOR_PATH
+        editor_path = ENV['EDITOR'] ? ENV['EDITOR'] : EDITOR_PATH
         system("#{editor_path} #{tmp.path}")
 
-        unless $?.exitstatus == 0
-            puts "Editor not defined"
-            exit -1
+        unless $CHILD_STATUS.exitstatus == 0
+            puts 'Editor not defined'
+            exit(-1)
         end
 
         tmp.close
 
-        str = File.read(tmp.path)
-        return str
+        File.read(tmp.path)
     end
 
     def self.parse_user_object(user_object)
@@ -1660,7 +1835,7 @@ EOT
 
         m=user_object.match(reg)
 
-        return nil if !m
+        return unless m
 
         user=nil
         if m[2]
@@ -1677,7 +1852,7 @@ EOT
         template=''
 
         objects.each do |obj|
-            obj, *extra_attributes = obj.split(":")
+            obj, *extra_attributes = obj.split(':')
 
             # When extra attributes do not contain = character include
             # them in the previous value. Fixes adding MAC addresses. These
@@ -1690,26 +1865,31 @@ EOT
             #
             attrs = []
             extra_attributes.each do |str|
-                if str.include?("=")
+                if str.include?('=')
                     attrs << str
                 else
                     attrs.last << ":#{str}"
-               end
+                end
             end
 
             extra_attributes = attrs
 
             res=parse_user_object(obj)
-            return [-1, "#{section.capitalize} \"#{obj}\" malformed"] if !res
-            user, object=*res
+            return [-1, "#{section.capitalize} \"#{obj}\" malformed"] unless res
+
+            user, object = res
 
             template<<"#{section.upcase}=[\n"
-            if object.downcase == "auto"
+            if section.upcase == 'NIC' && ['auto', 'dummy'].include?(object.downcase)
+                extra_attributes.each do |extra_attribute|
+                    key, value = extra_attribute.split('=')
+                    template<<"  #{key.upcase}=\"#{value}\",\n"
+                end
                 template<<"  NETWORK_MODE=\"#{object}\"\n"
             else
                 template<<"  #{name.upcase}_UNAME=\"#{user}\",\n" if user
                 extra_attributes.each do |extra_attribute|
-                    key, value = extra_attribute.split("=")
+                    key, value = extra_attribute.split('=')
                     template<<"  #{key.upcase}=\"#{value}\",\n"
                 end
                 if object.match(/^\d+$/)
@@ -1724,63 +1904,66 @@ EOT
         [0, template]
     end
 
-    def self.create_context(options)
-        context_options = [:ssh, :net_context, :context, :init, :files_ds, :startscript, :report_ready]
+    def self.create_context_str(options, context_hash)
+        context_options = [:ssh, :net_context, :context, :init, :files_ds, :startscript,
+                           :report_ready]
         if !(options.keys & context_options).empty?
-            lines=[]
-
             if options[:ssh]
                 if options[:ssh]==true
-                    lines<<"SSH_PUBLIC_KEY=\"$USER[SSH_PUBLIC_KEY]\""
+                    context_hash['SSH_PUBLIC_KEY'] = '$USER[SSH_PUBLIC_KEY]'
                 else
                     begin
                         key=File.read(options[:ssh]).strip
-                    rescue Exception => e
+                    rescue StandardError => e
                         STDERR.puts e.message
                         exit(-1)
                     end
-                    lines<<"SSH_PUBLIC_KEY=\"#{key}\""
+                    context_hash['SSH_PUBLIC_KEY'] = key
                 end
             end
 
             if options[:net_context]
-                lines << "NETWORK = \"YES\""
+                context_hash['NETWORK'] = 'YES'
             end
 
-            lines+=options[:context] if options[:context]
-
             if options[:files_ds]
-                text='FILES_DS="'
-                text << options[:files_ds].map do |file|
-                    %Q<$FILE[IMAGE=\\"#{file}\\"]>
-                end.join(' ')
-                text << '"'
+                files = options[:files_ds].map {|file| %($FILE[IMAGE=\\"#{file}\\"]) }.join(' ')
 
-                lines << text
+                context_hash['FILES_DS'] = files
             end
 
             if options[:init]
-                lines << %Q<INIT_SCRIPTS="#{options[:init].join(' ')}">
+                context_hash['INIT_SCRIPTS'] = options[:init].join(' ')
             end
 
             if options[:startscript]
                 script = nil
                 begin
                     script = File.read(options[:startscript]).strip
-                rescue Exception => e
+                rescue StandardError => e
                     STDERR.puts e.message
                     exit(-1)
                 end
-                script = Base64::strict_encode64(script)
-                lines<<"START_SCRIPT_BASE64=\"#{script}\""
+                script = Base64.strict_encode64(script)
+                context_hash['START_SCRIPT_BASE64'] = script
+
             end
 
             if options[:report_ready]
-                lines << "REPORT_READY = \"YES\""
+                context_hash['REPORT_READY'] = 'YES'
             end
 
-            if !lines.empty?
-                "CONTEXT=[\n" << lines.map{|l| "  " << l }.join(",\n") << "\n]\n"
+            if context_hash.any? || options[:context]
+                formatted_context = "CONTEXT=[\n"
+                formatted_context << options[:context].map {|l|
+                    ' ' << l
+                }.join(",\n") if options[:context]
+                if context_hash.any?
+                    formatted_context << ",\n" if options[:context]
+                    formatted_context << context_hash.map {|k, v| "  #{k}=\"#{v}\"" }.join(",\n")
+                end
+                formatted_context << "\n]\n"
+                formatted_context
             else
                 nil
             end
@@ -1789,7 +1972,7 @@ EOT
         end
     end
 
-    def self.create_template(options, template_obj=nil)
+    def self.create_template(options, template_obj = nil)
         template=''
 
         template<<"NAME=\"#{options[:name]}\"\n" if options[:name]
@@ -1829,7 +2012,7 @@ EOT
         end
 
         if options[:vnc]
-            vnc_listen=options[:vnc_listen] || "0.0.0.0"
+            vnc_listen=options[:vnc_listen] || '127.0.0.1'
             template<<"GRAPHICS=[ TYPE=\"vnc\", LISTEN=\"#{vnc_listen}\""
             if options[:vnc_password]
                 template << ", PASSWD=\"#{options[:vnc_password]}\""
@@ -1841,7 +2024,7 @@ EOT
         end
 
         if options[:spice]
-            spice_listen=options[:spice_listen] || "0.0.0.0"
+            spice_listen=options[:spice_listen] || '0.0.0.0'
             template<<"GRAPHICS=[ TYPE=\"spice\", LISTEN=\"#{spice_listen}\""
             if options[:spice_password]
                 template << ", PASSWD=\"#{options[:spice_password]}\""
@@ -1852,21 +2035,21 @@ EOT
             template<<' ]' << "\n"
         end
 
-        template<<"VCENTER_VM_FOLDER=#{options[:vcenter_vm_folder]}\n" if options[:vcenter_vm_folder]
-
-        context=create_context(options)
-        template<<context if context
-
-        if options[:userdata] && !template_obj.nil?
-            if template_obj.has_elements?('TEMPLATE/EC2')
-                template_obj.add_element(
-                    'TEMPLATE/EC2',
-                    'USERDATA' => options[:userdata])
-
-                template << template_obj.template_like_str(
-                    'TEMPLATE', false, 'EC2')
-            end
+        if options[:video]
+            template<<"VIDEO=[ TYPE=\"#{options[:video]}\""
+            template<<', IOMMU="YES"' if options[:video_iommu]
+            template<<', ATS="YES"' if options[:video_ats]
+            template<<", VRAM=\"#{options[:video_vram]}\"" if options[:video_vram]
+            template<<", RESOLUTION=\"#{options[:video_resolution]}\""
+            template<<' ]' << "\n"
         end
+
+        context_hash = {}
+        if !template_obj.nil? && template_obj.has_elements?('TEMPLATE/CONTEXT')
+            context_hash = template_obj.to_hash['VMTEMPLATE']['TEMPLATE']['CONTEXT']
+        end
+        context_str=create_context_str(options, context_hash)
+        template<<context_str if context_str
 
         [0, template]
     end
@@ -1893,8 +2076,10 @@ EOT
         if options[:size]
             ar << ', SIZE = ' << options[:size]
         else
-            STDERR.puts 'Address range needs to specify size (-s size)'
-            exit(-1)
+            unless options[:ip6]
+                STDERR.puts 'Address range needs to specify size (-s size)'
+                exit(-1)
+            end
         end
 
         if options[:ip6]
@@ -1947,137 +2132,38 @@ EOT
         ar << ']'
     end
 
-    def self.create_template_options_used?(options)
+    def self.create_template_options_used?(options, conflicting_opts)
         # Get the template options names as symbols. options hash
         # uses symbols
         template_options=OpenNebulaHelper::TEMPLATE_OPTIONS.map do |o|
             o[:name].to_sym
         end
 
-        # Check if one at least one of the template options is
-        # in options hash
-        (template_options-options.keys)!=template_options
+        # Check if at least one of the template options is in options hash
+        conflicting_opts.replace(options.keys & template_options)
+
+        !conflicting_opts.empty?
     end
 
-    def self.sunstone_url
-        if (one_sunstone = ENV['ONE_SUNSTONE'])
-           one_sunstone
-        elsif (one_xmlrpc = ENV['ONE_XMLRPC'])
-            uri = URI(one_xmlrpc)
-            "#{uri.scheme}://#{uri.host}:9869"
-        else
-            "http://localhost:9869"
-        end
-    end
-
-    def self.download_resource_sunstone(kind, id, path, force)
-        client = OneHelper.client
-        user, password = client.one_auth.split(":", 2)
-
-        # Step 1: Build Session to get Cookie
-        uri = URI(File.join(sunstone_url,"login"))
-
-        req = Net::HTTP::Post.new(uri)
-        req.basic_auth user, password
-
-        begin
-            res = Net::HTTP.start(uri.hostname, uri.port) do |http|
-                http.request(req)
-            end
-        rescue
-            return OpenNebula::Error.new("Error connecting to '#{uri}'.")
-        end
-
-        cookie = res.response['set-cookie'].split('; ')[0]
-
-        if cookie.nil?
-           return OpenNebula::Error.new("Unable to get Cookie. Is OpenNebula running?")
-        end
-
-        # Step 2: Open '/' to get the csrftoken
-        uri = URI(sunstone_url)
-
-        req = Net::HTTP::Get.new(uri)
-        req['Cookie'] = cookie
-
-        begin
-            res = Net::HTTP.start(uri.hostname, uri.port) do |http|
-                http.request(req)
-            end
-        rescue
-            return OpenNebula::Error.new("Error connecting to '#{uri}'.")
-        end
-
-        m = res.body.match(/var csrftoken = '(.*)';/)
-        csrftoken = m[1] rescue nil
-
-        if csrftoken.nil?
-           return OpenNebula::Error.new("Unable to get csrftoken.")
-        end
-
-        # Step 3: Download resource
-        uri = URI(File.join(sunstone_url,
-                            kind.to_s,
-                            id.to_s,
-                            "download?csrftoken=#{csrftoken}"))
-
-        req = Net::HTTP::Get.new(uri)
-
-        req['Cookie'] = cookie
-        req['User-Agent'] = "OpenNebula CLI"
-
-        begin
-            File.open(path, 'wb') do |f|
-                Net::HTTP.start(uri.hostname, uri.port) do |http|
-                    http.request(req) do |res|
-                        res.read_body do |chunk|
-                            f.write(chunk)
-                        end
-                    end
-                end
-            end
-        rescue Errno::EACCES
-            return OpenNebula::Error.new("Target file not writable.")
-        end
-
-        error_message = nil
-
-        File.open(path, 'rb') do |f|
-            begin
-                f.seek(-1024, IO::SEEK_END)
-            rescue Errno::EINVAL
-            end
-
-            tail = f.read
-
-            m = tail.match(/@\^_\^@ (.*) @\^_\^@/m)
-            error_message = m[1] if m
-        end
-
-        if error_message
-            File.unlink(path)
-            return OpenNebula::Error.new("Remote server error: #{error_message}")
-        end
-    end
-
-    def OpenNebulaHelper.level_lock_to_str(str)
+    def self.level_lock_to_str(str)
         level = str.to_i
-        if level == 0
-            "None"
-        elsif level == 1
-            "Use"
-        elsif level == 2
-            "Manage"
-        elsif level == 3
-            "Admin"
-        elsif level == 4
-            "All"
+        case level
+        when 0
+            'None'
+        when 1
+            'Use'
+        when 2
+            'Manage'
+        when 3
+            'Admin'
+        when 4
+            'All'
         else
-            "-"
+            '-'
         end
     end
 
-    def OpenNebulaHelper.parse_user_inputs(inputs, keys = [])
+    def self.parse_user_inputs(inputs, keys = [])
         unless inputs.keys == keys
             puts 'There are some parameters that require user input. ' \
                  'Use the string <<EDITOR>> to launch an editor ' \
@@ -2147,7 +2233,7 @@ EOT
                 # use default in case it's empty
                 answer = initial if answer.empty?
 
-                unless %w[YES NO].include?(answer)
+                unless ['YES', 'NO'].include?(answer)
                     STDERR.puts "Invalid boolean '#{answer}'"
                     STDERR.puts 'Boolean has to be YES or NO'
                     exit(-1)
@@ -2164,19 +2250,23 @@ EOT
             when 'number', 'number-float'
                 if type == 'number'
                     header += 'Integer: '
-                    exp = INT_EXP
+                    exp = OneTemplateHelper::INT_EXP
                 else
                     header += 'Float: '
-                    exp = FLOAT_EXP
+                    exp = OneTemplateHelper::FLOAT_EXP
                 end
 
-                begin
+                noanswer = false
+
+                loop do
                     print header
                     answer = STDIN.readline.chop
 
                     answer = initial if answer == ''
-                        noanswer = ((answer == '') && optional)
-                end while !noanswer && (answer =~ exp) == nil
+                    noanswer = (answer == '') && optional
+
+                    break if noanswer || !(answer =~ exp).nil?
+                end
 
                 if noanswer
                     next
@@ -2193,28 +2283,32 @@ EOT
                 end
 
                 if type == 'range'
-                    exp = INT_EXP
+                    exp = OneTemplateHelper::INT_EXP
                     min = min.to_i
                     max = max.to_i
 
                     header += "Integer in the range [#{min}..#{max}]: "
                 else
-                    exp = FLOAT_EXP
+                    exp = OneTemplateHelper::FLOAT_EXP
                     min = min.to_f
                     max = max.to_f
 
                     header += "Float in the range [#{min}..#{max}]: "
                 end
 
-                begin
+                noanswer = false
+
+                loop do
                     print header
                     answer = STDIN.readline.chop
 
                     answer = initial if answer == ''
 
                     noanswer = (answer == '') && optional
-                end while !noanswer && ((answer =~ exp) == nil ||
-                          answer.to_f < min || answer.to_f > max)
+
+                    break if noanswer || (!(answer =~ exp).nil? &&
+                              answer.to_f >= min && answer.to_f <= max)
+                end
 
                 if noanswer
                     next
@@ -2231,7 +2325,9 @@ EOT
 
                 header += 'Please type the selection number: '
 
-                begin
+                noanswer = false
+
+                loop do
                     print header
                     answer = STDIN.readline.chop
 
@@ -2241,8 +2337,10 @@ EOT
                         answer = options[answer.to_i]
                     end
 
-                    noanswer = ((answer == '') && optional)
-                end while !noanswer && !options.include?(answer)
+                    noanswer = (answer == '') && optional
+
+                    break if noanswer || options.include?(answer)
+                end
 
                 if noanswer
                     next
@@ -2272,11 +2370,11 @@ EOT
     # @param title [String] Plot title
     #
     # @return Gnuplot plot object
-    def OpenNebulaHelper.get_plot(x, y, attr, title)
+    def self.get_plot(x, y, attr, title)
         # Require gnuplot gem only here
         begin
             require 'gnuplot'
-        rescue LoadError, Gem::LoadError
+        rescue LoadError
             STDERR.puts(
                 'Gnuplot gem is not installed, run `gem install gnuplot` '\
                 'to install it'
@@ -2314,6 +2412,215 @@ EOT
                     ds.notitle
                 end
             end
+        end
+    end
+
+    # Convert u=rwx,g=rx,o=r to octet
+    #
+    # @param perm [String] Permissions in human readbale format
+    #
+    # @return [String] Permissions in octet format
+    def self.to_octet(perm)
+        begin
+            Integer(perm)
+            perm
+        rescue StandardError
+            perm = perm.split(',')
+            ret  = 0
+
+            perm.each do |p|
+                p = p.split('=')
+
+                next unless p.size == 2
+
+                r = p[1].count('r')
+                w = p[1].count('w')
+                x = p[1].count('x')
+
+                rwx = (2 ** 0) * x + (2 ** 1) * w + (2 ** 2) * r
+
+                case p[0]
+                when 'u'
+                    ret += rwx * 100
+                when 'g'
+                    ret += rwx * 10
+                else
+                    # rubocop:disable-next Lint/UselessNumericOperation
+                    ret += rwx * 1
+                end
+            end
+
+            if ret == 0
+                STDERR.puts 'Error in permissions format'
+                exit(-1)
+            else
+                ret = ret.to_s
+
+                if ret.size == 1
+                    "00#{ret}"
+                elsif ret.size == 2
+                    "0#{ret}"
+                else
+                    ret
+                end
+            end
+        end
+    end
+
+    def self.schedule_action_tmpl(options, action, warning = nil)
+        str_periodic = ''
+
+        if options.key?(:weekly)
+            str_periodic << ", REPEAT = 0, DAYS = \"#{options[:weekly]}\""
+        elsif options.key?(:monthly)
+            str_periodic << ", REPEAT = 1, DAYS = \"#{options[:monthly]}\""
+        elsif options.key?(:yearly)
+            str_periodic << ", REPEAT = 2, DAYS = \"#{options[:yearly]}\""
+        elsif options.key?(:hourly)
+            str_periodic << ", REPEAT = 3, DAYS = \"#{options[:hourly]}\""
+        end
+
+        if options.key?(:end)
+            begin
+                end_date = Date.parse(options[:end])
+                str_periodic << ", END_TYPE = 2, END_VALUE = #{end_date.to_time.to_i}"
+            rescue ArgumentError
+                if options[:end].to_i > 0
+                    str_periodic << ", END_TYPE = 1, END_VALUE = #{options[:end].to_i}"
+                end
+            end
+        elsif str_periodic != ''
+            str_periodic << ', END_TYPE = 0'
+        end
+
+        tmp_str = 'SCHED_ACTION = ['
+        tmp_str << "ACTION  = #{action}, " if action
+        tmp_str << "WARNING = #{warning}," if warning
+        tmp_str << "ARGS    = \"#{options[:args]}\"," if options[:args]
+        tmp_str << "TIME    = #{options[:schedule]}"
+        tmp_str << str_periodic << ']'
+
+        tmp_str
+    end
+
+    def self.scheduled_action_table(object)
+        CLIHelper::ShowTable.new(nil, object) do
+            column :ID, '', :adjust => true do |d|
+                warn = d['WARNING'].to_i
+
+                prefix = ''
+                prefix = '*' if d['DONE'].to_i <= 0 && warn != 0 && warn < Time.now.to_i
+
+                prefix + d['ID']
+            end
+
+            column :ACTION, '', :adjust => true do |d|
+                d['ACTION']
+            end
+
+            column :ARGS, '', :adjust => true do |d|
+                d['ARGS'] && !d['ARGS'].empty? ? d['ARGS'] : '-'
+            end
+
+            column :SCHEDULED, '', :adjust => true do |d|
+                t = d['TIME'].to_i
+
+                # relative action for VMs
+                if d['TIME'] !~ /^[0-9].*/ && !object['STIME'].nil?
+                    t += object['STIME'].to_i
+                end
+
+                OpenNebulaHelper.time_to_str(t, false) unless d.nil?
+            end
+
+            column :REPEAT, '', :adjust => true do |d|
+                begin
+                    str_rep = ''
+
+                    case d['REPEAT']
+                    when '0'
+                        str_rep << 'Weekly '
+                    when '1'
+                        str_rep << 'Monthly '
+                    when '2'
+                        str_rep << 'Yearly '
+                    when '3'
+                        str_rep << 'Each ' << d['DAYS'] << ' hours'
+                    end
+
+                    if d['REPEAT'] != '3'
+                        str_rep << d['DAYS']
+                    end
+
+                    str_rep
+                rescue StandardError
+                    ''
+                end
+            end
+
+            column :END, '', :adjust => true do |d|
+                begin
+                    str_end = ''
+
+                    case d['END_TYPE']
+                    when '0'
+                        str_end << 'None'
+                    when '1'
+                        str_end << 'After ' << d['END_VALUE'] << ' times'
+                    when '2'
+                        str_end << 'On ' << \
+                            OpenNebulaHelper.time_to_str(d['END_VALUE'], false, false, true)
+                    end
+
+                    str_end
+                rescue StandardError
+                    ''
+                end
+            end
+
+            column :STATUS, '', :left, :size => 50 do |d|
+                begin
+                    if d['DONE'].to_i > 0 && d['REPEAT'].to_i < 0
+                        "Done on #{OpenNebulaHelper.time_to_str(d['DONE'], false)}"
+                    elsif d['MESSAGE'] && !d['MESSAGE'].empty?
+                        "Error! #{d['MESSAGE']}"
+                    else
+                        t1 = Time.now
+                        t2 = d['TIME'].to_i
+
+                        # relative action for VMs
+                        if (d['TIME'] !~ /^[0-9].*/) && !object['STIME'].nil?
+                            t2 += object['STIME'].to_i
+                        end
+
+                        t2 = Time.at(t2)
+
+                        days    = ((t2 - t1) / (24 * 3600)).round(2)
+                        hours   = ((t2 - t1) / 3600).round(2)
+                        minutes = ((t2 - t1) / 60).round(2)
+
+                        if days > 1
+                            "Next in #{days} days"
+                        elsif days <= 1 && hours > 1
+                            "Next in #{hours} hours"
+                        elsif minutes > 0
+                            "Next in #{minutes} minutes"
+                        else
+                            'Overdue!'
+                        end
+                    end
+                rescue StandardError
+                    ''
+                end
+            end
+        end
+    end
+
+    def self.read_stdin
+        if STDIN.wait_readable(0)
+            STDIN.read
+        else
+            ''
         end
     end
 

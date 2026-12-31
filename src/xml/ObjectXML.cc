@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -19,6 +19,7 @@
 #include <cstring>
 #include <iostream>
 #include <sstream>
+#include <memory>
 #include <libxml/parser.h>
 #include <libxml/relaxng.h>
 
@@ -31,7 +32,8 @@ using namespace std;
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-ObjectXML::ObjectXML(const std::string &xml_doc):paths(0),num_paths(0),xml(0),ctx(0)
+ObjectXML::ObjectXML(const std::string &xml_doc)
+    : xml(nullptr), ctx(nullptr)
 {
     try
     {
@@ -46,10 +48,10 @@ ObjectXML::ObjectXML(const std::string &xml_doc):paths(0),num_paths(0),xml(0),ct
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-ObjectXML::ObjectXML(const xmlNodePtr node):paths(0),num_paths(0),xml(0),ctx(0)
+ObjectXML::ObjectXML(const xmlNodePtr node)
+    : xml(xmlNewDoc(reinterpret_cast<const xmlChar *>("1.0")))
+    , ctx(0)
 {
-    xml = xmlNewDoc(reinterpret_cast<const xmlChar *>("1.0"));
-
     if (xml == 0)
     {
         throw("Error allocating XML Document");
@@ -63,7 +65,7 @@ ObjectXML::ObjectXML(const xmlNodePtr node):paths(0),num_paths(0),xml(0),ctx(0)
         throw("Unable to create new XPath context");
     }
 
-    xmlNodePtr root_node = xmlDocCopyNode(node,xml,1);
+    xmlNodePtr root_node = xmlDocCopyNode(node, xml, 1);
 
     if (root_node == 0)
     {
@@ -98,7 +100,6 @@ void ObjectXML::xpaths(std::vector<std::string>& content, const char * expr)
 {
     xmlXPathObjectPtr obj;
 
-    std::ostringstream oss;
     xmlNodePtr    cur;
     xmlChar *     str_ptr;
 
@@ -112,15 +113,19 @@ void ObjectXML::xpaths(std::vector<std::string>& content, const char * expr)
     switch (obj->type)
     {
         case XPATH_NUMBER:
+        {
+            std::ostringstream oss;
+
             oss << obj->floatval;
 
             content.push_back(oss.str());
             break;
+        }
 
         case XPATH_NODESET:
             if (obj->nodesetval == 0)
             {
-                return;
+                break;
             }
 
             for(int i = 0; i < obj->nodesetval->nodeNr ; ++i)
@@ -136,9 +141,7 @@ void ObjectXML::xpaths(std::vector<std::string>& content, const char * expr)
 
                 if (str_ptr != 0)
                 {
-                    std::string ncontent = reinterpret_cast<char *>(str_ptr);
-
-                    content.push_back(ncontent);
+                    content.emplace_back(reinterpret_cast<char *>(str_ptr));
 
                     xmlFree(str_ptr);
                 }
@@ -165,61 +168,59 @@ void ObjectXML::xpaths(std::vector<std::string>& content, const char * expr)
 
 int ObjectXML::xpath(string& value, const char * xpath_expr, const char * def)
 {
-    vector<string> values;
-    int rc = 0;
+    std::unique_ptr<xmlXPathObject, decltype(&xmlXPathFreeObject)> obj(
+            xmlXPathEvalExpression(reinterpret_cast<const xmlChar *>(xpath_expr), ctx),
+            xmlXPathFreeObject);
 
-    xpaths(values, xpath_expr);
-
-    if ( values.empty() == true )
+    if (obj != nullptr)
     {
-        value = def;
-        rc    = -1;
-    }
-    else
-    {
-        value = values[0];
-    }
-
-    return rc;
-}
-
-/* -------------------------------------------------------------------------- */
-/* -------------------------------------------------------------------------- */
-
-int ObjectXML::xpath_value(string& value,const char *doc,const char *the_xpath)
-{
-    try
-    {
-        ObjectXML      obj(doc);
-        vector<string> values;
-
-        obj.xpaths(values, the_xpath);
-
-        if (values.empty() == true)
+        if (obj->type == XPATH_NUMBER)
         {
-            return -1;
+            std::ostringstream oss;
+
+            oss << obj->floatval;
+            value = oss.str();
+
+            return 0;
         }
 
-        value = values[0];
-    }
-    catch(runtime_error& re)
-    {
-        return -1;
+        if (obj->type == XPATH_NODESET && obj->nodesetval != nullptr)
+        {
+            for (int i = 0; i < obj->nodesetval->nodeNr; ++i)
+            {
+                xmlNodePtr node = obj->nodesetval->nodeTab[i];
+
+                if (node == nullptr || node->type != XML_ELEMENT_NODE)
+                {
+                    continue;
+                }
+
+                std::unique_ptr<xmlChar, decltype(xmlFree)> content(
+                        xmlNodeGetContent(node), xmlFree);
+
+                if (content != nullptr)
+                {
+                    value = reinterpret_cast<const char *>(content.get());
+                    return 0;
+                }
+            }
+        }
     }
 
-    return 0;
+    value = def;
+    return -1;
 }
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
 int ObjectXML::get_nodes(const string& xpath_expr,
-        std::vector<xmlNodePtr>& content) const
+                         std::vector<xmlNodePtr>& content) const
 {
     xmlXPathObjectPtr obj;
 
     obj = xmlXPathEvalExpression(
-        reinterpret_cast<const xmlChar *>(xpath_expr.c_str()), ctx);
+                  reinterpret_cast<const xmlChar *>(xpath_expr.c_str()), ctx);
 
     if (obj == 0)
     {
@@ -239,7 +240,7 @@ int ObjectXML::get_nodes(const string& xpath_expr,
 
     for(int i = 0; i < size; ++i)
     {
-        cur = xmlCopyNode(ns->nodeTab[i],1);
+        cur = xmlCopyNode(ns->nodeTab[i], 1);
 
         if ( cur == 0 || cur->type != XML_ELEMENT_NODE )
         {
@@ -259,16 +260,41 @@ int ObjectXML::get_nodes(const string& xpath_expr,
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+int ObjectXML::count_nodes(const string& xpath_expr) const
+{
+    xmlXPathObjectPtr obj = xmlXPathEvalExpression(
+                                    reinterpret_cast<const xmlChar *>(xpath_expr.c_str()), ctx);
+
+    if (obj == 0)
+    {
+        return 0;
+    }
+
+    if (obj->nodesetval == 0)
+    {
+        xmlXPathFreeObject(obj);
+        return 0;
+    }
+
+    int num_nodes = obj->nodesetval->nodeNr;
+
+    xmlXPathFreeObject(obj);
+
+    return num_nodes;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
 int ObjectXML::add_node(
         const char *    xpath_expr,
         xmlNodePtr      node,
         const char *    new_name)
 {
     xmlXPathObjectPtr obj;
-    vector<string>    content;
 
     obj = xmlXPathEvalExpression(
-        reinterpret_cast<const xmlChar *>(xpath_expr), ctx);
+                  reinterpret_cast<const xmlChar *>(xpath_expr), ctx);
 
     if (obj == 0 || obj->nodesetval == 0)
     {
@@ -372,7 +398,7 @@ int ObjectXML::update_from_node(const xmlNodePtr node)
         return -1;
     }
 
-    xmlNodePtr root_node = xmlDocCopyNode(node,xml,1);
+    xmlNodePtr root_node = xmlDocCopyNode(node, xml, 1);
 
     if (root_node == 0)
     {
@@ -392,7 +418,7 @@ int ObjectXML::update_from_node(const xmlNodePtr node)
 int ObjectXML::validate_xml(const string &xml_doc)
 {
     xmlDocPtr tmp_xml = 0;
-    tmp_xml = xmlParseMemory (xml_doc.c_str(),xml_doc.length());
+    tmp_xml = xmlParseMemory (xml_doc.c_str(), xml_doc.length());
 
     if (tmp_xml == 0)
     {
@@ -409,7 +435,7 @@ int ObjectXML::validate_xml(const string &xml_doc)
 
 void ObjectXML::xml_parse(const string &xml_doc)
 {
-    xml = xmlReadMemory (xml_doc.c_str(),xml_doc.length(),0,0,XML_PARSE_HUGE);
+    xml = xmlReadMemory (xml_doc.c_str(), xml_doc.length(), 0, 0, XML_PARSE_HUGE);
 
     if (xml == 0)
     {
@@ -433,7 +459,7 @@ int ObjectXML::rename_nodes(const char * xpath_expr, const char * new_name)
     xmlXPathObjectPtr obj;
 
     obj = xmlXPathEvalExpression(
-        reinterpret_cast<const xmlChar *>(xpath_expr), ctx);
+                  reinterpret_cast<const xmlChar *>(xpath_expr), ctx);
 
     if (obj == 0 || obj->nodesetval == 0)
     {
@@ -469,7 +495,7 @@ int ObjectXML::rename_nodes(const char * xpath_expr, const char * new_name)
 int ObjectXML::remove_nodes(const char * xpath_expr)
 {
     xmlXPathObjectPtr obj = xmlXPathEvalExpression(
-        reinterpret_cast<const xmlChar *>(xpath_expr), ctx);
+                                    reinterpret_cast<const xmlChar *>(xpath_expr), ctx);
 
     if (obj == 0 || obj->nodesetval == 0)
     {
@@ -586,7 +612,7 @@ int ObjectXML::validate_rng(const std::string &xml_doc, const string& schema_pat
     xmlRelaxNGValidCtxtPtr validctxt;
     xmlRelaxNGParserCtxtPtr rngparser;
 
-    doc = xmlParseMemory (xml_doc.c_str(),xml_doc.length());
+    doc = xmlParseMemory (xml_doc.c_str(), xml_doc.length());
 
     if (doc == 0)
     {

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -15,14 +15,16 @@
 /* -------------------------------------------------------------------------- */
 
 #include "AddressRange.h"
+#include "VirtualMachineTemplate.h"
 #include "Attribute.h"
 #include "VirtualNetworkPool.h"
-#include "NebulaLog.h"
 #include "NebulaUtil.h"
 #include "Nebula.h"
 
 #include <arpa/inet.h>
 #include <algorithm>
+#include <iomanip>
+#include <regex>
 
 using namespace std;
 
@@ -84,34 +86,34 @@ AddressRange::AddressType AddressRange::str_to_type(string& str_type)
 
 int AddressRange::init_ipv4(string& error_msg)
 {
-	if (!is_ipv4())
-	{
-		attr->remove("IP");
-		return 0;
-	}
+    if (!is_ipv4())
+    {
+        attr->remove("IP");
+        return 0;
+    }
 
-	string value = attr->vector_value("IP");
+    string value = attr->vector_value("IP");
 
-	if (value.empty() || ip_to_i(value, ip) == -1)
-	{
-		error_msg = "Wrong or empty IP attribute";
-		return -1;
-	}
+    if (value.empty() || ip_to_i(value, ip) == -1)
+    {
+        error_msg = "Wrong or empty IP attribute";
+        return -1;
+    }
 
-	return 0;
+    return 0;
 }
 
 /* -------------------------------------------------------------------------- */
 
 int AddressRange::init_ipv6(string& error_msg)
 {
-	if (!is_ipv6())
-	{
-		attr->remove("GLOBAL_PREFIX");
-		attr->remove("ULA_PREFIX");
+    if (!is_ipv6())
+    {
+        attr->remove("GLOBAL_PREFIX");
+        attr->remove("ULA_PREFIX");
 
-		return 0;
-	}
+        return 0;
+    }
 
     string value = attr->vector_value("GLOBAL_PREFIX");
 
@@ -129,26 +131,26 @@ int AddressRange::init_ipv6(string& error_msg)
         return -1;
     }
 
-	return 0;
+    return 0;
 }
 
 /* -------------------------------------------------------------------------- */
 
 int AddressRange::init_ipv6_static(string& error_msg)
 {
-	if (!is_ipv6_static())
-	{
-		attr->remove("IP6");
-		return 0;
-	}
+    if (!is_ipv6_static())
+    {
+        attr->remove("IP6");
+        return 0;
+    }
 
     string value = attr->vector_value("IP6");
 
-	if (value.empty() || ip6_to_i(value, ip6) == -1)
-	{
-		error_msg = "Wrong or empty IP6 attribute";
-		return -1;
-	}
+    if (value.empty() || ip6_to_i(value, ip6) == -1)
+    {
+        error_msg = "Wrong or empty IP6 attribute";
+        return -1;
+    }
 
     int pl;
 
@@ -158,52 +160,100 @@ int AddressRange::init_ipv6_static(string& error_msg)
         return -1;
     }
 
-	return 0;
+    if ( attr->vector_value("SIZE").empty() )
+    {
+        unsigned long int s = pl <= 64 ? std::numeric_limits<unsigned long int>::max()
+                              : 1UL << (128 - pl);
+
+        // The IP range doesn't have to start from ::0 address. The user may want to skip
+        // few addresses. In this case we have to reduce the size, as the last address
+        // should be ::ffff:ffff, which should equal to first IP + size
+        unsigned long size_mask = pl <= 64 ? s : s -1;
+
+        unsigned long first_ip = ((unsigned long)ip6[1] << 32) + ip6[0];
+
+        first_ip = first_ip & size_mask;
+
+        s = s - first_ip;
+
+        attr->replace("SIZE", s);
+    }
+
+    return 0;
 }
 
 /* -------------------------------------------------------------------------- */
 
-int AddressRange::init_mac(string& error_msg)
+int AddressRange::init_mac(bool reservation, string& error_msg)
 {
-    string value = attr->vector_value("MAC");
+    if (_shared)
+    {
+        mac[0] = 0;
+        mac[1] = 0;
+
+        set_mac(0, attr);
+
+        return 0;
+    }
+
+    const string& value = attr->vector_value("MAC");
 
     if (value.empty())
     {
-        mac[1] = VirtualNetworkPool::mac_prefix();
+        if (VirtualNetworkPool::mac_global_space() && !reservation)
+        {
+            if (gmac_init(VirtualNetworkPool::mac_prefix()) != 0)
+            {
+                error_msg = "Cannot initialize global MAC address. Global space full?";
+                return -1;
+            }
+        }
+        else
+        {
+            mac[1] = VirtualNetworkPool::mac_prefix();
 
-		if ( is_ipv4() )
-		{
-			mac[0] = ip;
-		}
-		else
-		{
-			mac[0] = one_util::random<uint32_t>() & 0xFFFFFFFF;
-		}
-
-        set_mac(0, attr);
+            if ( is_ipv4() )
+            {
+                mac[0] = ip;
+            }
+            else
+            {
+                mac[0] = one_util::random<uint32_t>() & 0xFFFFFFFF;
+            }
+        }
     }
     else
     {
         if (mac_to_i(value, mac) == -1)
         {
-            error_msg = "Wrong format for MAC attribute";
+            error_msg = "Wrong format for MAC attribute: " + value;
             return -1;
-        };
+        }
+
+        if (VirtualNetworkPool::mac_global_space() && !reservation &&
+            VirtualNetworkPool::reserve_mac_id(gmac_id()) != 0)
+        {
+            error_msg = "Cannot assign conflicting global MAC address = " + mac_to_s(mac);
+            return -1;
+        }
     }
 
-	return 0;
+    attr->replace("MAC", mac_to_s(mac));
+
+    return 0;
 }
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int AddressRange::from_attr(VectorAttribute *vattr, string& error_msg)
+int AddressRange::from_attr(VectorAttribute *vattr, bool reservation,
+                            string& error_msg)
 {
     string value;
 
     attr = vattr;
 
-    /* ------------------------- AR Type & Size ---------------------------- */
+    /* ------------------------- AR Type ----------------------------------- */
 
     value = vattr->vector_value("TYPE");
     type  = str_to_type(value);
@@ -214,10 +264,28 @@ int AddressRange::from_attr(VectorAttribute *vattr, string& error_msg)
         return -1;
     }
 
-    if ( vattr->vector_value("SIZE", size) != 0 || size <= 0 )
+    if (vattr->vector_value("SHARED", _shared) != 0)
     {
-        error_msg = "Wrong SIZE for address range";
-        return -1;
+        _shared = false;
+    }
+
+    vattr->replace("SHARED", _shared);
+
+    if (_shared)
+    {
+        if (type != IP4 && type != IP6_STATIC)
+        {
+            error_msg = "Shared ARs can be only of type IP4 or IP6_STATIC.";
+            return -1;
+        }
+
+        string ipam_mad = attr->vector_value("IPAM_MAD");
+
+        if (!ipam_mad.empty() && ipam_mad != "internal")
+        {
+            error_msg = "Shared ARs cannot use an external IPAM";
+            return -1;
+        }
     }
 
     /* ---------------------- L3 & L2 start addresses ---------------------- */
@@ -237,10 +305,35 @@ int AddressRange::from_attr(VectorAttribute *vattr, string& error_msg)
         return -1;
     }
 
-    if ( init_mac(error_msg) != 0 )
+    if ( init_mac(reservation, error_msg) != 0 )
     {
         return -1;
     }
+
+    /* ------------------------- AR Size ----------------------------------- */
+
+    if ( vattr->vector_value("SIZE", size) != 0 )
+    {
+        error_msg = "Wrong SIZE for address range";
+        goto error_gmac;
+    }
+
+    if (VirtualNetworkPool::mac_global_space() && !_shared && !reservation)
+    {
+        const uint32_t available = MAC_GLOBAL_SIZE - (mac[0] & MAC_GLOBAL_HOST_MASK);
+
+        if (size > available)
+        {
+            error_msg = "SIZE exceeds maximum size for global MAC address space";
+            goto error_gmac;
+        }
+    }
+
+    /* ------------------------- Next Index -------------------------------- */
+
+    next = 0;
+
+    vattr->replace("NEXT_INDEX", next);
 
     /* ------------------------- Security Groups ---------------------------- */
 
@@ -253,6 +346,18 @@ int AddressRange::from_attr(VectorAttribute *vattr, string& error_msg)
     else
     {
         one_util::split_unique(value, ',', security_groups);
+    }
+
+    /* ---------------------- Port Range Allocation ------------------------- */
+
+    if ( vattr->vector_value("PORT_START", port_start) == -1 )
+    {
+        port_start = 0;
+    }
+
+    if ( vattr->vector_value("PORT_SIZE", port_size) == -1 )
+    {
+        port_size = 0;
     }
 
     /* ------------------------ AR Internal Data ---------------------------- */
@@ -270,23 +375,39 @@ int AddressRange::from_attr(VectorAttribute *vattr, string& error_msg)
     vattr->remove("PARENT_NETWORK");
 
     return 0;
+
+error_gmac:
+    if (VirtualNetworkPool::mac_global_space() && !reservation)
+    {
+        VirtualNetworkPool::release_mac_id(gmac_id());
+    }
+
+    return -1;
 }
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
 int AddressRange::update_attributes(
-        VectorAttribute *   vup,
-        bool                keep_restricted,
-        string&             error_msg)
+        VectorAttribute *  vup,
+        bool               keep_restricted,
+        std::set<int>&     update_ids,
+        std::unique_ptr<VectorAttribute>& update_attr,
+        string&            error_msg)
 {
     /* --------------- Do not allow to modify a reservation ------- */
-
-    int pid;
-    bool is_reservation = (get_attribute("PARENT_NETWORK_AR_ID", pid) == 0);
+    bool reservation = is_reservation();
 
     if (keep_restricted && restricted_set)
     {
+        string rs_attr;
+
+        if (restricted_changed(vup, rs_attr))
+        {
+            error_msg = "AR includes a restricted attribute " + rs_attr;
+            return -1;
+        }
+
         remove_restricted(vup);
     }
 
@@ -294,16 +415,16 @@ int AddressRange::update_attributes(
 
     vup->replace("TYPE", attr->vector_value("TYPE"));
 
+    vup->replace("SHARED", attr->vector_value("SHARED"));
+
     vup->replace("MAC", attr->vector_value("MAC"));
 
     string ipam_mad = attr->vector_value("IPAM_MAD");
 
-    if ( !ipam_mad.empty() )
+    if ( !ipam_mad.empty() && !_shared)
     {
         vup->replace("IPAM_MAD", ipam_mad);
     }
-
-    vup->replace("MAC", attr->vector_value("MAC"));
 
     vup->remove("IP");
 
@@ -331,10 +452,10 @@ int AddressRange::update_attributes(
 
     vup->remove("PARENT_NETWORK_AR_ID");
 
-    if (is_reservation)
+    if (reservation)
     {
         vup->replace("PARENT_NETWORK_AR_ID",
-                attr->vector_value("PARENT_NETWORK_AR_ID"));
+                     attr->vector_value("PARENT_NETWORK_AR_ID"));
     }
 
     /* ------ Remove non-persistent attributes, generated in to_xml() ------ */
@@ -358,39 +479,13 @@ int AddressRange::update_attributes(
     if (keep_restricted && restricted_set)
     {
         VectorAttribute va_aux(*attr);
+
         remove_all_except_restricted(&va_aux);
 
         vup->merge(&va_aux, true);
     }
 
     /* ----------------- update known attributes ----------------- */
-
-    unsigned int new_size;
-
-    if (vup->vector_value("SIZE", new_size) == 0)
-    {
-        if (is_reservation && new_size != size)
-        {
-            error_msg = "The SIZE of a reservation cannot be changed.";
-            return -1;
-        }
-
-        if (allocated.upper_bound(new_size-1) != allocated.end())
-        {
-            error_msg = "New SIZE cannot be applied. There are used leases"
-                    " that would fall outside the range.";
-
-            return -1;
-        }
-    }
-    else
-    {
-        new_size = size;
-    }
-
-    size = new_size;
-
-    vup->replace("SIZE", size);
 
     if ( is_ipv6_static() )
     {
@@ -401,6 +496,11 @@ int AddressRange::update_attributes(
             vup->replace("PREFIX_LENGTH", attr->vector_value("PREFIX_LENGTH"));
         }
     }
+    else
+    {
+        vup->remove("PREFIX_LENGTH");
+    }
+
 
     if ( is_ipv6() )
     {
@@ -424,6 +524,73 @@ int AddressRange::update_attributes(
 
         vup->replace("ULA_PREFIX", new_ula);
     }
+    else
+    {
+        vup->remove("GLOBAL_PREFIX");
+        vup->remove("ULA_PREFIX");
+    }
+
+
+    unsigned long int new_size;
+
+    if (vup->vector_value("SIZE").empty())
+    {
+        new_size = size;
+    }
+    else if (vup->vector_value("SIZE", new_size) == 0)
+    {
+        if (reservation && new_size != size)
+        {
+            error_msg = "The SIZE of a reservation cannot be changed.";
+            return -1;
+        }
+
+        if (VirtualNetworkPool::mac_global_space() && !_shared && !reservation)
+        {
+            const uint32_t available = MAC_GLOBAL_SIZE - (mac[0] & MAC_GLOBAL_HOST_MASK);
+
+            if (new_size > available)
+            {
+                error_msg = "SIZE exceeds maximum size for global MAC address space";
+                return -1;
+            }
+        }
+
+        std::map<unsigned int, std::set<long long>>::iterator it;
+
+        if ( new_size == 0 )
+        {
+            it = allocated.lower_bound(0);
+        }
+        else
+        {
+            it = allocated.upper_bound(new_size - 1);
+        }
+
+        if (it != allocated.end())
+        {
+            error_msg = "New SIZE cannot be applied. There are used leases"
+                        " that would fall outside the range.";
+
+            return -1;
+        }
+    }
+    else
+    {
+        error_msg = "Unable to read the SIZE attribute, it must be number >= 0";
+        return -1;
+    }
+
+    size = new_size;
+
+    if (next >= size)
+    {
+        next = 0;
+    }
+
+    vup->replace("SIZE", size);
+
+    vup->replace("NEXT_INDEX", next);
 
     string value = vup->vector_value("SECURITY_GROUPS");
 
@@ -433,6 +600,47 @@ int AddressRange::update_attributes(
     {
         one_util::split_unique(value, ',', security_groups);
     }
+
+    if ( vup->vector_value("PORT_START", port_start) == -1 )
+    {
+        vup->remove("PORT_START");
+        port_start = 0;
+    }
+
+    if ( vup->vector_value("PORT_SIZE", port_size) == -1 )
+    {
+        vup->remove("PORT_SIZE");
+        port_size = 0;
+    }
+
+    /* ---------- Adds updated values to the VNET_UPDATE attribute ---------- */
+    const auto& inherited_attrs = Nebula::instance().get_vnpool()->get_inherited_attrs();
+
+    // Detect new and modified attributes
+    for (auto& it : vup->value())
+    {
+        string oldValue;
+        if ( inherited_attrs.count(it.first) > 0
+             && (attr->vector_value(it.first, oldValue) < 0
+                 || it.second != oldValue))
+        {
+            update_attr->replace(it.first, oldValue);
+        }
+    }
+
+    // Detect removed attributes
+    for (auto& it : attr->value())
+    {
+        string newValue;
+        if ( (inherited_attrs.count(it.first) > 0)
+             && (vup->vector_value(it.first, newValue) < 0) )
+        {
+            update_attr->replace(it.first, it.second);
+        }
+    }
+
+
+    get_ids(update_ids, PoolObjectSQL::VM);
 
     /* Replace with the new attributes */
 
@@ -456,7 +664,23 @@ int AddressRange::from_vattr_db(VectorAttribute *vattr)
     value = vattr->vector_value("TYPE");
     type  = str_to_type(value);
 
+    //Initialize SHARED if missing TODO: migrator?
+    if (vattr->vector_value("SHARED", _shared) != 0)
+    {
+        _shared = false;
+        vattr->replace("SHARED", _shared);
+    }
+
     rc += vattr->vector_value("SIZE", size);
+
+    if ( vattr->vector_value("NEXT_INDEX", next) != 0 )
+    {
+        next = 0;
+    }
+    else if (next >= size)
+    {
+        next = 0;
+    }
 
     rc += mac_to_i(vattr->vector_value("MAC"), mac);
 
@@ -485,6 +709,16 @@ int AddressRange::from_vattr_db(VectorAttribute *vattr)
         one_util::split_unique(value, ',', security_groups);
     }
 
+    if ( vattr->vector_value("PORT_START", port_start) == -1 )
+    {
+        port_start = 0;
+    }
+
+    if ( vattr->vector_value("PORT_SIZE", port_size) == -1 )
+    {
+        port_size = 0;
+    }
+
     if (type == NONE)
     {
         rc = -1;
@@ -497,9 +731,9 @@ int AddressRange::from_vattr_db(VectorAttribute *vattr)
 /* -------------------------------------------------------------------------- */
 
 void AddressRange::addr_to_xml(unsigned int index, unsigned int rsize,
-        ostringstream& oss) const
+                               ostringstream& oss) const
 {
-    unsigned int new_mac[2];
+    unsigned int new_mac[2] = {0};
     string       ip6_s;
 
     new_mac[0] = mac[0] + index;
@@ -545,9 +779,9 @@ void AddressRange::addr_to_xml(unsigned int index, unsigned int rsize,
 
 void AddressRange::to_xml(ostringstream &oss) const
 {
-    const map<string,string>& ar_attrs = attr->value();
+    const auto& ar_attrs = attr->value();
 
-    unsigned int mac_end[2];
+    unsigned int mac_end[2] = {0};
 
     oss << "<AR>";
 
@@ -563,8 +797,11 @@ void AddressRange::to_xml(ostringstream &oss) const
             << "</"<< it->first << ">";
     }
 
-    mac_end[1] = mac[1];
-    mac_end[0] = (mac[0] + size - 1);
+    if (!_shared)
+    {
+        mac_end[1] = mac[1];
+        mac_end[0] = (mac[0] + size - 1);
+    }
 
     oss << "<MAC_END>" << one_util::escape_xml(mac_to_s(mac_end))<<"</MAC_END>";
 
@@ -615,7 +852,7 @@ void AddressRange::to_xml(ostringstream &oss) const
 
         ip_low[3] = ip6[3];
         ip_low[2] = ip6[2];
-        ip_low[1] = ip6[1];
+        ip_low[1] = ip6[1] + ((size - 1) >> 32);
         ip_low[0] = ip6[0] +  size - 1;
 
         ip6_to_s(ip_low, ip6_s);
@@ -630,13 +867,12 @@ void AddressRange::to_xml(ostringstream &oss) const
 /* -------------------------------------------------------------------------- */
 
 void AddressRange::to_xml(ostringstream &oss, const vector<int>& vms,
-        const vector<int>& vns, const vector<int>& vrs) const
+                          const vector<int>& vns, const vector<int>& vrs) const
 {
-    const map<string,string>&          ar_attrs = attr->value();
+    const auto& ar_attrs = attr->value();
 
     int          rc;
-    unsigned int mac_end[2];
-    string       aux_st;
+    unsigned int mac_end[2] = {0};
 
     bool all_vms = (vms.size() == 1 && vms[0] == -1);
     bool all_vns = (vns.size() == 1 && vns[0] == -1);
@@ -656,8 +892,11 @@ void AddressRange::to_xml(ostringstream &oss, const vector<int>& vms,
             << "</"<< it->first << ">";
     }
 
-    mac_end[1] = mac[1];
-    mac_end[0] = (mac[0] + size - 1);
+    if (!_shared)
+    {
+        mac_end[1] = mac[1];
+        mac_end[0] = (mac[0] + size - 1);
+    }
 
     oss << "<MAC_END>" << one_util::escape_xml(mac_to_s(mac_end))<<"</MAC_END>";
 
@@ -708,7 +947,7 @@ void AddressRange::to_xml(ostringstream &oss, const vector<int>& vms,
 
         ip_low[3] = ip6[3];
         ip_low[2] = ip6[2];
-        ip_low[1] = ip6[1];
+        ip_low[1] = ip6[1] + ((size - 1) >> 32);
         ip_low[0] = ip6[0] +  size - 1;
 
         ip6_to_s(ip_low, ip6_s);
@@ -730,124 +969,137 @@ void AddressRange::to_xml(ostringstream &oss, const vector<int>& vms,
 
         for (auto it = allocated.begin(); it != allocated.end(); it++)
         {
-            lease.clear();
-
-            is_in = false;
-
-            if (it->second & PoolObjectSQL::VM)
+            for (auto lit = it->second.begin(); lit != it->second.end(); ++lit)
             {
-                int vmid = it->second & 0x00000000FFFFFFFFLL;
+                lease.clear();
 
-                if (all_vms || (find(vms.begin(),vms.end(),vmid) != vms.end()))
+                is_in = false;
+
+                long long owner = *lit;
+
+                if (owner & PoolObjectSQL::VM)
                 {
-                    lease.replace("VM", vmid);
-                    is_in = true;
-                }
-            }
-            else if (it->second & PoolObjectSQL::NET)
-            {
-                int vnid = it->second & 0x00000000FFFFFFFFLL;
+                    int vmid = owner & 0x00000000FFFFFFFFLL;
 
-                if (all_vns || (find(vns.begin(),vns.end(),vnid) != vns.end()))
+                    if (all_vms || find(vms.begin(), vms.end(), vmid) != vms.end())
+                    {
+                        lease.replace("VM", vmid);
+                        is_in = true;
+                    }
+                }
+                else if (owner & PoolObjectSQL::NET)
                 {
-                    lease.replace("VNET", vnid);
-                    is_in = true;
-                }
-            }
-            else if (it->second & PoolObjectSQL::VROUTER)
-            {
-                int oid = it->second & 0x00000000FFFFFFFFLL;
+                    int vnid = owner & 0x00000000FFFFFFFFLL;
 
-                if (all_vrs || (find(vrs.begin(),vrs.end(),oid) != vrs.end()))
+                    if (all_vns || find(vns.begin(), vns.end(), vnid) != vns.end())
+                    {
+                        lease.replace("VNET", vnid);
+                        is_in = true;
+                    }
+                }
+                else if (owner & PoolObjectSQL::VROUTER)
                 {
-                    lease.replace("VROUTER", oid);
-                    is_in = true;
+                    int oid = owner & 0x00000000FFFFFFFFLL;
+
+                    if (all_vrs || find(vrs.begin(), vrs.end(), oid) != vrs.end())
+                    {
+                        lease.replace("VROUTER", oid);
+                        is_in = true;
+                    }
                 }
+
+                if (!is_in)
+                {
+                    continue;
+                }
+
+                if (!_shared)
+                {
+                    //Shared leases generates a random MAC upon allocation
+                    set_mac(it->first, &lease);
+                }
+
+                set_port_ranges(it->first, &lease);
+
+                if (is_ipv4())
+                {
+                    set_ip(it->first, &lease);
+                }
+
+                if (is_ipv6())
+                {
+                    set_ip6(it->first, &lease);
+                }
+
+                if (is_ipv6_static())
+                {
+                    set_ip6_static(it->first, &lease);
+                }
+
+                lease.to_xml(oss);
             }
-
-            if (!is_in)
-            {
-                continue;
-            }
-
-            set_mac(it->first, &lease);
-
-            if (is_ipv4())
-            {
-                set_ip(it->first, &lease);
-            }
-
-            if (is_ipv6())
-            {
-                set_ip6(it->first, &lease);
-            }
-
-            if (is_ipv6_static())
-            {
-                set_ip6_static(it->first, &lease);
-            }
-
-            lease.to_xml(oss);
         }
 
         oss << "</LEASES>";
     }
-
     oss << "</AR>";
 }
 
 /* ************************************************************************** */
 /* ************************************************************************** */
 
-int AddressRange::mac_to_i(string mac, unsigned int i_mac[]) const
+int AddressRange::mac_to_i(string mac, unsigned int i_mac[])
 {
-    istringstream iss;
-
-    size_t pos   = 0;
-    int    count = 0;
-
-    unsigned int tmp;
-
-    while ( (pos = mac.find(':')) !=  string::npos )
+    if ( mac.empty() )
     {
-        mac.replace(pos,1," ");
-        count++;
+        i_mac[0] = i_mac[1] = 0;
+        return 0;
     }
 
-    if (count != 5)
+    static const std::regex mac_regex("^([0-9a-fA-F]{1,2}:){5}[0-9a-fA-F]{1,2}$");
+
+    if (!std::regex_match(mac, mac_regex))
     {
         return -1;
     }
 
-    iss.str(mac);
+    string mac_space = mac;
+    std::replace(mac_space.begin(), mac_space.end(), ':', ' ');
 
-    i_mac[1] = 0;
-    i_mac[0] = 0;
+    istringstream iss(mac_space);
+    unsigned int  octets[6];
 
-    iss >> hex >> i_mac[1] >> ws >> hex >> tmp >> ws;
-    i_mac[1] <<= 8;
-    i_mac[1] += tmp;
-
-    for (int i=0;i<4;i++)
+    for (int i = 0; i < 6; i++)
     {
-        iss >> hex >> tmp >> ws;
+        iss >> hex >> octets[i];
+    }
 
-        i_mac[0] <<= 8;
-        i_mac[0] += tmp;
+    i_mac[1] = (octets[0] << 8) + octets[1];
+    i_mac[0] = (octets[2] << 24) + (octets[3] << 16) + (octets[4] << 8) + octets[5];
+
+    if (i_mac[1] == 0xFFFF && i_mac[0] == 0xFFFFFFFF)
+    {
+        return -1;
     }
 
     return 0;
 }
 
+
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-string AddressRange::mac_to_s(const unsigned int i_mac[]) const
+string AddressRange::mac_to_s(const unsigned int i_mac[])
 {
     ostringstream oss;
     unsigned int  temp_byte;
 
-    for (int i=5;i>=0;i--)
+    if (i_mac[0] == 0 && i_mac[1] == 0)
+    {
+        return "00:00:00:00:00:00";
+    }
+
+    for (int i=5; i>=0; i--)
     {
         if ( i < 4 )
         {
@@ -863,7 +1115,7 @@ string AddressRange::mac_to_s(const unsigned int i_mac[]) const
         temp_byte &= 255;
 
         oss.width(2);
-        oss.fill('0');
+        oss << std::setfill('0');
         oss << hex << temp_byte;
 
         if(i!=0)
@@ -878,7 +1130,7 @@ string AddressRange::mac_to_s(const unsigned int i_mac[]) const
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int AddressRange::ip_to_i(const string& _ip, unsigned int& i_ip) const
+int AddressRange::ip_to_i(const string& _ip, unsigned int& i_ip)
 {
     istringstream iss;
     size_t        pos=0;
@@ -894,7 +1146,7 @@ int AddressRange::ip_to_i(const string& _ip, unsigned int& i_ip) const
 
     while ( (pos = ip.find('.')) !=  string::npos )
     {
-        ip.replace(pos,1," ");
+        ip.replace(pos, 1, " ");
         count++;
     }
 
@@ -904,12 +1156,13 @@ int AddressRange::ip_to_i(const string& _ip, unsigned int& i_ip) const
     }
 
     iss.str(ip);
+    iss >> skipws;
 
     i_ip = 0;
 
-    for (int i=0;i<4;i++)
+    for (int i=0; i<4; i++)
     {
-        iss >> dec >> tmp >> ws;
+        iss >> dec >> tmp;
 
         if ( tmp > 255 || iss.fail() )
         {
@@ -926,12 +1179,12 @@ int AddressRange::ip_to_i(const string& _ip, unsigned int& i_ip) const
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-string AddressRange::ip_to_s(unsigned int i_ip) const
+string AddressRange::ip_to_s(unsigned int i_ip)
 {
     ostringstream oss;
     unsigned int  temp_byte;
 
-    for (int index=0;index<4;index++)
+    for (int index=0; index<4; index++)
     {
         temp_byte =   i_ip;
         temp_byte >>= (24-index*8);
@@ -951,7 +1204,7 @@ string AddressRange::ip_to_s(unsigned int i_ip) const
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int AddressRange::ip6_to_i(const string& _ip, unsigned int i_ip[]) const
+int AddressRange::ip6_to_i(const string& _ip, unsigned int i_ip[])
 {
     struct in6_addr s6;
 
@@ -978,7 +1231,7 @@ int AddressRange::ip6_to_i(const string& _ip, unsigned int i_ip[]) const
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int AddressRange::prefix6_to_i(const string& prefix, unsigned int ip[]) const
+int AddressRange::prefix6_to_i(const string& prefix, unsigned int ip[])
 {
     struct in6_addr s6;
 
@@ -1005,7 +1258,7 @@ int AddressRange::prefix6_to_i(const string& prefix, unsigned int ip[]) const
 /* -------------------------------------------------------------------------- */
 
 int AddressRange::ip6_to_s(const unsigned int prefix[],
-        const unsigned int mac[], string& ip6_s) const
+                           const unsigned int mac[], string& ip6_s)
 {
     unsigned int eui64[2];
     unsigned int mlow = mac[0];
@@ -1034,7 +1287,7 @@ int AddressRange::ip6_to_s(const unsigned int prefix[],
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int AddressRange::ip6_to_s(const unsigned int ip6_i[], string& ip6_s) const
+int AddressRange::ip6_to_s(const unsigned int ip6_i[], string& ip6_s)
 {
     struct in6_addr ip6;
     char dst[INET6_ADDRSTRLEN];
@@ -1057,7 +1310,7 @@ int AddressRange::ip6_to_s(const unsigned int ip6_i[], string& ip6_s) const
 /* ************************************************************************** */
 
 bool AddressRange::is_valid_mac(unsigned int& index, const string& mac_s,
-    bool check_free)
+                                bool check_free)
 {
     unsigned int mac_i[2];
 
@@ -1085,7 +1338,7 @@ bool AddressRange::is_valid_mac(unsigned int& index, const string& mac_s,
 /* -------------------------------------------------------------------------- */
 
 bool AddressRange::is_valid_ip(unsigned int& index, const string& ip_s,
-    bool check_free) const
+                               bool check_free) const
 {
     if (!is_ipv4())//Not of type IP4 or IP4_6
     {
@@ -1118,7 +1371,7 @@ bool AddressRange::is_valid_ip(unsigned int& index, const string& ip_s,
 /* -------------------------------------------------------------------------- */
 
 bool AddressRange::is_valid_ip6(unsigned int& index, const string& ip_s,
-    bool check_free)
+                                bool check_free)
 {
     if (!is_ipv6_static())//Not of type IP6_STATIC or IP4_6_STATIC
     {
@@ -1134,7 +1387,7 @@ bool AddressRange::is_valid_ip6(unsigned int& index, const string& ip_s,
 
     //3 most significant 32bit blocks must be equal
     if ( ip_i[3] != ip6[3] || ip_i[2] != ip6[2] || ip_i[1] != ip6[1]
-            || ip_i[0] < ip6[0] )
+         || ip_i[0] < ip6[0] )
     {
         return false;
     }
@@ -1147,6 +1400,30 @@ bool AddressRange::is_valid_ip6(unsigned int& index, const string& ip_s,
     }
 
     return true;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+void AddressRange::set_port_ranges(unsigned int addr_index,
+                                   VectorAttribute * nic) const
+{
+    if ( port_size == 0 || port_start == 0 )
+    {
+        return;
+    }
+
+    unsigned int p_ini = port_start + (addr_index * port_size) + 1;
+    unsigned int p_end = p_ini + port_size - 1;
+
+    ostringstream erange;
+    ostringstream irange;
+
+    erange << p_ini << ":" << p_end;
+    irange << "1-" << port_size << "/" << p_ini;
+
+    nic->replace("EXTERNAL_PORT_RANGE", erange.str());
+    nic->replace("INTERNAL_PORT_RANGE", irange.str());
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1210,26 +1487,26 @@ void AddressRange::set_ip6(unsigned int addr_index, VectorAttribute * nic) const
 /* -------------------------------------------------------------------------- */
 
 void AddressRange::set_ip6_static(unsigned int addr_index,
-		VectorAttribute * nic) const
+                                  VectorAttribute * nic) const
 {
-	unsigned int ip_low[4];
+    unsigned int ip_low[4];
     string       ip6_s;
 
     ip_low[3] = ip6[3];
     ip_low[2] = ip6[2];
     ip_low[1] = ip6[1];
-	ip_low[0] = ip6[0] + addr_index;
+    ip_low[0] = ip6[0] + addr_index;
 
-	if ( ip6_to_s(ip_low, ip6_s) == 0 )
-	{
-		nic->replace("IP6", ip6_s);
-	}
+    if ( ip6_to_s(ip_low, ip6_s) == 0 )
+    {
+        nic->replace("IP6", ip6_s);
+    }
 }
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-void AddressRange::set_vnet(VectorAttribute *nic, const vector<string> &inherit) const
+void AddressRange::set_vnet(VectorAttribute *nic, const set<string> &inherit) const
 {
     nic->replace("AR_ID", id);
 
@@ -1260,6 +1537,11 @@ void AddressRange::set_vnet(VectorAttribute *nic, const vector<string> &inherit)
 
     for (const auto& inherited : inherit)
     {
+        if (VirtualMachineTemplate::is_auto_nic_attr(inherited, false))
+        {
+            continue;
+        }
+
         string current_val = nic->vector_value(inherited);
         string inherit_val = attr->vector_value(inherited);
 
@@ -1275,6 +1557,8 @@ void AddressRange::set_vnet(VectorAttribute *nic, const vector<string> &inherit)
 
 void AddressRange::allocated_to_attr()
 {
+    attr->replace("NEXT_INDEX", next);
+
     if (allocated.empty())
     {
         attr->replace("ALLOCATED", "");
@@ -1283,9 +1567,12 @@ void AddressRange::allocated_to_attr()
 
     ostringstream oss;
 
-    for (auto it = allocated.begin(); it != allocated.end(); it++)
+    for (auto it = allocated.begin(); it != allocated.end(); ++it)
     {
-        oss << " " << it->first << " " << it->second;
+        for (auto lit = it->second.begin(); lit != it->second.end(); ++lit)
+        {
+            oss << " " << it->first << " " << *lit;
+        }
     }
 
     attr->replace("ALLOCATED", oss.str());
@@ -1305,16 +1592,14 @@ int AddressRange::attr_to_allocated(const string& allocated_s)
     unsigned int  addr_index;
     long long     object_pack;
 
-    while (!iss.eof())
+    while (iss >> ws >> addr_index >> ws >> object_pack)
     {
-        iss >> ws >> addr_index >> ws >> object_pack;
+        allocated[addr_index].insert(object_pack);
+    }
 
-        if (iss.fail())
-        {
-            return -1;
-        }
-
-        allocated.insert(make_pair(addr_index,object_pack));
+    if (!iss.eof())
+    {
+        return -1;
     }
 
     if ( get_used_addr() > size )
@@ -1328,11 +1613,12 @@ int AddressRange::attr_to_allocated(const string& allocated_s)
 /* -------------------------------------------------------------------------- */
 
 void AddressRange::set_allocated_addr(PoolObjectSQL::ObjectType ot, int obid,
-    unsigned int addr_index)
+                                      unsigned int addr_index)
 {
     long long lobid = obid & 0x00000000FFFFFFFFLL;
+    long long owner = ot | lobid;
 
-    allocated.insert(make_pair(addr_index,ot|lobid));
+    allocated[addr_index].insert(owner);
 
     allocated_to_attr();
 }
@@ -1340,15 +1626,21 @@ void AddressRange::set_allocated_addr(PoolObjectSQL::ObjectType ot, int obid,
 /* -------------------------------------------------------------------------- */
 
 int AddressRange::free_allocated_addr(PoolObjectSQL::ObjectType ot, int obid,
-    unsigned int addr_index)
+                                      unsigned int addr_index)
 {
-    long long lobid = obid & 0x00000000FFFFFFFFLL;
+    long long obj_pack = ot | (obid & 0x00000000FFFFFFFFLL);
 
     auto it = allocated.find(addr_index);
 
-    if (it != allocated.end() && it->second == (ot|lobid))
+    if (it != allocated.end() && it->second.count(obj_pack))
     {
-        allocated.erase(it);
+        it->second.erase(obj_pack);
+
+        if (it->second.empty())
+        {
+            allocated.erase(it);
+        }
+
         allocated_to_attr();
 
         return 0;
@@ -1361,12 +1653,30 @@ int AddressRange::free_allocated_addr(PoolObjectSQL::ObjectType ot, int obid,
 /* ************************************************************************** */
 
 void AddressRange::allocate_by_index(unsigned int index,
-    PoolObjectSQL::ObjectType ot,
-    int                       obid,
-    VectorAttribute*          nic,
-    const vector<string>&     inherit)
+                                     PoolObjectSQL::ObjectType ot,
+                                     int                       obid,
+                                     VectorAttribute*          nic,
+                                     const set<string>&     inherit)
 {
-    set_mac(index, nic);
+    if (_shared)
+    {
+        //Shared AR generate a random MAC (not stored in LEASE)
+        unsigned int rmac[2];
+
+        rmac[1] = VirtualNetworkPool::mac_prefix();
+        rmac[0] = one_util::random<uint32_t>() & 0xFFFFFFFF;
+
+        nic->replace("MAC", mac_to_s(rmac));
+
+        nic->replace("SHARED", "YES");
+    }
+    else
+    {
+        nic->remove("SHARED");
+        set_mac(index, nic);
+    }
+
+    set_port_ranges(index, nic);
 
     if (is_ipv4())
     {
@@ -1378,9 +1688,22 @@ void AddressRange::allocate_by_index(unsigned int index,
         set_ip6(index, nic);
     }
 
-	if (is_ipv6_static())
+    if (is_ipv6_static())
     {
         set_ip6_static(index, nic);
+    }
+
+    // The VM's individual lease may replace AR_ID with a different range.
+    if (ot == PoolObjectSQL::VROUTER)
+    {
+        if (is_ipv6_static())
+        {
+            nic->replace("VROUTER_IP6_PREFIX_LENGTH", attr->vector_value("PREFIX_LENGTH"));
+        }
+        else if (is_ipv6())
+        {
+            nic->replace("VROUTER_IP6_PREFIX_LENGTH", "64");
+        }
     }
 
     set_vnet(nic, inherit);
@@ -1391,16 +1714,38 @@ void AddressRange::allocate_by_index(unsigned int index,
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+int AddressRange::allocate_random_addr(VectorAttribute* nic)
+{
+    unsigned int rmac[2];
+
+    rmac[1] = VirtualNetworkPool::mac_prefix();
+    rmac[0] = one_util::random<uint32_t>() & 0xFFFFFFFF;
+
+    nic->replace("MAC", mac_to_s(rmac));
+
+    nic->remove("SHARED");
+    nic->remove("IP");
+    nic->remove("IP6");
+    nic->remove("IP6_LINK");
+    nic->remove("IP6_ULA");
+    nic->remove("IP6_GLOBAL");
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+
 int AddressRange::allocate_addr(
-    PoolObjectSQL::ObjectType ot,
-    int                       obid,
-    VectorAttribute*          nic,
-    const vector<string>&     inherit)
+        PoolObjectSQL::ObjectType ot,
+        int                       obid,
+        VectorAttribute*          nic,
+        const set<string>&     inherit)
 {
     unsigned int index;
     string       error_msg;
 
-    if ( get_used_addr() >= size )
+    //Shared ARs cannot use automatic allocation
+    if ( _shared || get_used_addr() >= size )
     {
         return -1;
     }
@@ -1420,16 +1765,17 @@ int AddressRange::allocate_addr(
 /* -------------------------------------------------------------------------- */
 
 int AddressRange::allocate_by_mac(
-    const string&             mac_s,
-    PoolObjectSQL::ObjectType ot,
-    int                       obid,
-    VectorAttribute*          nic,
-    const vector<string>&     inherit)
+        const string&             mac_s,
+        PoolObjectSQL::ObjectType ot,
+        int                       obid,
+        VectorAttribute*          nic,
+        const set<string>&     inherit)
 {
     string error_msg;
     unsigned int index;
 
-    if (!is_valid_mac(index, mac_s, true))
+    //Shared ARs cannot allocate by MAC
+    if (_shared || !is_valid_mac(index, mac_s, true))
     {
         return -1;
     }
@@ -1449,16 +1795,16 @@ int AddressRange::allocate_by_mac(
 /* -------------------------------------------------------------------------- */
 
 int AddressRange::allocate_by_ip(
-    const string&             ip_s,
-    PoolObjectSQL::ObjectType ot,
-    int                       obid,
-    VectorAttribute*          nic,
-    const vector<string>&     inherit)
+        const string&             ip_s,
+        PoolObjectSQL::ObjectType ot,
+        int                       obid,
+        VectorAttribute*          nic,
+        const set<string>&        inherit)
 {
     string error_msg;
     unsigned int index;
 
-    if (!is_valid_ip(index, ip_s, true))
+    if (!is_valid_ip(index, ip_s, !_shared))
     {
         return -1;
     }
@@ -1478,16 +1824,16 @@ int AddressRange::allocate_by_ip(
 /* -------------------------------------------------------------------------- */
 
 int AddressRange::allocate_by_ip6(
-    const string&             ip6_s,
-    PoolObjectSQL::ObjectType ot,
-    int                       obid,
-    VectorAttribute*          nic,
-    const vector<string>&     inherit)
+        const string&             ip6_s,
+        PoolObjectSQL::ObjectType ot,
+        int                       obid,
+        VectorAttribute*          nic,
+        const set<string>&        inherit)
 {
     string error_msg;
     unsigned int index;
 
-    if (!is_valid_ip6(index, ip6_s, true))
+    if (!is_valid_ip6(index, ip6_s, !_shared))
     {
         return -1;
     }
@@ -1507,14 +1853,21 @@ int AddressRange::allocate_by_ip6(
 /* -------------------------------------------------------------------------- */
 
 int AddressRange::free_addr(PoolObjectSQL::ObjectType ot, int obid,
-    const string& mac_s)
+                            const string& mac_s)
 {
     string error_msg;
+    unsigned int index;
+
+    if (mac_s.empty())
+    {
+        return -1;
+    }
+
     unsigned int mac_i[2];
 
     mac_to_i(mac_s, mac_i);
 
-    unsigned int index = mac_i[0] - mac[0];
+    index = mac_i[0] - mac[0];
 
     if ( mac[0] > mac_i[0] || index >= size)
     {
@@ -1534,7 +1887,7 @@ int AddressRange::free_addr(PoolObjectSQL::ObjectType ot, int obid,
 /* -------------------------------------------------------------------------- */
 
 int AddressRange::free_addr_by_ip(PoolObjectSQL::ObjectType ot, int obid,
-    const string& ip_s)
+                                  const string& ip_s)
 {
     string error_msg;
 
@@ -1569,7 +1922,7 @@ int AddressRange::free_addr_by_ip(PoolObjectSQL::ObjectType ot, int obid,
 /* -------------------------------------------------------------------------- */
 
 int AddressRange::free_addr_by_ip6(PoolObjectSQL::ObjectType ot, int obid,
-    const string& ip_s)
+                                   const string& ip_s)
 {
     string error_msg;
 
@@ -1588,7 +1941,7 @@ int AddressRange::free_addr_by_ip6(PoolObjectSQL::ObjectType ot, int obid,
     unsigned int index = ip_i[0] - ip6[0];
 
     if (ip6[0] > ip_i[0] || index >= size || ip6[3] != ip_i[3] || ip6[2] != ip_i[2]
-            || ip6[1] != ip_i[1])
+        || ip6[1] != ip_i[1])
     {
         return -1;
     }
@@ -1619,9 +1972,18 @@ int AddressRange::free_addr_by_owner(PoolObjectSQL::ObjectType ot, int obid)
 
     while (it != allocated.end())
     {
-        if (it->second == obj_pack && free_addr(it->first, error_msg) == 0)
+        if (it->second.count(obj_pack) && free_addr(it->first, error_msg) == 0)
         {
-            it = allocated.erase(it);
+            it->second.erase(obj_pack);
+
+            if (it->second.empty())
+            {
+                it = allocated.erase(it);
+            }
+            else
+            {
+                it++;
+            }
 
             freed++;
         }
@@ -1640,11 +2002,17 @@ int AddressRange::free_addr_by_owner(PoolObjectSQL::ObjectType ot, int obid)
 /* -------------------------------------------------------------------------- */
 
 int AddressRange::free_addr_by_range(PoolObjectSQL::ObjectType ot, int obid,
-    const string& mac_s, unsigned int rsize)
+                                     const string& mac_s, unsigned int rsize)
 {
     int freed = 0;
 
     unsigned int mac_i[2];
+
+    if (_shared)
+    {
+        //Shared AR cannot free by range
+        return 0;
+    }
 
     mac_to_i(mac_s, mac_i);
 
@@ -1663,18 +2031,26 @@ int AddressRange::free_addr_by_range(PoolObjectSQL::ObjectType ot, int obid,
 
         long long obj_pack = ot | (obid & 0x00000000FFFFFFFFLL);
 
-        for (unsigned int i=0; i<rsize; i++)
+        for (unsigned int i=0; i<rsize && it != allocated.end(); i++)
         {
-            if (it != allocated.end() && it->second == obj_pack &&
-                     free_addr(it->first, error_msg) == 0)
+            if (it->second.count(obj_pack) && free_addr(it->first, error_msg) == 0)
             {
-                it = allocated.erase(it);
+                it->second.erase(obj_pack);
+
+                if (it->second.empty())
+                {
+                    it = allocated.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
 
                 freed++;
             }
             else
             {
-                it++;
+                ++it;
             }
         }
 
@@ -1687,13 +2063,15 @@ int AddressRange::free_addr_by_range(PoolObjectSQL::ObjectType ot, int obid,
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-const char * AddressRange::SG_RULE_ATTRIBUTES[] = {
+const char * AddressRange::SG_RULE_ATTRIBUTES[] =
+{
     "AR_ID",
     "TYPE",
     "SIZE",
     "MAC",
     "IP",
-    "IP6"};
+    "IP6"
+};
 
 const int  AddressRange::NUM_SG_RULE_ATTRIBUTES = 6;
 
@@ -1782,7 +2160,8 @@ int AddressRange::hold_by_mac(const string& mac_s)
     unsigned int index;
     string error_msg;
 
-    if (!is_valid_mac(index, mac_s, true))
+    //Shared ARs cannot hold by MAC
+    if (_shared || !is_valid_mac(index, mac_s, true))
     {
         return -1;
     }
@@ -1806,7 +2185,8 @@ int AddressRange::reserve_addr(int vid, unsigned int rsize, AddressRange *rar)
     unsigned int first_index;
     string error_msg;
 
-    if (rsize > get_free_addr())
+    //Shared AR cannot reserve IPs
+    if (_shared || rsize > get_free_addr())
     {
         return -1;
     }
@@ -1827,6 +2207,8 @@ int AddressRange::reserve_addr(int vid, unsigned int rsize, AddressRange *rar)
 
     set_mac(first_index, new_ar);
 
+    set_port_ranges(first_index, new_ar);
+
     if ( is_ipv4() )
     {
         set_ip(first_index, new_ar);
@@ -1837,13 +2219,17 @@ int AddressRange::reserve_addr(int vid, unsigned int rsize, AddressRange *rar)
         set_ip6_static(first_index, new_ar);
     }
 
-    new_ar->replace("SIZE",rsize);
+    new_ar->replace("SIZE", rsize);
 
     new_ar->remove("IPAM_MAD");
 
-    rar->from_vattr(new_ar, errmsg);
+    if (rar->from_vattr(new_ar, true, errmsg) != 0)
+    {
+        NebulaLog::log("IPM", Log::ERROR, errmsg);
+        return -1;
+    }
 
-    new_ar->replace("PARENT_NETWORK_AR_ID",id);
+    new_ar->replace("PARENT_NETWORK_AR_ID", id);
 
     return 0;
 }
@@ -1852,7 +2238,7 @@ int AddressRange::reserve_addr(int vid, unsigned int rsize, AddressRange *rar)
 /* -------------------------------------------------------------------------- */
 
 int AddressRange::reserve_addr_by_index(int vid, unsigned int rsize,
-    unsigned int sindex, AddressRange *rar)
+                                        unsigned int sindex, AddressRange *rar)
 {
     string error_msg;
 
@@ -1884,6 +2270,8 @@ int AddressRange::reserve_addr_by_index(int vid, unsigned int rsize,
 
     set_mac(sindex, new_ar);
 
+    set_port_ranges(sindex, new_ar);
+
     if ( is_ipv4() )
     {
         set_ip(sindex, new_ar);
@@ -1894,13 +2282,17 @@ int AddressRange::reserve_addr_by_index(int vid, unsigned int rsize,
         set_ip6_static(sindex, new_ar);
     }
 
-    new_ar->replace("SIZE",rsize);
+    new_ar->replace("SIZE", rsize);
 
     new_ar->remove("IPAM_MAD");
 
-    rar->from_vattr(new_ar, errmsg);
+    if (rar->from_vattr(new_ar, true, errmsg) != 0)
+    {
+        NebulaLog::log("IPM", Log::ERROR, errmsg);
+        return -1;
+    }
 
-    new_ar->replace("PARENT_NETWORK_AR_ID",id);
+    new_ar->replace("PARENT_NETWORK_AR_ID", id);
 
     return 0;
 }
@@ -1909,11 +2301,12 @@ int AddressRange::reserve_addr_by_index(int vid, unsigned int rsize,
 /* -------------------------------------------------------------------------- */
 
 int AddressRange::reserve_addr_by_ip6(int vid, unsigned int rsize,
-    const string& ip_s, AddressRange *rar)
+                                      const string& ip_s, AddressRange *rar)
 {
     unsigned int sindex;
 
-    if (!is_valid_ip6(sindex, ip_s, false))
+    //Shared AR cannot reserve IPs
+    if (_shared || !is_valid_ip6(sindex, ip_s, false))
     {
         return -1;
     }
@@ -1925,11 +2318,12 @@ int AddressRange::reserve_addr_by_ip6(int vid, unsigned int rsize,
 /* -------------------------------------------------------------------------- */
 
 int AddressRange::reserve_addr_by_ip(int vid, unsigned int rsize,
-    const string& ip_s, AddressRange *rar)
+                                     const string& ip_s, AddressRange *rar)
 {
     unsigned int sindex;
 
-    if (!is_valid_ip(sindex, ip_s, false))
+    //Shared AR cannot reserve IPs
+    if (_shared || !is_valid_ip(sindex, ip_s, false))
     {
         return -1;
     }
@@ -1941,11 +2335,12 @@ int AddressRange::reserve_addr_by_ip(int vid, unsigned int rsize,
 /* -------------------------------------------------------------------------- */
 
 int AddressRange::reserve_addr_by_mac(int vid, unsigned int rsize,
-    const string& mac_s, AddressRange *rar)
+                                      const string& mac_s, AddressRange *rar)
 {
     unsigned int sindex;
 
-    if (!is_valid_mac(sindex, mac_s, false))
+    //Shared AR cannot reserve IPs
+    if (_shared || !is_valid_mac(sindex, mac_s, false))
     {
         return -1;
     }
@@ -1962,16 +2357,27 @@ set<string> AddressRange::restricted_attributes;
 
 bool AddressRange::check(string& rs_attr) const
 {
+    return check_restricted(attr, rs_attr);
+};
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+bool AddressRange::check_restricted(const VectorAttribute* va, string& rs_attr)
+{
     if (!restricted_set)
     {
         return false;
     }
 
-    const map<string,string>& ar_attrs = attr->value();
+    const auto& ar_attrs = va->value();
 
     for (auto it=ar_attrs.begin(); it != ar_attrs.end(); it++)
     {
-        if (restricted_attributes.count(it->first) > 0)
+        string ar_attr = "AR/" + it->first;
+
+        if (restricted_attributes.count(it->first) > 0 ||
+            restricted_attributes.count(ar_attr) > 0)
         {
             rs_attr = it->first;
             return true;
@@ -1980,6 +2386,40 @@ bool AddressRange::check(string& rs_attr) const
 
     return false;
 };
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+bool AddressRange::restricted_changed(const VectorAttribute* update,
+                                      string& rs_attr) const
+{
+    const auto& update_attrs = update->value();
+
+    for (const auto& it : update_attrs)
+    {
+        string ar_attr = "AR/" + it.first;
+
+        if (AddressRange::restricted_attributes.count(it.first) == 0 &&
+            AddressRange::restricted_attributes.count(ar_attr) == 0)
+        {
+            continue;
+        }
+
+        string current_value;
+
+        if (attr->vector_value(it.first, current_value) != 0 ||
+            current_value != it.second)
+        {
+            rs_attr = it.first;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
 
 void AddressRange::set_restricted_attributes(vector<const SingleAttribute *>& rattrs)
 {
@@ -2021,7 +2461,7 @@ void AddressRange::remove_restricted(VectorAttribute* va)
 
 void AddressRange::remove_all_except_restricted(VectorAttribute* va)
 {
-    map<string,string> vals = va->value();
+    auto vals = va->value();
 
     ostringstream oss;
 
@@ -2052,3 +2492,37 @@ void AddressRange::decrypt()
     }
 }
 
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int AddressRange::gmac_id() const
+{
+    uint64_t mac64 = (static_cast<uint64_t>(mac[1]) << 32) |
+                      static_cast<uint64_t>(mac[0]);
+
+    if (_shared)
+    {
+        return -1;
+    }
+
+    return static_cast<int>((mac64 >> 20) & 0xFFFFF);
+}
+
+int AddressRange::gmac_init(int mac_prefix)
+{
+    unsigned int preferred_id = ((vnet_id & 0xFFFF) << 4) | (id & 0xF);
+    unsigned int allocated_id;
+
+    if (VirtualNetworkPool::allocate_mac_id(preferred_id, allocated_id) != 0)
+    {
+        return -1;
+    }
+
+    uint64_t mac64 = (static_cast<uint64_t>((mac_prefix >> 8) & 0xFF) << 40) |
+                     (static_cast<uint64_t>(allocated_id & 0xFFFFF) << 20);
+
+    mac[1] = (mac64 >> 32) & 0xFFFF;
+    mac[0] = mac64 & 0xFFFFFFFF;
+
+    return 0;
+}

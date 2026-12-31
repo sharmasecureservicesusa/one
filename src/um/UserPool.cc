@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -25,7 +25,9 @@
 #include "NebulaUtil.h"
 #include "Client.h"
 
+#include <algorithm>
 #include <fstream>
+#include <string_view>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -54,12 +56,12 @@ string UserPool::oneadmin_name;
 /* -------------------------------------------------------------------------- */
 
 UserPool::UserPool(SqlDB * db, time_t __session_expiration_time, bool is_slave,
-        vector<const SingleAttribute *>& restricted_attrs)
+                   const vector<const SingleAttribute *>& restricted_attrs,
+                   const vector<const SingleAttribute *>& encrypted_attrs)
     : PoolSQL(db, one_db::user_table)
 {
     int one_uid    = -1;
     int server_uid = -1;
-    int i;
 
     ostringstream oss;
 
@@ -71,15 +73,25 @@ UserPool::UserPool(SqlDB * db, time_t __session_expiration_time, bool is_slave,
     set<int> gids;
     set<int> agids;
 
-    string        filenames[5];
-    string        error_str;
+    string error_str;
 
     Nebula& nd   = Nebula::instance();
+
+    vector<string> filenames =
+    {
+        nd.get_var_location() + "/.one/sunstone_auth",
+        nd.get_var_location() + "/.one/onegate_auth",
+        nd.get_var_location() + "/.one/oneflow_auth",
+        nd.get_var_location() + "/.one/oneform_auth",
+        nd.get_var_location() + "/.one/oneks_auth",
+    };
 
     _session_expiration_time = __session_expiration_time;
 
     // Set restricted attributes
     UserTemplate::parse_restricted(restricted_attrs);
+
+    UserTemplate::parse_encrypted(encrypted_attrs);
 
     auto oneadmin_user = get_ro(0);
 
@@ -109,7 +121,7 @@ UserPool::UserPool(SqlDB * db, time_t __session_expiration_time, bool is_slave,
         goto error_readoneauth;
     }
 
-    if (User::split_secret(one_token,one_name,one_pass) != 0)
+    if (User::split_secret(one_token, one_name, one_pass) != 0)
     {
         goto error_token;
     }
@@ -123,32 +135,31 @@ UserPool::UserPool(SqlDB * db, time_t __session_expiration_time, bool is_slave,
 
     random = one_util::random_password();
 
-    filenames[0] = nd.get_var_location() + "/.one/sunstone_auth";
-    filenames[1] = nd.get_var_location() + "/.one/occi_auth";
-    filenames[2] = nd.get_var_location() + "/.one/ec2_auth";
-    filenames[3] = nd.get_var_location() + "/.one/onegate_auth";
-    filenames[4] = nd.get_var_location() + "/.one/oneflow_auth";
 
     mkdir(string(nd.get_var_location() + "/.one").c_str(), S_IRWXU);
 
-    for (i=0 ; i < 5; i++)
+    for (const auto& file : filenames)
     {
         struct stat file_stat;
 
-        if ( stat(filenames[i].c_str(), &file_stat) == 0 )
+        if ( stat(file.c_str(), &file_stat) == 0 )
         {
-            goto error_exists;
+            oss << "Password file " << file << " already exists "
+                << "but OpenNebula is boostraping the database. Check your "
+                << "database configuration in oned.conf.";
+            goto error_common;
         }
 
-        int cfile = creat(filenames[i].c_str(), S_IRUSR | S_IWUSR);
+        int cfile = creat(file.c_str(), S_IRUSR | S_IWUSR);
         close(cfile);
 
         ofstream ofile;
-        ofile.open(filenames[i].c_str(), ios::out | ios::trunc);
+        ofile.open(file.c_str(), ios::out | ios::trunc);
 
         if ( !ofile.is_open() )
         {
-            goto error_no_open;
+            oss << "Could not create configuration file "<< file;
+            goto error_common;
         }
 
         ofile << SERVER_NAME << ":" << random << endl;
@@ -201,16 +212,6 @@ error_one_name:
     oss << "The name '" << SERVER_NAME << "' is reserved";
     goto error_common;
 
-error_no_open:
-    oss << "Could not create configuration file "<< filenames[i];
-    goto error_common;
-
-error_exists:
-    oss << "Password file " << filenames[i] << " already exists "
-        << "but OpenNebula is boostraping the database. Check your "
-        << "database configuration in oned.conf.";
-    goto error_common;
-
 error_oneadmin:
     oss << "Error creating oneadmin user: " << error_str;
     goto error_common;
@@ -219,122 +220,31 @@ error_serveradmin:
     oss << "Error creating server_admin user: " << error_str;
 
 error_common:
-    NebulaLog::log("ONE",Log::ERROR,oss);
+    NebulaLog::log("ONE", Log::ERROR, oss);
     throw runtime_error(oss.str());
 }
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-static int master_allocate(const string& uname, const string& passwd,
-        const string& driver, const set<int>& gids, string& error_str)
-{
-    Client * client = Client::client();
-
-    xmlrpc_c::value         result;
-    vector<xmlrpc_c::value> values;
-
-    std::ostringstream oss("Cannot allocate user at federation master: ",
-            std::ios::ate);
-    try
-    {
-        client->call("one.user.allocate", "sssI", &result, uname.c_str(),
-                passwd.c_str(), driver.c_str(), &gids);
-    }
-    catch (exception const& e)
-    {
-        oss << e.what();
-        error_str = oss.str();
-
-        return -1;
-    }
-
-    values = xmlrpc_c::value_array(result).vectorValueValue();
-
-    if ( xmlrpc_c::value_boolean(values[0]) == false )
-    {
-        std::string error_xml = xmlrpc_c::value_string(values[1]);
-
-        oss << error_xml;
-        error_str = oss.str();
-
-        return -1;
-    }
-
-    int oid = xmlrpc_c::value_int(values[1]);
-
-    return oid;
-}
-
-/* -------------------------------------------------------------------------- */
-
-static int master_chgrp(int user_id, int group_id, string& error_str)
-{
-    Client * client = Client::client();
-
-    xmlrpc_c::value         result;
-    vector<xmlrpc_c::value> values;
-
-    std::ostringstream oss("Cannot change user group at federation master: ",
-            std::ios::ate);
-    try
-    {
-        client->call("one.user.chgrp", "ii", &result, user_id, group_id);
-    }
-    catch (exception const& e)
-    {
-        oss << e.what();
-        error_str = oss.str();
-
-        return -1;
-    }
-
-    values = xmlrpc_c::value_array(result).vectorValueValue();
-
-    if ( xmlrpc_c::value_boolean(values[0]) == false )
-    {
-        std::string error_xml = xmlrpc_c::value_string(values[1]);
-
-        oss << error_xml;
-        error_str = oss.str();
-
-        return -1;
-    }
-
-    return 0;
-};
-
-/* -------------------------------------------------------------------------- */
-
 int UserPool::allocate(
-    int * oid,
-    const string& uname,
-    int   gid,
-    const string& password,
-    const string& auth,
-    bool  enabled,
-    const set<int>& gids,
-    const set<int>& agids,
-    string& error_str)
+        int * oid,
+        const string& uname,
+        int   gid,
+        const string& password,
+        const string& auth,
+        bool  enabled,
+        const set<int>& gids,
+        const set<int>& agids,
+        string& error_str)
 {
     Nebula& nd = Nebula::instance();
 
-    int db_oid;
-
-    User *      user;
     GroupPool * gpool = nd.get_gpool();
-
-    string auth_driver = auth;
-    string upass       = password;
-
-    string gname;
-    bool driver_managed_group_admin = false;
-
-    ostringstream   oss;
 
     if (nd.is_federation_slave())
     {
-        *oid = master_allocate(uname, password, auth, gids, error_str);
+        *oid = Client::client()->user_allocate(uname, password, auth, gids, error_str);
 
         if ( *oid < 0 )
         {
@@ -342,7 +252,7 @@ int UserPool::allocate(
             return -1;
         }
 
-        if ( master_chgrp(*oid, gid, error_str) == -1 )
+        if ( Client::client()->user_chgrp(*oid, gid, error_str) == -1 )
         {
             NebulaLog::log("ONE", Log::ERROR, error_str);
         }
@@ -350,23 +260,43 @@ int UserPool::allocate(
         return *oid;
     }
 
-    // Check username and password
-    if ( !User::pass_is_valid(password, error_str) )
+    bool password_required = true;
+    string auth_driver     = auth;
+
+    if (nd.get_auth_conf_attribute(auth_driver, "PASSWORD_REQUIRED", password_required) != 0)
     {
-        goto error_pass;
+        password_required = true;
     }
 
-    if (!PoolObjectSQL::name_is_valid(uname,User::INVALID_NAME_CHARS,error_str))
+    // Check username and password
+    *oid = -1;
+
+    if (password_required)
     {
-        goto error_name;
+        if (!User::pass_is_valid(password, auth_driver, error_str))
+        {
+            error_str += ".";
+            return *oid;
+        }
+    }
+
+    if (!PoolObjectSQL::name_is_valid(uname, User::INVALID_NAME_CHARS, error_str))
+    {
+        error_str += ".";
+        return *oid;
     }
 
     // Check for duplicates
-    db_oid = exist(uname);
+    const auto db_oid = exist(uname);
 
     if ( db_oid != -1 )
     {
-        goto error_duplicated;
+        ostringstream oss;
+
+        oss << "NAME is already taken by USER " << db_oid << ".";
+        error_str = oss.str();
+
+        return *oid;
     }
 
     // Set auth driver and hash password for CORE_AUTH
@@ -375,6 +305,7 @@ int UserPool::allocate(
         auth_driver = UserPool::CORE_AUTH;
     }
 
+    string upass = password;
     if (auth_driver == UserPool::CORE_AUTH)
     {
         upass = one_util::sha256_digest(password);
@@ -382,27 +313,29 @@ int UserPool::allocate(
 
     if (gids.empty())
     {
-        goto error_no_groups;
+        error_str = "The array of groups needs to have at least a valid Group ID.";
+        return *oid;
     }
 
-    gname = gpool->get_name(gid);
+    const auto gname = gpool->get_name(gid);
 
     if (gname.empty())
     {
-        goto error_no_groups;
+        error_str = "The array of groups needs to have at least a valid Group ID.";
+        return *oid;
     }
 
     // Build a new User object
-    user = new User(-1, gid, uname, gname, upass, auth_driver, enabled);
+    User user {-1, gid, uname, gname, upass, auth_driver, enabled};
 
     // Add the primary and secondary groups to the collection
-    for (auto gid : gids)
+    for (auto group_id : gids)
     {
-        user->add_group(gid);
+        user.add_group(group_id);
     }
 
     // Set a password for the OneGate tokens
-    user->add_template_attribute("TOKEN_PASSWORD", one_util::random_password());
+    user.add_template_attribute("TOKEN_PASSWORD", one_util::random_password());
 
     // Insert the Object in the pool
     *oid = PoolSQL::allocate(user, error_str);
@@ -413,9 +346,11 @@ int UserPool::allocate(
     }
 
     // Add the user to the main and secondary groups
-    for (auto gid : gids)
+    bool driver_managed_group_admin = false;
+
+    for (auto group_id : gids)
     {
-        auto group = gpool->get(gid);
+        auto group = gpool->get(group_id);
 
         if (!group) //Secondary group no longer exists
         {
@@ -428,7 +363,7 @@ int UserPool::allocate(
     }
 
     if (nd.get_auth_conf_attribute(auth_driver, "DRIVER_MANAGED_GROUP_ADMIN",
-            driver_managed_group_admin) != 0)
+                                   driver_managed_group_admin) != 0)
     {
         driver_managed_group_admin = false;
     }
@@ -437,9 +372,9 @@ int UserPool::allocate(
     if ( driver_managed_group_admin )
     {
         // Set the user group admin
-        for (auto gid : agids)
+        for (auto group_id : agids)
         {
-            auto group = gpool->get(gid);
+            auto group = gpool->get(group_id);
 
             if (!group) //Secondary group no longer exists
             {
@@ -454,51 +389,36 @@ int UserPool::allocate(
 
     return *oid;
 
-error_pass:
-    oss << error_str << ".";
-    goto error_common;
-
-error_name:
-    oss << error_str << ".";
-    goto error_common;
-
-error_duplicated:
-    oss << "NAME is already taken by USER " << db_oid << ".";
-    goto error_common;
-
-error_no_groups:
-    oss << "The array of groups needs to have at least a valid Group ID.";
-    goto error_common;
-
 error_group:
-    if ( auto user = get(*oid) )
     {
-        string aux_str;
-
-        drop(user.get(), aux_str);
-    }
-
-    // Remove from all the groups, just in case the user id was added to a any
-    // of them before a non-existing group was found
-    for (auto gid : gids)
-    {
-        if ( auto group = gpool->get(gid) )
+        if ( auto u = get(*oid) )
         {
-            group->del_user(*oid);
+            string aux_str;
 
-            gpool->update(group.get());
+            drop(u.get(), aux_str);
         }
+
+        // Remove from all the groups, just in case the user id was added to a any
+        // of them before a non-existing group was found
+        for (auto group_id : gids)
+        {
+            if ( auto group = gpool->get(group_id) )
+            {
+                group->del_user(*oid);
+
+                gpool->update(group.get());
+            }
+        }
+
+        std::stringstream oss;
+        oss << "One or more of the groups "
+            << one_util::join(gids.begin(), gids.end(), ',') << " do not exist.";
+
+        *oid = -1;
+        error_str = oss.str();
+
+        return *oid;
     }
-
-    oss << "One or more of the groups "
-        << one_util::join(gids.begin(), gids.end(), ',') << " do not exist.";
-    goto error_common;
-
-error_common:
-    *oid = -1;
-    error_str = oss.str();
-
-    return *oid;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -508,9 +428,9 @@ int UserPool::drop(PoolObjectSQL * objsql, string& error_msg)
 {
     if (Nebula::instance().is_federation_slave())
     {
-        NebulaLog::log("ONE",Log::ERROR,
-                "UserPool::drop called, but this "
-                "OpenNebula is a federation slave");
+        NebulaLog::log("ONE", Log::ERROR,
+                       "UserPool::drop called, but this "
+                       "OpenNebula is a federation slave");
 
         return -1;
     }
@@ -533,9 +453,9 @@ int UserPool::update(PoolObjectSQL * objsql)
 {
     if (Nebula::instance().is_federation_slave())
     {
-        NebulaLog::log("ONE",Log::ERROR,
-                "UserPool::update called, but this "
-                "OpenNebula is a federation slave");
+        NebulaLog::log("ONE", Log::ERROR,
+                       "UserPool::update called, but this "
+                       "OpenNebula is a federation slave");
 
         return -1;
     }
@@ -555,14 +475,15 @@ int UserPool::update_quotas(User * user)
 /* -------------------------------------------------------------------------- */
 
 static int parse_auth_msg(
-    AuthRequest &ar,
-    int         &gid,
-    set<int>    &group_ids,
-    set<int>    &group_admin_ids,
-    string      &driver_name,
-    string      &mad_name,
-    string      &mad_pass,
-    string      &error_str)
+        AuthRequest &ar,
+        int         &gid,
+        set<int>    &group_ids,
+        set<int>    &group_admin_ids,
+        string      &driver_name,
+        string      &mad_name,
+        string      &mad_pass,
+        string      &error_str,
+        bool        parse_groups = true)
 {
     istringstream is;
 
@@ -571,20 +492,26 @@ static int parse_auth_msg(
     // <driver> <username> <passwd> [gid...]
     //--------------------------------------------------------------------------
     is.str(ar.message);
+    is >> skipws;
 
     if ( is.good() )
     {
-        is >> driver_name >> ws;
+        is >> driver_name;
     }
 
     if ( !is.fail() )
     {
-        is >> mad_name >> ws;
+        is >> mad_name;
     }
 
     if ( !is.fail() )
     {
-        is >> mad_pass >> ws;
+        is >> mad_pass;
+    }
+
+    if (!parse_groups)
+    {
+        return 0;
     }
 
     while ( is.good() )
@@ -592,15 +519,20 @@ static int parse_auth_msg(
         int  tmp_gid;
         bool gr_admin = false;
 
-        char c = is.peek();
+        char c;
+
+        is >> c;
 
         if ( c == '*' )
         {
-            is.get(c);
             gr_admin = true;
         }
+        else
+        {
+            is.unget();
+        }
 
-        is >> tmp_gid >> ws;
+        is >> tmp_gid;
 
         if ( is.fail() )
         {
@@ -648,6 +580,7 @@ bool UserPool::authenticate_internal(unique_ptr<User> user,
     string auth_driver;
     string username;
     string error_str;
+    string driver_metadata;
 
     bool driver_managed_groups = false;
     bool driver_managed_group_admin = false;
@@ -687,14 +620,17 @@ bool UserPool::authenticate_internal(unique_ptr<User> user,
 
     auth_driver = user->auth_driver;
 
+    const bool refresh_metadata = !nd.is_federation_slave() &&
+                                  User::refresh_auth_data(auth_driver);
+
     if (nd.get_auth_conf_attribute(auth_driver, "DRIVER_MANAGED_GROUPS",
-            driver_managed_groups) != 0)
+                                   driver_managed_groups) != 0)
     {
         driver_managed_groups = false;
     }
 
     if (nd.get_auth_conf_attribute(auth_driver, "DRIVER_MANAGED_GROUP_ADMIN",
-            driver_managed_group_admin) != 0)
+                                   driver_managed_group_admin) != 0)
     {
         driver_managed_group_admin = false;
     }
@@ -704,7 +640,7 @@ bool UserPool::authenticate_internal(unique_ptr<User> user,
     // -------------------------------------------------------------------------
     // Update SHA1 to SHA256
     // -------------------------------------------------------------------------
-    if (password == one_util::sha1_digest(token))
+    if (auth_driver == UserPool::CORE_AUTH && password == one_util::sha1_digest(token))
     {
         int rc = user->set_password(token, error_str);
 
@@ -757,7 +693,7 @@ bool UserPool::authenticate_internal(unique_ptr<User> user,
     // -------------------------------------------------------------------------
     if ( auth_driver == UserPool::CORE_AUTH )
     {
-        ar.add_authenticate("",username,password,token);
+        ar.add_authenticate("", username, password, token);
 
         if ( !ar.core_authenticate() )
         {
@@ -770,7 +706,7 @@ bool UserPool::authenticate_internal(unique_ptr<User> user,
     }
     else if ( authm != 0 )
     {
-        ar.add_authenticate(auth_driver,username,password,token);
+        ar.add_authenticate(auth_driver, username, password, token);
 
         authm->trigger_authenticate(ar);
 
@@ -781,17 +717,28 @@ bool UserPool::authenticate_internal(unique_ptr<User> user,
             goto auth_failure_driver;
         }
 
-        if ( driver_managed_groups ) // Parse driver response
+        if (driver_managed_groups || refresh_metadata)
         {
-            string str;
+            string mad_driver;
+            string mad_name;
+            string mad_pass;
 
             if ( parse_auth_msg(ar, new_gid, new_group_ids, new_group_admin_ids,
-                        str, str, str, error_str) != 0 )
+                                mad_driver, mad_name, mad_pass, error_str,
+                                driver_managed_groups) != 0 )
             {
                 goto auth_failure_parse;
-            };
+            }
 
-            new_gname = gpool->get_name(new_gid);
+            if (refresh_metadata && mad_driver == auth_driver)
+            {
+                driver_metadata = std::move(mad_pass);
+            }
+
+            if (driver_managed_groups)
+            {
+                new_gname = gpool->get_name(new_gid);
+            }
         }
     }
     else
@@ -804,9 +751,18 @@ bool UserPool::authenticate_internal(unique_ptr<User> user,
     //--------------------------------------------------------------------------
     user = get(user_id);
 
-    if (!user)
+    if (!user || !user->isEnabled() || user->auth_driver != auth_driver)
     {
         return false;
+    }
+
+    if (!driver_metadata.empty() && driver_metadata != user->password)
+    {
+        // Driver metadata changes independently of password resets and group updates.
+        user->password = std::move(driver_metadata);
+        password = user->password;
+
+        update(user.get());
     }
 
     user->session->set(token, _session_expiration_time);
@@ -824,8 +780,8 @@ bool UserPool::authenticate_internal(unique_ptr<User> user,
     }
 
     if ( !driver_managed_groups || new_gid == -1 ||
-            ( new_group_ids == group_ids
-              && group_admin_ids == new_group_admin_ids ) )
+         ( new_group_ids == group_ids
+           && group_admin_ids == new_group_admin_ids ) )
     {
         return true;
     }
@@ -844,18 +800,18 @@ bool UserPool::authenticate_internal(unique_ptr<User> user,
 
     // Previous groups that were not returned this time
     std::set_difference(group_ids.begin(), group_ids.end(),
-            new_group_ids.begin(), new_group_ids.end(),
-            std::inserter(groups_remove, groups_remove.end()));
+                        new_group_ids.begin(), new_group_ids.end(),
+                        std::inserter(groups_remove, groups_remove.end()));
 
     // New groups
     std::set_difference(new_group_ids.begin(), new_group_ids.end(),
-            group_ids.begin(), group_ids.end(),
-            std::inserter(groups_add, groups_add.end()));
+                        group_ids.begin(), group_ids.end(),
+                        std::inserter(groups_add, groups_add.end()));
 
     // Same groups
     std::set_intersection(group_ids.begin(), group_ids.end(),
-            new_group_ids.begin(), new_group_ids.end(),
-            std::inserter(groups_same, groups_same.end()));
+                          new_group_ids.begin(), new_group_ids.end(),
+                          std::inserter(groups_same, groups_same.end()));
 
     for (auto gid : groups_add)
     {
@@ -871,6 +827,12 @@ bool UserPool::authenticate_internal(unique_ptr<User> user,
     }
 
     group_ids = user->get_groups();
+
+    // Keep the resolved groups for this request. Only the master can persist them.
+    if (nd.is_federation_slave())
+    {
+        return true;
+    }
 
     update(user.get());
 
@@ -943,25 +905,25 @@ bool UserPool::authenticate_internal(unique_ptr<User> user,
 
 auth_failure_egid:
     oss << "Token sets an EGID no longer part of user group list";
-    NebulaLog::log("AuM",Log::ERROR,oss);
+    NebulaLog::log("AuM", Log::ERROR, oss);
 
     goto auth_failure;
 
 auth_failure_parse:
     oss << "An error ocurred parsing the driver message: " << error_str;
-    NebulaLog::log("AuM",Log::ERROR,oss);
+    NebulaLog::log("AuM", Log::ERROR, oss);
 
     goto auth_failure;
 
 auth_failure_public:
     oss << "User: " << username << " attempted a direct authentication.";
-    NebulaLog::log("AuM",Log::ERROR,oss);
+    NebulaLog::log("AuM", Log::ERROR, oss);
 
     goto auth_failure;
 
 auth_failure_driver:
     oss << "Auth Error: " << ar.message;
-    NebulaLog::log("AuM",Log::ERROR,oss);
+    NebulaLog::log("AuM", Log::ERROR, oss);
 
     goto auth_failure;
 
@@ -970,9 +932,9 @@ auth_failure_token:
     goto auth_failure;
 
 auth_failure_nodriver:
-    NebulaLog::log("AuM",Log::ERROR,
-        "Auth Error: Authentication driver not enabled. "
-        "Check AUTH_MAD in oned.conf");
+    NebulaLog::log("AuM", Log::ERROR,
+                   "Auth Error: Authentication driver not enabled. "
+                   "Check AUTH_MAD in oned.conf");
 
 auth_failure:
     user_id  = -1;
@@ -1013,6 +975,7 @@ bool UserPool::authenticate_server(unique_ptr<User> user,
 
     string target_username;
     string second_token;
+    string auth_token;
     string egid;
 
     istringstream iss;
@@ -1078,7 +1041,9 @@ bool UserPool::authenticate_server(unique_ptr<User> user,
     uname  = user->name;
     gname  = user->gname;
 
-    result = user->session->is_valid(second_token);
+    // Include the target and EGID in the cache key so a token cannot be
+    // reused with a different effective group.
+    result = user->session->is_valid(token);
 
     umask  = user->get_umask();
 
@@ -1104,11 +1069,19 @@ bool UserPool::authenticate_server(unique_ptr<User> user,
         goto auth_failure_nodriver;
     }
 
-    //Initialize authentication request and call the driver
+    // Built-in server drivers must compare the requested target with the
+    // target inside the authenticated token.
+    auth_token = second_token;
+
+    if (auth_driver == "server_cipher" || auth_driver == "server_x509")
+    {
+        auth_token = token;
+    }
+
     ar.add_authenticate(auth_driver,
                         server_username,
                         server_password,
-                        second_token);
+                        auth_token);
 
     authm->trigger_authenticate(ar);
     ar.wait();
@@ -1122,34 +1095,34 @@ bool UserPool::authenticate_server(unique_ptr<User> user,
 
     if (user != 0)
     {
-        user->session->set(second_token, _session_expiration_time);
+        user->session->set(token, _session_expiration_time);
     }
 
     return true;
 
 wrong_server_token:
     oss << "Wrong token format";
-    NebulaLog::log("AuM",Log::ERROR,oss);
+    NebulaLog::log("AuM", Log::ERROR, oss);
 
     goto auth_failure;
 
 auth_failure_user:
     oss << "User: " << target_username
         << " does not exist. Returned by server auth";
-    NebulaLog::log("AuM",Log::ERROR,oss);
+    NebulaLog::log("AuM", Log::ERROR, oss);
 
     goto auth_failure;
 
 auth_failure_driver:
     oss << "Auth Error: " << ar.message;
-    NebulaLog::log("AuM",Log::ERROR,oss);
+    NebulaLog::log("AuM", Log::ERROR, oss);
 
     goto auth_failure;
 
 auth_failure_nodriver:
-    NebulaLog::log("AuM",Log::ERROR,
-        "Auth Error: Authentication driver not enabled. "
-        "Check AUTH_MAD in oned.conf");
+    NebulaLog::log("AuM", Log::ERROR,
+                   "Auth Error: Authentication driver not enabled. "
+                   "Check AUTH_MAD in oned.conf");
 
 auth_failure:
     user_id  = -1;
@@ -1187,7 +1160,6 @@ bool UserPool::authenticate_external(const string&  username,
     string mad_name;
     string mad_pass;
     string error_str;
-    string tmp_str;
     string default_auth;
 
     Nebula& nd = Nebula::instance();
@@ -1201,7 +1173,7 @@ bool UserPool::authenticate_external(const string&  username,
     set<int> empty_set;
     set<int> group_admin_ids;
 
-    AuthRequest ar(-1,empty_set);
+    AuthRequest ar(-1, empty_set);
 
     if (authm == 0)
     {
@@ -1209,9 +1181,9 @@ bool UserPool::authenticate_external(const string&  username,
     }
 
     //Initialize authentication request and call the driver
-    nd.get_configuration_attribute("DEFAULT_AUTH",default_auth);
+    nd.get_configuration_attribute("DEFAULT_AUTH", default_auth);
 
-    ar.add_authenticate(default_auth, username,"-",token);
+    ar.add_authenticate(default_auth, username, "-", token);
 
     authm->trigger_authenticate(ar);
     ar.wait();
@@ -1227,7 +1199,7 @@ bool UserPool::authenticate_external(const string&  username,
     // Parse driver response
     //--------------------------------------------------------------------------
     rc = parse_auth_msg(ar, gid, group_ids, group_admin_ids,
-            driver_name, mad_name, mad_pass, error_str);
+                        driver_name, mad_name, mad_pass, error_str);
 
     if (rc != 0)
     {
@@ -1282,20 +1254,20 @@ bool UserPool::authenticate_external(const string&  username,
 auth_failure_user:
     oss << "Can't create user: " << error_str << ". Driver response: "
         << ar.message;
-    NebulaLog::log("AuM",Log::ERROR,oss);
+    NebulaLog::log("AuM", Log::ERROR, oss);
 
     goto auth_failure;
 
 auth_failure_driver:
     oss << "Auth Error: " << ar.message;
-    NebulaLog::log("AuM",Log::ERROR,oss);
+    NebulaLog::log("AuM", Log::ERROR, oss);
 
     goto auth_failure;
 
 auth_failure_nodriver:
-    NebulaLog::log("AuM",Log::ERROR,
-        "Auth Error: Authentication driver not enabled. "
-        "Check AUTH_MAD in oned.conf");
+    NebulaLog::log("AuM", Log::ERROR,
+                   "Auth Error: Authentication driver not enabled. "
+                   "Check AUTH_MAD in oned.conf");
 
 auth_failure:
     user_id  = -1;
@@ -1311,6 +1283,100 @@ auth_failure:
     umask = 0;
 
     return false;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+// Keep this in sync with URI_PARSER.unescape and URI_PARSER.escape(...).downcase
+// in src/authm_mad/remotes/ldap/authenticate.
+static string ldap_canonical_name(const string& name)
+{
+    auto hex_value = [](unsigned char c) -> int
+    {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+
+    string decoded;
+
+    decoded.reserve(name.size());
+
+    for (size_t i = 0; i < name.size(); ++i)
+    {
+        if (name[i] == '%' && i + 2 < name.size())
+        {
+            int hi = hex_value(static_cast<unsigned char>(name[i + 1]));
+            int lo = hex_value(static_cast<unsigned char>(name[i + 2]));
+
+            if (hi >= 0 && lo >= 0)
+            {
+                decoded += static_cast<char>((hi << 4) | lo);
+                i       += 2;
+
+                continue;
+            }
+        }
+
+        decoded += name[i];
+    }
+
+    constexpr char hex[]       = "0123456789abcdef";
+    constexpr string_view safe =
+        "!$&'()*+,-./0123456789:;=?@"
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ[]_abcdefghijklmnopqrstuvwxyz~";
+
+    string result;
+
+    result.reserve(decoded.size());
+
+    for (unsigned char c : decoded)
+    {
+        if (safe.find(static_cast<char>(c)) != string_view::npos)
+        {
+            if (c >= 'A' && c <= 'Z')
+            {
+                c += 'a' - 'A';
+            }
+
+            result += static_cast<char>(c);
+        }
+        else
+        {
+            result += '%';
+            result += hex[c >> 4];
+            result += hex[c & 0x0f];
+        }
+    }
+
+    return result;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+std::unique_ptr<User> UserPool::get_auth_user(const string& name)
+{
+    if (auto user = get(name))
+    {
+        return user;
+    }
+
+    string canonical_name = ldap_canonical_name(name);
+
+    if (canonical_name != name)
+    {
+        auto ldap_user = get(canonical_name);
+
+        if (ldap_user && ldap_user->get_auth_driver() == "ldap")
+        {
+            return ldap_user;
+        }
+    }
+
+    return nullptr;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1332,7 +1398,7 @@ bool UserPool::authenticate(const string& session,
     int  rc;
     bool ar;
 
-    rc = User::split_secret(session,username,token);
+    rc = User::split_secret(session, username, token);
 
     if ( rc != 0 )
     {
@@ -1341,11 +1407,11 @@ bool UserPool::authenticate(const string& session,
 
     if (!PoolObjectSQL::name_is_valid(username, User::INVALID_NAME_CHARS, error_str))
     {
-        NebulaLog::log("AuM",Log::ERROR, "User is invalid, " + error_str );
+        NebulaLog::log("AuM", Log::ERROR, "User is invalid, " + error_str );
         return false;
     }
 
-    if ( auto user = get(username) ) //User known to OpenNebula
+    if (auto user = get_auth_user(username))
     {
         if (!user->isEnabled())
         {
@@ -1358,18 +1424,18 @@ bool UserPool::authenticate(const string& session,
         if ( fnmatch(UserPool::SERVER_AUTH, driver.c_str(), 0) == 0 )
         {
             ar = authenticate_server(std::move(user), token, password, user_id, group_id,
-                uname, gname, group_ids, umask);
+                                     uname, gname, group_ids, umask);
         }
         else
         {
             ar = authenticate_internal(std::move(user), token, password, user_id, group_id,
-                uname, gname, group_ids, umask);
+                                       uname, gname, group_ids, umask);
         }
     }
     else
     {
         ar = authenticate_external(username, token, password, user_id, group_id,
-            uname, gname, group_ids, umask);
+                                   uname, gname, group_ids, umask);
     }
 
     return ar;
@@ -1405,7 +1471,7 @@ int UserPool::authorize(AuthRequest& ar)
             ostringstream oss;
             oss << "Auth Error: " << ar.message;
 
-            NebulaLog::log("AuM",Log::ERROR,oss);
+            NebulaLog::log("AuM", Log::ERROR, oss);
         }
     }
 

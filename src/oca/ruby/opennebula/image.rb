@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -26,20 +26,21 @@ module OpenNebula
         #######################################################################
 
         IMAGE_METHODS = {
-            :info        => "image.info",
-            :allocate    => "image.allocate",
-            :update      => "image.update",
-            :enable      => "image.enable",
-            :persistent  => "image.persistent",
-            :delete      => "image.delete",
-            :chown       => "image.chown",
-            :chmod       => "image.chmod",
-            :chtype      => "image.chtype",
-            :clone       => "image.clone",
-            :rename      => "image.rename",
-            :snapshotdelete => "image.snapshotdelete",
-            :snapshotrevert => "image.snapshotrevert",
-            :snapshotflatten=> "image.snapshotflatten",
+            :info       => "image.info",
+            :allocate   => "image.allocate",
+            :update     => "image.update",
+            :enable     => "image.enable",
+            :persistent => "image.persistent",
+            :delete     => "image.delete",
+            :chown      => "image.chown",
+            :chmod      => "image.chmod",
+            :chtype     => "image.chtype",
+            :clone      => "image.clone",
+            :rename     => "image.rename",
+            :snapshotdelete  => "image.snapshotdelete",
+            :snapshotrevert  => "image.snapshotrevert",
+            :snapshotflatten => "image.snapshotflatten",
+            :restore    => "image.restore",
             :lock       => "image.lock",
             :unlock     => "image.unlock"
         }
@@ -61,18 +62,20 @@ module OpenNebula
             "LOCKED_USED_PERS" => "lock"
         }
 
-        IMAGE_TYPES=%w{OS CDROM DATABLOCK KERNEL RAMDISK CONTEXT}
+        IMAGE_TYPES=%w{OS CDROM DATABLOCK KERNEL RAMDISK CONTEXT BACKUP FILESYSTEM}
 
         SHORT_IMAGE_TYPES={
-            "OS"        => "OS",
-            "CDROM"     => "CD",
-            "DATABLOCK" => "DB",
-            "KERNEL"    => "KL",
-            "RAMDISK"   => "RD",
-            "CONTEXT"   => "CX"
+            "OS"         => "OS",
+            "CDROM"      => "CD",
+            "DATABLOCK"  => "DB",
+            "KERNEL"     => "KL",
+            "RAMDISK"    => "RD",
+            "CONTEXT"    => "CX",
+            "BACKUP"     => "BK",
+            "FILESYSTEM" => "FS"
         }
 
-        DISK_TYPES=%w{FILE CD_ROM BLOCK RBD}
+        DISK_TYPES=%w{FILE CD_ROM BLOCK RBD FILE_SYSTEM}
 
         # Creates an Image description with just its identifier
         # this method should be used to create plain Image objects.
@@ -113,11 +116,12 @@ module OpenNebula
         #
         # @param description [String] A string containing the template of the Image.
         # @param ds_id [Integer] the target datastore ID
+        # @param no_check_capacity [Boolean] true to skip capacity check. Only for admins.
         #
         # @return [nil, OpenNebula::Error] nil in case of success, Error
         #   otherwise
-        def allocate(description, ds_id, check_capacity=true)
-            super(IMAGE_METHODS[:allocate],description, ds_id, check_capacity)
+        def allocate(description, ds_id, no_check_capacity=false)
+            super(IMAGE_METHODS[:allocate],description, ds_id, no_check_capacity)
         end
 
         # Replaces the template contents
@@ -163,8 +167,8 @@ module OpenNebula
         end
 
         # Deletes the Image
-        def delete()
-            super(IMAGE_METHODS[:delete])
+        def delete(force=false)
+            call(IMAGE_METHODS[:delete], @pe_id, force)
         end
 
         # Changes the owner/group
@@ -229,7 +233,7 @@ module OpenNebula
         # @return [nil, OpenNebula::Error] nil in case of success, Error
         #   otherwise
         def rename(name)
-            return call(IMAGE_METHODS[:rename], @pe_id, name)
+            call(IMAGE_METHODS[:rename], @pe_id, name)
         end
 
         # Deletes Image from snapshot
@@ -238,7 +242,7 @@ module OpenNebula
         #
         # @return [nil, OpenNebula::Error] nil in case of success or Error
         def snapshot_delete(snap_id)
-            return call(IMAGE_METHODS[:snapshotdelete], @pe_id, snap_id)
+            call(IMAGE_METHODS[:snapshotdelete], @pe_id, snap_id)
         end
 
         # Reverts Image state to a previous snapshot
@@ -247,7 +251,7 @@ module OpenNebula
         #
         # @return [nil, OpenNebula::Error] nil in case of success or Error
         def snapshot_revert(snap_id)
-            return call(IMAGE_METHODS[:snapshotrevert], @pe_id, snap_id)
+            call(IMAGE_METHODS[:snapshotrevert], @pe_id, snap_id)
         end
 
         # Flattens an image snapshot
@@ -256,7 +260,15 @@ module OpenNebula
         #
         # @return [nil, OpenNebula::Error] nil in case of success or Error
         def snapshot_flatten(snap_id)
-            return call(IMAGE_METHODS[:snapshotflatten], @pe_id, snap_id)
+            call(IMAGE_METHODS[:snapshotflatten], @pe_id, snap_id)
+        end
+
+        # Restore the VM backup stored by the image
+        #
+        # @param dst_id [Integer] Datastore destination ID
+        # @param restore_opts [String] Template with additional restore options
+        def restore(dst_id, restore_opts)
+            @client.call(IMAGE_METHODS[:restore], @pe_id, dst_id, restore_opts)
         end
 
         #######################################################################

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -21,6 +21,8 @@
 #include "DriverManager.h"
 #include "Listener.h"
 
+#include <atomic>
+
 class MarketPlacePool;
 class MarketPlaceAppPool;
 class ImagePool;
@@ -41,8 +43,6 @@ public:
      */
     MarketPlaceManager(time_t t, time_t m, const std::string& _mad_location);
 
-    ~MarketPlaceManager() = default;
-
     /**
      * Initializes internal pointers to other managers. Must be called when
      * all the other managers exist in Nebula::instance
@@ -60,6 +60,8 @@ public:
      */
     void finalize()
     {
+        terminate = true;
+
         timer_thread.stop();
 
         DriverManager::stop(drivers_timeout);
@@ -104,23 +106,23 @@ public:
      */
     int delete_app(int appid, const std::string& market_data, std::string& err);
 
-     /**
-      *  Trigger a monitor action for the marketplace .
-      *    @param ds_id id of the datastore to monitor
-      */
-     void monitor_market(int ds_id);
+    /**
+     *  Trigger a monitor action for the marketplace .
+     *    @param ds_id id of the datastore to monitor
+     */
+    void monitor_market(int ds_id);
 
-     /**
-      *  Relsease resources locked by this app during the import phase
-      *    @param appid of the app
-      */
+    /**
+     *  Relsease resources locked by this app during the import phase
+     *    @param appid of the app
+     */
     void release_app_resources(int appid);
 
 private:
     /**
      *  Generic name for the marketplace driver
      */
-     static const char *  market_driver_name;
+    static const char *  market_driver_name;
 
     /**
      *  Timer action async execution
@@ -166,6 +168,11 @@ private:
      *  Pointer to the Raft Manger
      */
     RaftManager *        raftm = nullptr;
+
+    /**
+     *  Manager is terminating, do not execute any action
+     */
+    std::atomic<bool>    terminate{false};
 
     /**
      *  Returns a pointer to the marketplace driver.

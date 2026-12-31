@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -14,18 +14,12 @@
 # limitations under the License.                                             #
 #--------------------------------------------------------------------------- #
 
-
-begin # require 'rubygems'
-    require 'rubygems'
-rescue Exception
-end
-
 require 'digest/sha1'
 require 'rexml/document'
 require 'pp'
 
 require 'opennebula/xml_utils'
-require 'opennebula/client'
+require 'opennebula/lib/client'
 require 'opennebula/error'
 require 'opennebula/utils'
 require 'opennebula/virtual_machine'
@@ -59,6 +53,7 @@ require 'opennebula/security_group_pool'
 require 'opennebula/vdc'
 require 'opennebula/vdc_pool'
 require 'opennebula/system'
+require 'opennebula/pki'
 require 'opennebula/virtual_router'
 require 'opennebula/virtual_router_pool'
 require 'opennebula/marketplace'
@@ -73,9 +68,6 @@ require 'opennebula/hook'
 require 'opennebula/hook_pool'
 require 'opennebula/hook_log'
 require 'opennebula/flow'
-
-module OpenNebula
-
-    # OpenNebula version
-    VERSION = '6.1.80'
-end
+require 'opennebula/backupjob'
+require 'opennebula/backupjob_pool'
+require 'opennebula/version'

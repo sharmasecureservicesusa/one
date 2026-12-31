@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -21,12 +21,13 @@ $LOAD_PATH.unshift "#{File.dirname(__FILE__)}/../../vmm/lxc/"
 require 'json'
 require 'base64'
 require 'client'
+require 'sqlite3'
 
 require_relative 'process_list'
 require_relative 'domain'
 
 #-------------------------------------------------------------------------------
-#  Extends ProcessList module defined at process_list.rb
+#  Extends ProcessList module defined at procepss_list.rb
 #-------------------------------------------------------------------------------
 module ProcessList
 
@@ -53,7 +54,7 @@ module ProcessList
 
             procs[container] = {
                 :pid => info['PID'],
-                :memory => Integer(info['Memory use']) / 1024,
+                :memory => info['Memory use'].to_i / 1024,
                 :cpu => usage_cpu(container)
             }
         end
@@ -136,6 +137,21 @@ end
 #-------------------------------------------------------------------------------
 class Domain < BaseDomain
 
+    DB_PATH = '/var/lib/one-remotes-db'
+
+    def initialize(name)
+        super(name)
+
+        @predictions = true
+
+        path = "#{__dir__}/../../etc/im/lxc-probes.d/forecast.conf"
+        conf = YAML.load_file(path)
+
+        @db_retention = Integer(conf['vm']['db_retention'])
+    rescue StandardError
+        @db_retention = 4
+    end
+
     # Gets the information of the domain, fills the @vm hash using ProcessList
     # and ps command
     def info
@@ -171,6 +187,22 @@ class Domain < BaseDomain
         io_stats(hash)
     end
 
+    # Compute forecast values for the VM metrics
+    def predictions
+        base = '/var/lib/one-remotes/im/lib/python/prediction.sh'
+        cmd  = "#{base} --entity virtualmachine,#{@vm[:id]},#{@vm[:uuid]},#{DB_PATH}"
+
+        o, _e, s = Open3.capture3 cmd
+
+        if s.success?
+            o
+        else
+            ''
+        end
+    rescue StandardError
+        ''
+    end
+
     private
 
     # --------------------------------------------------------------------------
@@ -200,11 +232,11 @@ class Domain < BaseDomain
 
         # Add RX bytes of every NIC
         Array(domain_info['RX bytes']).each do |i|
-            @vm[:netrx] += Integer(i)
+            @vm[:netrx] += i.to_i
         end
 
         Array(domain_info['TX bytes']).each do |i|
-            @vm[:nettx] += Integer(i)
+            @vm[:nettx] += i.to_i
         end
     end
 
@@ -226,6 +258,7 @@ module DomainList
         domains = LXCDomains.new
 
         domains.info
+        domains.to_sql
         domains.to_monitor
     end
 

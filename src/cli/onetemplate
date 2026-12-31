@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -26,14 +26,9 @@ else
     GEMS_LOCATION     = ONE_LOCATION + '/share/gems'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 $LOAD_PATH << RUBY_LIB_LOCATION + '/cli'
@@ -76,6 +71,14 @@ CommandParser::CmdParser.new(ARGV) do
         :description => 'lock all actions'
     }
 
+    PREFIX = {
+        :name => 'prefix',
+        :large => '--prefix prefix',
+        :description => 'Prefix to autogenerate name, e.g: 001, 01',
+        :format => String
+
+    }
+
     ########################################################################
     # Global Options
     ########################################################################
@@ -89,9 +92,9 @@ CommandParser::CmdParser.new(ARGV) do
     instantiate_options = [
         OneTemplateHelper::VM_NAME,
         OneTemplateHelper::MULTIPLE,
-        OneTemplateHelper::USERDATA,
         OneVMHelper::HOLD,
-        OneTemplateHelper::PERSISTENT
+        OneTemplateHelper::PERSISTENT,
+        PREFIX
     ]
 
     ########################################################################
@@ -129,6 +132,8 @@ CommandParser::CmdParser.new(ARGV) do
 
             onetemplate create vm_description.tmpl
 
+            #{OpenNebulaHelper::TEMPLATE_INPUT}
+
           - new VM Template named "arch vm" with a disk and a nic:
 
             onetemplate create --name "arch vm" --memory 128 --cpu 1 \\
@@ -144,9 +149,13 @@ CommandParser::CmdParser.new(ARGV) do
     command :create, create_desc, [:file, nil], :options =>
             [OneTemplateHelper::VM_NAME] + OpenNebulaHelper::TEMPLATE_OPTIONS +
             [OpenNebulaHelper::DRY] do
-        if args[0] && OpenNebulaHelper.create_template_options_used?(options)
-            STDERR.puts 'You can not use both template file and template' \
-                        ' creation options.'
+        conflicting_opts = []
+        if (args[0] || !(stdin = OpenNebulaHelper.read_stdin).empty?) &&
+           OpenNebulaHelper.create_template_options_used?(options, conflicting_opts)
+
+            STDERR.puts 'You cannot pass template on STDIN and use template creation options, ' <<
+            "conflicting options: #{conflicting_opts.join(', ')}."
+
             next -1
         end
 
@@ -154,6 +163,8 @@ CommandParser::CmdParser.new(ARGV) do
             begin
                 if args[0]
                     template = File.read(args[0])
+                elsif !stdin.empty?
+                    template = stdin
                 else
                     res = OpenNebulaHelper.create_template(options)
 
@@ -192,7 +203,8 @@ CommandParser::CmdParser.new(ARGV) do
             if !OpenNebula.is_error?(res)
                 puts "ID: #{res}"
             else
-                puts res.message
+                STDERR.puts res.message
+                exit(-1)
             end
         end
     end
@@ -214,34 +226,78 @@ CommandParser::CmdParser.new(ARGV) do
         Creates a new VM instance from the given Template. This VM can be
         managed with the 'onevm' command.
 
-        The source Template can be modified adding or replacing attributes with
-        the optional file argument, or with the options.
+        The source Template can be modified by replacing existing attributes; or
+        adding new DISK or NIC elements. The new attributes can be specified with the
+        command options or the file argument.
+
+        Example:
+
+        - Instantiate a template and add a new NIC
+            onetemplate instantiate 23 --nic private_net
+
+        - Instantiate a template and replace CONTEXT with a new one
+            onetemplate instantiate 23 --startscript /path/to/my/start_script
     EOT
 
     command :instantiate, instantiate_desc, :templateid, [:file, nil],
-            :options => instantiate_options +
-                        OpenNebulaHelper::TEMPLATE_OPTIONS do
+            :options => instantiate_options + OpenNebulaHelper::TEMPLATE_OPTIONS do
         exit_code = 0
+        conflicting_opts = []
+        if (args[1] || !(stdin = OpenNebulaHelper.read_stdin).empty?) &&
+            OpenNebulaHelper.create_template_options_used?(options, conflicting_opts)
 
-        if args[1] && OpenNebulaHelper.create_template_options_used?(options)
-            STDERR.puts 'You cannot use both template file and template' \
-                        ' creation options.'
+            STDERR.puts 'You cannot pass template on STDIN and use template creation options, ' <<
+            "conflicting options: #{conflicting_opts.join(', ')}."
+
             next -1
         end
 
         number      = options[:multiple] || 1
         user_inputs = options[:user_inputs]
+        persistent  = !options[:persistent].nil?
+        flag        = nil
 
-        number.times do |i|
-            exit_code = helper.perform_action(args[0], options,
-                                              'instantiated') do |t|
-                name = options[:name]
-                name = name.gsub('%i', i.to_s) if name
+        if persistent && (number > 1)
+            if options[:name] && !options[:name].include?('%i')
+                flag = '-%i'
+            elsif !options[:name]
+                STDERR.puts 'Persistent template cannot be instantiated multiple times ' <<
+                "without including a name (use '%i' to chose where to insert the index)."
+                next -1
+            end
+        end
 
-                on_hold = !options[:hold].nil?
+        number.times.each_with_index do |i, index|
+            exit_code = helper.perform_action(
+                args[0],
+                options,
+                'instantiated'
+            ) do |t|
+                name   = "#{options[:name]}#{flag}" if options[:name]
+                prefix = options[:prefix]
+                c_i    = nil
+                p      = nil
 
+                if prefix && name
+                    # Get leading zeros
+                    p = prefix.scan(/^0+/)[0]
+
+                    # Get current index
+                    c_i = prefix.gsub(p, '') if p
+
+                    # Convert it to Integer to check if we can use it
+                    begin
+                        c_i  = Integer(c_i)
+                        name = name.gsub('%i', "#{p}#{c_i + index}")
+                    rescue StandardError
+                    end
+                elsif name
+                    name = name.gsub('%i', i.to_s)
+                end
+
+                on_hold        = !options[:hold].nil?
                 extra_template = ''
-                rc = t.info
+                rc             = t.info
 
                 if OpenNebula.is_error?(rc)
                     STDERR.puts rc.message
@@ -250,6 +306,8 @@ CommandParser::CmdParser.new(ARGV) do
 
                 if args[1]
                     extra_template = File.read(args[1])
+                elsif !stdin.empty?
+                    extra_template = stdin
                 else
                     res = OpenNebulaHelper.create_template(options, t)
 
@@ -259,6 +317,10 @@ CommandParser::CmdParser.new(ARGV) do
                     end
 
                     extra_template = res.last
+                end
+
+                if c_i
+                    extra_template.gsub!('%i', "#{p}#{c_i + index}")
                 end
 
                 if !user_inputs
@@ -275,8 +337,6 @@ CommandParser::CmdParser.new(ARGV) do
                 extra_template << "\n#{user_inputs}"
 
                 extra_template.strip!
-
-                persistent = !options[:persistent].nil?
 
                 res = t.instantiate(name, on_hold, extra_template, persistent)
 
@@ -324,7 +384,7 @@ CommandParser::CmdParser.new(ARGV) do
         recursive = (options[:recursive] == true)
 
         helper.perform_actions(args[0], options, 'Permissions changed') do |t|
-            t.chmod_octet(args[1], recursive)
+            t.chmod_octet(OpenNebulaHelper.to_octet(args[1]), recursive)
         end
     end
 
@@ -350,7 +410,7 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     list_desc = <<-EOT.unindent
-        Lists Templates in the pool
+        Lists Templates in the pool. #{OneTemplateHelper.list_layout_help}
     EOT
 
     rename_desc = <<-EOT.unindent
@@ -386,8 +446,8 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     lock_desc = <<-EOT.unindent
-        Locks a VM with differents levels for lock any actions with this VM,
-        show and monitoring never will be locked.
+        Locks a Template to prevent certain actions defined by different levels.
+        The show action will never be locked.
         Valid states are: All.
         Levels:
         [Use]: locks Admin, Manage and Use actions.
@@ -395,9 +455,9 @@ CommandParser::CmdParser.new(ARGV) do
         [Admin]: locks only Admin actions.
     EOT
 
-    command :lock, lock_desc, :templateid,
+    command :lock, lock_desc, [:range, :templateid_list],
             :options => [USE, MANAGE, ADMIN, ALL] do
-        helper.perform_action(args[0], options, 'Template locked') do |t|
+        helper.perform_actions(args[0], options, 'Template locked') do |t|
             if !options[:use].nil?
                 level = 1
             elsif !options[:manage].nil?
@@ -414,12 +474,12 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     unlock_desc = <<-EOT.unindent
-        Unlocks a VM for unlock any actions with this VM.
+        Unlocks a Template.
         Valid states are: All.
     EOT
 
-    command :unlock, unlock_desc, :templateid do
-        helper.perform_action(args[0], options, 'Template unlocked') do |t|
+    command :unlock, unlock_desc, [:range, :templateid_list] do
+        helper.perform_actions(args[0], options, 'Template unlocked') do |t|
             t.unlock
         end
     end

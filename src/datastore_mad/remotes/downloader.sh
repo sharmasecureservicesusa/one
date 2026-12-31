@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -148,31 +148,96 @@ function s3_env
         XPATH_ELEMENTS[i++]="$element"
     done < <($XPATH     /DS_DRIVER_ACTION_DATA/MARKETPLACE/TEMPLATE/ACCESS_KEY_ID \
                         /DS_DRIVER_ACTION_DATA/MARKETPLACE/TEMPLATE/SECRET_ACCESS_KEY \
+                        /DS_DRIVER_ACTION_DATA/MARKETPLACE/TEMPLATE/REGION \
+                        /DS_DRIVER_ACTION_DATA/MARKETPLACE/TEMPLATE/AWS \
                         /DS_DRIVER_ACTION_DATA/MARKETPLACE/TEMPLATE/ENDPOINT)
 
     S3_ACCESS_KEY_ID="${XPATH_ELEMENTS[j++]}"
     S3_SECRET_ACCESS_KEY="${XPATH_ELEMENTS[j++]}"
+    S3_REGION="${XPATH_ELEMENTS[j++]}"
+    S3_AWS="${XPATH_ELEMENTS[j++]}"
     S3_ENDPOINT="${XPATH_ELEMENTS[j++]}"
+
+    CURRENT_DATE_DAY="$(date -u '+%Y%m%d')"
+    CURRENT_DATE_ISO8601="${CURRENT_DATE_DAY}T$(date -u '+%H%M%S')Z"
+}
+
+# Create an SHA-256 hash in hexadecimal.
+# Usage:
+#   hash_sha256 <string>
+function hash_sha256 {
+  printf "${1}" | openssl dgst -sha256 | sed 's/^.* //'
+}
+
+# Create an SHA-256 hmac in hexadecimal.
+# Usage:
+#   hmac_sha256 <key> <data>
+function hmac_sha256 {
+  printf "${2}" | openssl dgst -sha256 -mac HMAC -macopt "${1}" | sed 's/^.* //'
+}
+
+# Create the signature.
+# Usage:
+#   create_signature
+function create_signature {
+    stringToSign="AWS4-HMAC-SHA256\n${CURRENT_DATE_ISO8601}\n${CURRENT_DATE_DAY}/${S3_REGION}/s3/aws4_request\n$(hash_sha256 "${HTTP_CANONICAL_REQUEST}")"
+    dateKey=$(hmac_sha256 key:"AWS4${S3_SECRET_ACCESS_KEY}" "${CURRENT_DATE_DAY}")
+    regionKey=$(hmac_sha256 hexkey:"${dateKey}" "${S3_REGION}")
+    serviceKey=$(hmac_sha256 hexkey:"${regionKey}" "s3")
+    signingKey=$(hmac_sha256 hexkey:"${serviceKey}" "aws4_request")
+
+    printf "${stringToSign}" | openssl dgst -sha256 -mac HMAC -macopt hexkey:"${signingKey}" | sed 's/.*(stdin)= //'
 }
 
 function s3_curl_args
 {
     FROM="$1"
 
-    ENDPOINT=${S3_ENDPOINT:-https://s3.amazonaws.com}
+    ENDPOINT="$S3_ENDPOINT"
     OBJECT=$(basename "$FROM")
     BUCKET=$(basename $(dirname "$FROM"))
+    AWS_SIGV4="aws:amz:${S3_REGION}:s3"
 
-    DATE="`date -u +'%a, %d %b %Y %H:%M:%S GMT'`"
-    AUTH_STRING="GET\n\n\n${DATE}\n/${BUCKET}/${OBJECT}"
+    echo "--aws-sigv4 ${AWS_SIGV4}" \
+         "--user" "'$(esc_sq "${S3_ACCESS_KEY_ID}"):$(esc_sq "${S3_SECRET_ACCESS_KEY}")'" \
+         "'$(esc_sq "${ENDPOINT}/${BUCKET}/${OBJECT}")'"
+}
 
-    SIGNED_AUTH_STRING=`echo -en "$AUTH_STRING" | \
-                        openssl sha1 -hmac ${S3_SECRET_ACCESS_KEY} -binary | \
-                        base64`
+function s3_curl_args_aws
+{
+    FROM="$1"
 
-    echo " -H \"Date: ${DATE}\"" \
-         " -H \"Authorization: AWS ${S3_ACCESS_KEY_ID}:${SIGNED_AUTH_STRING}\"" \
-         " '$(esc_sq "${ENDPOINT}/${BUCKET}/${OBJECT}")'"
+    OBJECT=$(basename "$FROM")
+    BUCKET=$(basename "$(dirname "$FROM")")
+
+    ENDPOINT="$BUCKET.s3.amazonaws.com"
+
+    AWS_S3_PATH="$(echo $OBJECT | sed 's;^\([^/]\);/\1;')"
+
+    HTTP_REQUEST_PAYLOAD_HASH="$(echo "" | openssl dgst -sha256 | sed 's/^.* //')"
+    HTTP_CANONICAL_REQUEST_URI="${AWS_S3_PATH}"
+    HTTP_REQUEST_CONTENT_TYPE='application/octet-stream'
+
+    HTTP_CANONICAL_REQUEST_HEADERS="content-type:${HTTP_REQUEST_CONTENT_TYPE}
+host:${ENDPOINT}
+x-amz-content-sha256:${HTTP_REQUEST_PAYLOAD_HASH}
+x-amz-date:${CURRENT_DATE_ISO8601}"
+
+    HTTP_REQUEST_SIGNED_HEADERS="content-type;host;x-amz-content-sha256;x-amz-date"
+HTTP_CANONICAL_REQUEST="GET
+${HTTP_CANONICAL_REQUEST_URI}\n
+${HTTP_CANONICAL_REQUEST_HEADERS}\n
+${HTTP_REQUEST_SIGNED_HEADERS}
+${HTTP_REQUEST_PAYLOAD_HASH}"
+
+    SIGNATURE="$(create_signature)"
+    HTTP_REQUEST_AUTHORIZATION_HEADER="AWS4-HMAC-SHA256 Credential=${S3_ACCESS_KEY_ID}/${CURRENT_DATE_DAY}/${S3_REGION}/s3/aws4_request, SignedHeaders=${HTTP_REQUEST_SIGNED_HEADERS}, Signature=${SIGNATURE}"
+
+    echo " -H \"Authorization: ${HTTP_REQUEST_AUTHORIZATION_HEADER}\"" \
+         " -H \"content-type: ${HTTP_REQUEST_CONTENT_TYPE}\"" \
+         " -H \"x-amz-content-sha256: ${HTTP_REQUEST_PAYLOAD_HASH}\"" \
+         " -H \"x-amz-date: ${CURRENT_DATE_ISO8601}\"" \
+         " \"https://${ENDPOINT}${HTTP_CANONICAL_REQUEST_URI}\""
 }
 
 function get_rbd_cmd
@@ -224,7 +289,30 @@ function get_rbd_cmd
     echo "ssh '$(esc_sq "$DST_HOST")' \"$RBD export '$(esc_sq "$SOURCE")' -\""
 }
 
-TEMP=`getopt -o m:s:l:c:n -l md5:,sha1:,limit:,max-size:,convert:,nodecomp -- "$@"`
+# Compare 2 version strings using sort -V
+# Usage:
+#   verlte "3.2.9" "3.4.0"
+function verlte() {
+    [  "$1" = "`echo -e "$1\n$2" | sort -V | head -n1`" ]
+}
+
+# Returns curl retry options based on its version
+function curl_retry_args {
+    [ "$NO_RETRY" = "yes" ] && return
+
+    RETRY_ARGS="--retry 3 --retry-delay 3"
+
+    CURL_VER=`curl --version | grep -o 'curl [0-9\.]*' | awk '{print $2}'`
+
+    # To retry also on conn-reset-by-peer fresh curl is needed
+    if verlte "7.71.0" "$CURL_VER" && [ -z ${MAX_SIZE} ] ; then
+        RETRY_ARGS+=" --retry-all-errors"
+    fi
+
+    echo $RETRY_ARGS
+}
+
+TEMP=`getopt -o m:s:l:c:no -l md5:,sha1:,limit:,max-size:,nodecomp,noretry -- "$@"`
 
 if [ $? != 0 ] ; then
     echo "Arguments error" >&2
@@ -257,9 +345,9 @@ while true; do
             export MAX_SIZE="$2"
             shift 2
             ;;
-        --convert)
-            export CONVERT="$2"
-            shift 2
+        -o|--noretry)
+            export NO_RETRY="yes"
+            shift
             ;;
         --)
             shift
@@ -282,7 +370,8 @@ else
     export HASH_FILE="/tmp/downloader.hash.$$"
 fi
 
-GLOBAL_CURL_ARGS="--fail -sS -k -L"
+GLOBAL_CURL_ARGS="--fail -sS -k -L $(curl_retry_args)"
+INTERACTIVE=false
 
 case "$FROM" in
 http://*|https://*)
@@ -290,13 +379,13 @@ http://*|https://*)
     # -L  to follow redirects
     # -sS to hide output except on failure
     # --limit_rate to limit the bw
-    curl_args="$GLOBAL_CURL_ARGS '$(esc_sq "${FROM}")'"
+    curl_args="$GLOBAL_CURL_ARGS"
 
     if [ -n "$LIMIT_RATE" ]; then
-        curl_args="--limit-rate $LIMIT_RATE $curl_args"
+        curl_args+=' --limit-rate "$LIMIT_RATE"'
     fi
 
-    command="curl $curl_args"
+    command="curl $curl_args"' -- "$FROM"'
     ;;
 ssh://*)
     # pseudo-url for ssh transfers ssh://user@host:path
@@ -317,109 +406,146 @@ s3://*)
         exit -1
     fi
 
-    curl_args="$(s3_curl_args "$FROM")"
+    curl_args=""
+
+    if [[ "$S3_AWS" =~ (no|NO) ]]; then
+        curl_args="$(s3_curl_args "$FROM")"
+    else
+        curl_args="$(s3_curl_args_aws "$FROM")"
+    fi
 
     command="curl $GLOBAL_CURL_ARGS $curl_args"
     ;;
 rbd://*)
     command="$(get_rbd_cmd "$FROM")"
     ;;
-vcenter://*)
-    command="$VAR_LOCATION/remotes/datastore/vcenter_downloader.rb '$(esc_sq "$FROM")'"
-    ;;
 lxd://*)
     file_type="application/octet-stream"
     command="$VAR_LOCATION/remotes/datastore/lxd_downloader.sh \"$FROM\""
     ;;
-docker://*|dockerfile://*)
+restic://*|restic+rbd://*)
+    defs=`$VAR_LOCATION/remotes/datastore/restic_downloader.rb "$FROM" | grep -e '^command=' -e '^clean_command='`
+    ret=$?
+    [ $ret -ne 0 ] && exit $ret
+    eval "$defs"
+    ;;
+rsync://*|rsync+rbd://*)
+    defs=`$VAR_LOCATION/remotes/datastore/rsync_downloader.rb "$FROM" | grep -e '^command=' -e '^clean_command='`
+    ret=$?
+    [ $ret -ne 0 ] && exit $ret
+    eval "$defs"
+    ;;
+netapp://*)
+    # netapp:///vol/one-101-234/one-123-disk-0
+    defs=`$VAR_LOCATION/remotes/datastore/netapp_downloader.rb "$FROM" | grep -e '^command=' -e '^clean_command='`
+    ret=$?
+    [ $ret -ne 0 ] && exit $ret
+    eval "$defs"
+    ;;
+purefa://*)
+    # purefa:///one_123_345_suffix
+    defs=`$VAR_LOCATION/remotes/datastore/purefa_downloader.rb "$FROM" | grep -e '^command=' -e '^clean_command='`
+    ret=$?
+    [ $ret -ne 0 ] && exit $ret
+    eval "$defs"
+    ;;
+onebex://*)
+    # onebex://<ds_id>:<port>
     file_type="application/octet-stream"
-    command="$VAR_LOCATION/remotes/datastore/docker_downloader.sh \"$FROM\""
+    INTERACTIVE=true
+
+    defs=`$VAR_LOCATION/remotes/datastore/onebex_downloader.rb "$FROM" "$TO" | grep -e '^command=' -e '^clean_command=' -e '^cleanup_command='`
+    ret=$?
+    [ $ret -ne 0 ] && exit $ret
+    eval "$defs"
+    trap 'eval "$cleanup_command"' EXIT
     ;;
 *)
-    if [ ! -r $FROM ]; then
+    if [ ! -r "$FROM" ]; then
         echo "Cannot read from $FROM" >&2
         exit -1
     fi
-    command="cat '$(esc_sq "$FROM")'"
+    command='cat -- "$FROM"'
     ;;
 esac
 
-[ -z "$file_type" ] && file_type=$(get_type "$command")
-decompressor=$(get_decompressor "$file_type")
+if [ "$INTERACTIVE" = true ]; then
+    if [ -n "$HASH_TYPE" ]; then
+        echo "Hash check not supported for interactive downloads" >&2
+        exit -1
+    fi
 
-if [ -z "${MAX_SIZE}" ]; then
-    eval "$command" | \
-        tee >( hasher $HASH_TYPE) | \
-        decompress "$decompressor" "$TO"
+    eval "$command"
+    ret=$?
 
-    if [ "$?" != "0" -o "$PIPESTATUS" != "0" ]; then
+    if [ "$ret" != "0" -a "$ret" != "143" ]; then
         echo "Error copying" >&2
         exit -1
     fi
 else
-    # Order of the 'head' command is here on purpose:
-    # 1. We want to download more bytes than needed to get a requested
-    #    number of bytes on the output. Decompressor may need more
-    #    data to decompress the stream.
-    # 2. Decompressor command is also misused to detect SIGPIPE error.
-    eval "$command" | \
-        decompress "$decompressor" "$TO" 2>/dev/null | \
-        head -c "${MAX_SIZE}"
+    [ -z "$file_type" ] && file_type=$(get_type "$command")
+    decompressor=$(get_decompressor "$file_type")
 
-    # Following table shows exit codes of each command
-    # in the pipe for various scenarios:
-    #
-    # ----------------------------------------------------
-    # | $COMMAND | TYPE          | PIPESTATUS | BEHAVIOUR
-    # ----------------------------------------------------
-    # | cat      | partial       | 141 141  0 | OK
-    # | cat      | full          |   0   0  0 | OK
-    # | cat      | error         |   1   0  0 | fail
-    # | curl     | partial       |  23 141  0 | OK
-    # | curl     | full          |   0   0  0 | OK
-    # | curl     | error         |  22   0  0 | fail
-    # | ssh      | partial       | 255 141  0 | OK
-    # | ssh      | full          |   0   0  0 | OK
-    # | ssh      | error ssh     | 255   0  0 | fail
-    # | ssh      | error ssh cat |   1   0  0 | fail
-    if [ \( "${PIPESTATUS[0]}" != '0' -a "${PIPESTATUS[1]}" = '0' \) \
-         -o \( "${PIPESTATUS[1]}" != '0' -a "${PIPESTATUS[1]}" != '141' \) \
-         -o \( "${PIPESTATUS[2]}" != "0" \) ];
-    then
-        echo "Error copying" >&2
-        exit -1
+    if [ -z "${MAX_SIZE}" ]; then
+        eval "$command" | \
+            tee >( hasher $HASH_TYPE) | \
+            decompress "$decompressor" "$TO"
+
+        if [ "$?" != "0" -o "$PIPESTATUS" != "0" ]; then
+            echo "Error copying" >&2
+            exit -1
+        fi
+    else
+        # Order of the 'head' command is here on purpose:
+        # 1. We want to download more bytes than needed to get a requested
+        #    number of bytes on the output. Decompressor may need more
+        #    data to decompress the stream.
+        # 2. Decompressor command is also misused to detect SIGPIPE error.
+        eval "$command" | \
+            decompress "$decompressor" "$TO" 2>/dev/null | \
+            head -c "${MAX_SIZE}"
+
+        # Following table shows exit codes of each command
+        # in the pipe for various scenarios:
+        #
+        # ----------------------------------------------------
+        # | $COMMAND | TYPE          | PIPESTATUS | BEHAVIOUR
+        # ----------------------------------------------------
+        # | cat      | partial       | 141 141  0 | OK
+        # | cat      | full          |   0   0  0 | OK
+        # | cat      | error         |   1   0  0 | fail
+        # | curl     | partial       |  23 141  0 | OK
+        # | curl     | full          |   0   0  0 | OK
+        # | curl     | error         |  22   0  0 | fail
+        # | ssh      | partial       | 255 141  0 | OK
+        # | ssh      | full          |   0   0  0 | OK
+        # | ssh      | error ssh     | 255   0  0 | fail
+        # | ssh      | error ssh cat |   1   0  0 | fail
+        if [ \( "${PIPESTATUS[0]}" != '0' -a "${PIPESTATUS[1]}" = '0' \) \
+             -o \( "${PIPESTATUS[1]}" != '0' -a "${PIPESTATUS[1]}" != '141' \) \
+             -o \( "${PIPESTATUS[2]}" != "0" \) ];
+        then
+            echo "Error copying" >&2
+            exit -1
+        fi
+    fi
+
+    if [ -n "$HASH_TYPE" ]; then
+        HASH_RESULT=$( cat $HASH_FILE)
+        rm $HASH_FILE
+        if [ "$HASH_RESULT" != "$HASH" ]; then
+            echo "Hash does not match" >&2
+            exit -1
+        fi
+    fi
+
+    # Unarchive only if the destination is filesystem
+    if [ "$TO" != "-" ]; then
+        unarchive "$TO"
     fi
 fi
 
-if [ -n "$HASH_TYPE" ]; then
-    HASH_RESULT=$( cat $HASH_FILE)
-    rm $HASH_FILE
-    if [ "$HASH_RESULT" != "$HASH" ]; then
-        echo "Hash does not match" >&2
-        exit -1
-    fi
-fi
-
-function convert_image
-{
-    original_type=$(qemu-img info $TO | grep "^file format:" | awk '{print $3}' || :)
-    if [ "$CONVERT" != "$original_type" ]; then
-        tmpimage=$TO".tmp"
-        qemu-img convert -f $original_type -O $CONVERT $TO $tmpimage
-        mv $tmpimage $TO
-    fi
-}
-
-# Unarchive only if the destination is filesystem
-if [ "$TO" != "-" ]; then
-    unarchive "$TO"
-
-    if [ -n "$CONVERT" ] && [ -f "$TO" ]; then
-        convert_image
-    fi
-
-    fallocate -d "$TO" &> /dev/null || true # Avoid errors if fallocate not supported by FS
-
-elif [ -n "$CONVERT" ]; then
-    convert_image
+# Perform any clean operation
+if [ -n "${clean_command}" ]; then
+    eval "$clean_command"
 fi

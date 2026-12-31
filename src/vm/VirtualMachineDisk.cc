@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -13,6 +13,8 @@
 /* See the License for the specific language governing permissions and        */
 /* limitations under the License.                                             */
 /* -------------------------------------------------------------------------- */
+
+#include <algorithm>
 
 #include "VirtualMachineDisk.h"
 #include "NebulaUtil.h"
@@ -33,6 +35,49 @@ bool VirtualMachineDisk::is_volatile() const
     one_util::toupper(type);
 
     return ( type == "SWAP" || type == "FS");
+}
+
+bool VirtualMachineDisk::persistent_snapshots() const
+{
+    bool ps;
+
+    if (vector_value("PERSISTENT_SNAPSHOTS", ps) == -1)
+    {
+        ps = true;
+    }
+
+    return ps;
+}
+
+Snapshots::AllowOrphansMode VirtualMachineDisk::allow_orphans() const
+{
+    std::string orphans;
+
+    if (vector_value("ALLOW_ORPHANS", orphans) == -1)
+    {
+        orphans = Snapshots::DENY;
+    }
+
+    auto ao = Snapshots::str_to_allow_orphans_mode(one_util::toupper(orphans));
+
+    if ( ao == Snapshots::FORMAT )
+    {
+        ao = Snapshots::DENY; //FORMAT="qcow2" or not FORMAT found
+
+        std::string format;
+
+        if (vector_value("FORMAT", format) == 0)
+        {
+            one_util::tolower(format);
+
+            if ( format == "raw" )
+            {
+                ao = Snapshots::ALLOW;
+            }
+        }
+    }
+
+    return ao;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -127,6 +172,10 @@ int VirtualMachineDisk::get_image_id(int &id, int uid) const
         {
             id = image->get_oid();
         }
+        else
+        {
+            return -1;
+        }
 
         return 0;
     }
@@ -139,14 +188,42 @@ int VirtualMachineDisk::get_image_id(int &id, int uid) const
 
 string VirtualMachineDisk::get_tm_mad_system() const
 {
-    std::string tm_mad_system;
+    return vector_value("TM_MAD_SYSTEM");
+}
 
-    if (vector_value("TM_MAD_SYSTEM", tm_mad_system) != 0)
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+bool VirtualMachineDisk::support_interactive() const
+{
+    string tm_mad = vector_value("TM_MAD");
+    string format = vector_value("FORMAT");
+
+    const VectorAttribute* tm_conf = nullptr;
+    bool interactive;
+
+    if ( Nebula::instance().get_tm_conf_attribute(tm_mad, tm_conf) == 0 &&
+         tm_conf->vector_value("INTERACTIVE_BACKUP", interactive) == 0 )
     {
-        return "";
+        string formats = tm_conf->vector_value("INTERACTIVE_BACKUP_FORMATS");
+
+        if ( !interactive || formats.empty() )
+        {
+            return interactive;
+        }
+
+        for (const auto& fmt : one_util::split(formats, ',', true))
+        {
+            if ( one_util::icasecmp(one_util::trim(fmt), format) )
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
-    return tm_mad_system;
+    return false;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -182,7 +259,7 @@ void VirtualMachineDisk::authorize(int uid, AuthRequest* ar, bool check_lock)
             return;
         }
 
-        img = ipool->get_ro(source , uiid);
+        img = ipool->get_ro(source, uiid);
 
         if ( img != nullptr )
         {
@@ -215,7 +292,8 @@ void VirtualMachineDisk::authorize(int uid, AuthRequest* ar, bool check_lock)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int VirtualMachineDisk::create_snapshot(const string& name, string& error)
+int VirtualMachineDisk::create_snapshot(const string& name, string& error,
+                                        const string& fs_freeze)
 {
     long long size_mb, snap_size;
     int snap_id;
@@ -256,12 +334,12 @@ int VirtualMachineDisk::create_snapshot(const string& name, string& error)
     else
     {
         snap_id   = snapshots->create_snapshot(name, size_mb);
-        snap_size = snapshots->get_total_size();
+        snap_size = snapshots->total_size();
     }
 
     if (snap_id != -1)
     {
-        replace("DISK_SNAPSHOT_ACTIVE", "YES");
+        set_active_snapshot(fs_freeze);
         replace("DISK_SNAPSHOT_ID", snap_id);
         replace("DISK_SNAPSHOT_TOTAL_SIZE", snap_size);
     }
@@ -284,6 +362,33 @@ int VirtualMachineDisk::revert_snapshot(int snap_id, bool revert)
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
+void VirtualMachineDisk::revert_snapshot_quotas(int snap_id, Template& ds_quota,
+                                                Template& vm_quota, bool& io, bool& vo)
+{
+    if ( snapshots == 0 )
+    {
+        return;
+    }
+
+    auto snap_size      = snapshots->snapshot_size(snap_id);
+    long long disk_size = 0;
+
+    if ( vector_value("SIZE", disk_size) != 0 )
+    {
+        return;
+    }
+
+    // Update disk SIZE and quotas so the delta size is reversed
+    if ( disk_size != snap_size)
+    {
+        resize_quotas(disk_size - snap_size, ds_quota, vm_quota, io, vo);
+
+        replace("SIZE", snap_size);
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
 //  +--------+-------------------------------------+
 //  |LN/CLONE|     PERSISTENT    |   NO PERSISTENT |
 //  |        |---------+---------+-----------------+
@@ -295,8 +400,8 @@ int VirtualMachineDisk::revert_snapshot(int snap_id, bool revert)
 //  +----------------------------------------------+
 /* -------------------------------------------------------------------------- */
 
-void VirtualMachineDisk::delete_snapshot(int snap_id, Template **ds_quotas,
-        Template **vm_quotas, bool& img_owner, bool& vm_owner)
+void VirtualMachineDisk::delete_snapshot(int snap_id, Template& ds_quotas,
+                                         Template& vm_quotas, bool& img_owner, bool& vm_owner)
 {
     vm_owner  = false;
     img_owner = false;
@@ -306,72 +411,128 @@ void VirtualMachineDisk::delete_snapshot(int snap_id, Template **ds_quotas,
         return;
     }
 
-    long long ssize = snapshots->get_snapshot_size(snap_id);
+    long long ssize = snapshots->snapshot_size(snap_id);
 
     snapshots->delete_snapshot(snap_id);
 
-    long long snap_size = snapshots->get_total_size();
+    long long snap_size = snapshots->total_size();
 
     replace("DISK_SNAPSHOT_TOTAL_SIZE", snap_size);
-
-    if (snapshots->size() == 0)
-    {
-        delete snapshots;
-
-        snapshots = 0;
-    }
 
     string tm_target = get_tm_target();
 
     vm_owner  = tm_target == "SELF";
     img_owner = is_persistent() || tm_target == "NONE";
 
-	if ( img_owner || vm_owner )
-	{
-        *ds_quotas = new Template();
-
-        (*ds_quotas)->add("DATASTORE", vector_value("DATASTORE_ID"));
-        (*ds_quotas)->add("SIZE", ssize);
-        (*ds_quotas)->add("IMAGES",0 );
-	}
+    if ( img_owner || vm_owner )
+    {
+        ds_quotas.add("DATASTORE", vector_value("DATASTORE_ID"));
+        ds_quotas.add("SIZE", ssize);
+        ds_quotas.add("IMAGES", 0 );
+    }
 
     if (tm_target == "SYSTEM")
     {
-        *vm_quotas = new Template();
-
         VectorAttribute * delta_disk = new VectorAttribute("DISK");
+
         delta_disk->replace("TYPE", "FS");
         delta_disk->replace("SIZE", ssize);
 
-        (*vm_quotas)->add("VMS", 0);
-        (*vm_quotas)->set(delta_disk);
+        vm_quotas.set(delta_disk);
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+void VirtualMachineDisk::delete_younger_snapshots(int snap_id, Template& ds_quotas,
+    Template& vm_quotas, bool& img_owner, bool& vm_owner)
+{
+    vm_owner  = false;
+    img_owner = false;
+
+    if ( snapshots == 0 )
+    {
+        return;
+    }
+
+    auto younger = snapshots->get_younger_snapshots(snap_id);
+
+    long long ssize = 0;
+
+    for (int i : younger)
+    {
+        ssize += snapshots->snapshot_size(i);
+
+        snapshots->delete_snapshot(i);
+    }
+
+    long long snap_size = snapshots->total_size();
+
+    replace("DISK_SNAPSHOT_TOTAL_SIZE", snap_size);
+
+    string tm_target = get_tm_target();
+
+    vm_owner  = tm_target == "SELF";
+    img_owner = is_persistent() || tm_target == "NONE";
+
+    if ( img_owner || vm_owner )
+    {
+        int update_size = 0;
+        ds_quotas.get("SIZE", update_size);
+        update_size += ssize;
+
+        ds_quotas.replace("DATASTORE", vector_value("DATASTORE_ID"));
+        ds_quotas.replace("SIZE", update_size);
+        ds_quotas.replace("IMAGES", 0 );
+    }
+
+    if (tm_target == "SYSTEM")
+    {
+        int update_size = 0;
+        VectorAttribute* delta_disk = vm_quotas.get("DISK");
+
+        if (delta_disk == nullptr)
+        {
+            delta_disk = new VectorAttribute("DISK");
+            vm_quotas.set(delta_disk);
+        }
+        else
+        {
+            delta_disk->vector_value("SIZE", update_size);
+        }
+
+        update_size += ssize;
+
+        delta_disk->replace("TYPE", "FS");
+        delta_disk->replace("SIZE", ssize);
     }
 }
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-long long VirtualMachineDisk::system_ds_size() const
+long long VirtualMachineDisk::system_ds_size(bool include_snapshots) const
 {
-	long long disk_sz, snapshot_sz = 0;
+    long long disk_sz, snapshot_sz = 0;
 
-	if ( vector_value("SIZE", disk_sz) != 0 )
-	{
-		return 0;
-	}
+    if ( vector_value("SIZE", disk_sz) != 0 )
+    {
+        return 0;
+    }
 
-	//Volatile disks don't have snapshots
-	if (vector_value("DISK_SNAPSHOT_TOTAL_SIZE", snapshot_sz) == 0)
-	{
-		disk_sz += snapshot_sz;
-	}
+    //Volatile disks don't have snapshots
+    if (include_snapshots &&
+        vector_value("DISK_SNAPSHOT_TOTAL_SIZE", snapshot_sz) == 0)
+    {
+        disk_sz += snapshot_sz;
+    }
 
-	if ( is_volatile() || get_tm_target() == "SYSTEM" )
-	{
-		return disk_sz;
-	}
+    if ( is_volatile() || get_tm_target() == "SYSTEM" )
+    {
+        return disk_sz;
+    }
 
-	return 0;
+    return 0;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -379,24 +540,22 @@ long long VirtualMachineDisk::system_ds_size() const
 
 long long VirtualMachineDisk::image_ds_size() const
 {
-	long long disk_sz, snapshot_sz = 0;
+    long long disk_sz, snapshot_sz = 0;
 
-    string tm_target = get_tm_target();
-
-    if (  get_tm_target() != "SELF" )
+    if ( get_tm_target() != "SELF" )
     {
         return 0;
     }
 
-	if ( vector_value("SIZE", disk_sz) != 0 )
-	{
-		return 0;
-	}
+    if ( vector_value("SIZE", disk_sz) != 0 )
+    {
+        return 0;
+    }
 
-	if ( vector_value("DISK_SNAPSHOT_TOTAL_SIZE", snapshot_sz) == 0 )
-	{
-		disk_sz += snapshot_sz;
-	}
+    if ( vector_value("DISK_SNAPSHOT_TOTAL_SIZE", snapshot_sz) == 0 )
+    {
+        disk_sz += snapshot_sz;
+    }
 
     return disk_sz;
 }
@@ -417,26 +576,11 @@ long long VirtualMachineDisk::image_ds_size() const
 //  | NONE   | image   | IMG     | image   | IMG   |
 //  +----------------------------------------------+
 /* -------------------------------------------------------------------------- */
-void VirtualMachineDisk::resize_quotas(long long new_size, Template& ds_deltas,
-        Template& vm_deltas, bool& do_img_owner, bool& do_vm_owner)
+void VirtualMachineDisk::resize_quotas(long long delta_size, Template& ds_deltas,
+                                       Template& vm_deltas, bool& do_img_owner, bool& do_vm_owner)
 {
-    long long current_size, delta_size;
-
     do_vm_owner = false;
     do_img_owner= false;
-
-	if ( vector_value("SIZE", current_size) != 0 )
-    {
-        return;
-    }
-
-    delta_size = new_size - current_size;
-
-    //Quotas uses del operation to substract counters, delta needs to be > 0
-    if ( delta_size < 0 )
-    {
-        delta_size = - delta_size;
-    }
 
     string tm       = get_tm_target();
     do_vm_owner     = !is_volatile() && tm == "SELF";
@@ -457,7 +601,6 @@ void VirtualMachineDisk::resize_quotas(long long new_size, Template& ds_deltas,
         delta_disk->replace("TYPE", "FS");
         delta_disk->replace("SIZE", delta_size);
 
-        vm_deltas.add("VMS", 0);
         vm_deltas.set(delta_disk);
     }
 }
@@ -466,44 +609,44 @@ void VirtualMachineDisk::resize_quotas(long long new_size, Template& ds_deltas,
 /* -------------------------------------------------------------------------- */
 
 void VirtualMachineDisk::datastore_sizes(int& ds_id, long long& image_sz,
-        long long& system_sz) const
+                                         long long& system_sz) const
 {
-	long long tmp_size, snapshot_size;
+    long long tmp_size, snapshot_size;
 
-	image_sz  = 0;
-	system_sz = 0;
-	ds_id     = -1;
+    image_sz  = 0;
+    system_sz = 0;
+    ds_id     = -1;
 
-	if ( vector_value("SIZE", tmp_size) != 0 )
-	{
-		return;
-	}
+    if ( vector_value("SIZE", tmp_size) != 0 )
+    {
+        return;
+    }
 
-	if ( vector_value("DISK_SNAPSHOT_TOTAL_SIZE", snapshot_size) == 0 )
-	{
-		tmp_size += snapshot_size;
-	}
+    if ( vector_value("DISK_SNAPSHOT_TOTAL_SIZE", snapshot_size) == 0 )
+    {
+        tmp_size += snapshot_size;
+    }
 
-	if ( is_volatile() )
-	{
-		system_sz = tmp_size;
-		return;
-	}
-	else
-	{
-		string target = get_tm_target();
+    if ( is_volatile() )
+    {
+        system_sz = tmp_size;
+        return;
+    }
+    else
+    {
+        string target = get_tm_target();
 
-		if ( target  == "SYSTEM" )
-		{
-			system_sz = tmp_size;
-		}
-		else if ( target == "SELF" )
-		{
+        if ( target  == "SYSTEM" )
+        {
+            system_sz = tmp_size;
+        }
+        else if ( target == "SELF" )
+        {
             vector_value("DATASTORE_ID", ds_id);
 
-			image_sz = tmp_size;
-		}// else if ( target == "NONE" )
-	}
+            image_sz = tmp_size;
+        }// else if ( target == "NONE" )
+    }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -511,7 +654,7 @@ void VirtualMachineDisk::datastore_sizes(int& ds_id, long long& image_sz,
 
 void VirtualMachineDisk::clear_resize(bool restore)
 {
-    string size, size_prev;
+    string size_prev;
 
     if ( restore && vector_value("SIZE_PREV", size_prev) == 0 )
     {
@@ -577,6 +720,14 @@ void VirtualMachineDisk::to_xml_short(std::ostringstream& oss) const
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
+
+bool VirtualMachineDisk::is_filesystem() const
+{
+    return vector_value("TYPE") == "FILESYSTEM";
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
@@ -594,31 +745,31 @@ const char * VirtualMachineDisks::DISK_ID_NAME = "DISK_ID";
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-long long VirtualMachineDisks::system_ds_size()
+long long VirtualMachineDisks::system_ds_size(bool include_snapshots)
 {
     long long size = 0;
 
     for ( disk_iterator disk = begin() ; disk != end() ; ++disk )
     {
-		size += (*disk)->system_ds_size();
+        size += (*disk)->system_ds_size(include_snapshots);
     }
 
     return size;
 }
 
-long long VirtualMachineDisks::system_ds_size(Template * ds_tmpl)
+long long VirtualMachineDisks::system_ds_size(Template * ds_tmpl,
+                                              bool include_snapshots)
 {
     VirtualMachineDisks disks(ds_tmpl, false);
 
-    return disks.system_ds_size();
+    return disks.system_ds_size(include_snapshots);
 }
-
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
 void VirtualMachineDisks::image_ds_quotas(Template * tmpl,
-        vector<unique_ptr<Template>>& ds_quotas)
+                                          vector<unique_ptr<Template>>& ds_quotas)
 {
     VirtualMachineDisks disks(tmpl, false);
 
@@ -705,7 +856,6 @@ void VirtualMachineDisks::assign_disk_targets(
         std::set<string>& used_targets)
 
 {
-    int    index = 0;
     string target;
 
     pair <string, VirtualMachineDisk *> disk_pair;
@@ -713,14 +863,27 @@ void VirtualMachineDisks::assign_disk_targets(
     while (dqueue.size() > 0 )
     {
         disk_pair = dqueue.front();
-        index     = 0;
+        int index = 0;
 
         do
         {
-            target = disk_pair.first + static_cast<char>(('a'+ index));
+            string temp;
+            int remainder = index % 26;
+            int quotient  = index / 26;
+
+            while (quotient > 0)
+            {
+                temp = static_cast<char>('a' + remainder) + temp;
+
+                remainder = (quotient - 1) % 26;
+                quotient  = (quotient - 1) / 26;
+            }
+
+            temp   = static_cast<char>('a' + remainder) + temp;
+            target = disk_pair.first + temp;
+
             index++;
-        }
-        while ( used_targets.count(target) > 0 && index < 26 );
+        } while (used_targets.count(target) > 0);
 
         disk_pair.second->replace("TARGET", target);
 
@@ -734,15 +897,13 @@ void VirtualMachineDisks::assign_disk_targets(
 /* -------------------------------------------------------------------------- */
 
 int VirtualMachineDisks::get_images(int vm_id, int uid, const std::string& tsys,
-        vector<Attribute *> disks, VectorAttribute * vcontext,
-        std::string& error_str)
+                                    vector<VectorAttribute *>& disks, VectorAttribute * vcontext, bool is_q35,
+                                    std::string& error_str)
 {
     Nebula&    nd    = Nebula::instance();
     ImagePool* ipool = nd.get_ipool();
 
-    vector<Attribute*>::iterator it;
-
-    int         disk_id, image_id;
+    int         disk_id = 0, image_id, hd_disks = 0, sd_disks = 0;
     std::string dev_prefix, target;
 
     Image::ImageType image_type;
@@ -756,10 +917,14 @@ int VirtualMachineDisks::get_images(int vm_id, int uid, const std::string& tsys,
 
     std::ostringstream oss;
 
-    for(it = disks.begin(), disk_id = 0; it != disks.end(); ++it, ++disk_id)
+    std::string cdrom_dev_prefix = is_q35 ? "sd" : "hd";
+
+    std::set<std::string> mount_tags;
+
+    for(auto it = disks.begin(); it != disks.end(); ++it, ++disk_id)
     {
         Snapshots*       snapshots;
-        VectorAttribute* vdisk = static_cast<VectorAttribute * >(*it);
+        VectorAttribute* vdisk = *it;
 
         // ---------------------------------------------------------------------
         // Initialize DISK attribute information and acquire associated IMAGE
@@ -776,7 +941,7 @@ int VirtualMachineDisks::get_images(int vm_id, int uid, const std::string& tsys,
         }
 
         if ( ipool->acquire_disk(vm_id, disk, disk_id, image_type, dev_prefix,
-                uid, image_id, &snapshots, false, error_str) != 0 )
+                                 uid, image_id, &snapshots, false, error_str) != 0 )
         {
             oss << "DISK " << disk_id << ": " << error_str;
             error_str = oss.str();
@@ -784,6 +949,34 @@ int VirtualMachineDisks::get_images(int vm_id, int uid, const std::string& tsys,
             delete disk;
 
             goto error_common;
+        }
+
+        if (image_type == Image::FILESYSTEM)
+        {
+            if(std::find(acquired_images.begin(), acquired_images.end(), image_id) != acquired_images.end())
+            {
+                error_str = "File system image can only be added once to the same VM";
+
+                delete disk;
+
+                goto error_common;
+            }
+
+            string mount_tag = disk->vector_value("MOUNT_TAG");
+
+            if (!mount_tag.empty())
+            {
+                if (mount_tags.find(mount_tag) != mount_tags.end())
+                {
+                    error_str = "MOUNT_TAG '" + mount_tag + "' is duplicated across disks";
+
+                    delete disk;
+
+                    goto error_common;
+                }
+
+                mount_tags.insert(mount_tag);
+            }
         }
 
         add_attribute(disk, disk_id);
@@ -809,7 +1002,7 @@ int VirtualMachineDisks::get_images(int vm_id, int uid, const std::string& tsys,
 
         if ( !target.empty() )
         {
-            if (  used_targets.insert(target).second == false )
+            if ( used_targets.insert(target).second == false )
             {
                 goto error_duplicated_target;
             }
@@ -830,6 +1023,11 @@ int VirtualMachineDisks::get_images(int vm_id, int uid, const std::string& tsys,
                     break;
 
                 case Image::CDROM:
+                    if ( dev_prefix.empty() )
+                    {
+                        dev_prefix = cdrom_dev_prefix;
+                    }
+
                     cdrom_disks.push(make_pair(dev_prefix, disk));
                     break;
 
@@ -841,6 +1039,30 @@ int VirtualMachineDisks::get_images(int vm_id, int uid, const std::string& tsys,
                     break;
             }
         }
+
+        if ( dev_prefix == "sd" )
+        {
+            sd_disks++;
+        }
+
+        if ( dev_prefix == "hd" )
+        {
+            hd_disks++;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Check for too many disks
+    // -------------------------------------------------------------------------
+
+    if ( hd_disks > 4 && !is_q35 )
+    {
+        goto error_too_many_hd_disks;
+    }
+
+    if ( sd_disks > 256 )
+    {
+        goto error_too_many_sd_disks;
     }
 
     // -------------------------------------------------------------------------
@@ -859,7 +1081,7 @@ int VirtualMachineDisks::get_images(int vm_id, int uid, const std::string& tsys,
 
         if ( !target.empty() )
         {
-            if (  used_targets.insert(target).second == false )
+            if ( used_targets.insert(target).second == false )
             {
                 goto error_duplicated_target;
             }
@@ -870,7 +1092,7 @@ int VirtualMachineDisks::get_images(int vm_id, int uid, const std::string& tsys,
 
             if (dev_prefix.empty())
             {
-                dev_prefix = ipool->default_cdrom_dev_prefix();
+                dev_prefix = cdrom_dev_prefix;
             }
 
             cdrom_disks.push(make_pair(dev_prefix, &context));
@@ -893,6 +1115,16 @@ int VirtualMachineDisks::get_images(int vm_id, int uid, const std::string& tsys,
 
     return 0;
 
+error_too_many_hd_disks:
+    oss << "Non q35 or virt VM " << vm_id << " has more than 4 hd disks";
+    error_str = oss.str();
+    goto error_common;
+
+error_too_many_sd_disks:
+    oss << "VM " << vm_id << " has more than 256 disks";
+    error_str = oss.str();
+    goto error_common;
+
 error_duplicated_target:
     oss << "Two disks have defined the same target " << target;
     error_str = oss.str();
@@ -912,7 +1144,7 @@ error_common:
 /* -------------------------------------------------------------------------- */
 
 void VirtualMachineDisks::release_images(int vmid, bool image_error,
-        vector<Template *>& ds_quotas)
+                                         vector<Template *>& ds_quotas)
 {
     Nebula& nd = Nebula::instance();
     ImageManager * imagem = nd.get_imagem();
@@ -925,11 +1157,9 @@ void VirtualMachineDisks::release_images(int vmid, bool image_error,
         {
             long long original_size, size;
 
-            int rc;
-
             /* ---------- Update size on source image if needed ------------- */
-            rc  = (*it)->vector_value("SIZE", size);
-            rc += (*it)->vector_value("ORIGINAL_SIZE", original_size);
+            (*it)->vector_value("SIZE", size);
+            (*it)->vector_value("ORIGINAL_SIZE", original_size);
 
             if ( size > original_size )
             {
@@ -939,7 +1169,7 @@ void VirtualMachineDisks::release_images(int vmid, bool image_error,
             /* ------- Update snapshots on source image if needed ----------- */
             const Snapshots * snaps = (*it)->get_snapshots();
 
-            if (snaps != 0)
+            if (snaps != 0 && (*it)->persistent_snapshots())
             {
                 imagem->set_image_snapshots(iid, *snaps);
             }
@@ -996,7 +1226,7 @@ void VirtualMachineDisks::get_cloning_image_ids(std::set<int>& ids)
     for ( disk_iterator disk = begin() ; disk != end() ; ++disk )
     {
         if ( (*disk)->is_cloning() &&
-                ((*disk)->vector_value("IMAGE_ID", image_id) == 0) )
+             ((*disk)->vector_value("IMAGE_ID", image_id) == 0) )
         {
             ids.insert(image_id);
         }
@@ -1018,12 +1248,12 @@ void VirtualMachineDisks::clear_cloning_image_id(int iid,
         {
             (*disk)->clear_cloning();
             (*disk)->replace("SOURCE", source);
-		
+
             if ( !format.empty() )
-	    {
-		(*disk)->replace("DRIVER", format);
-		(*disk)->replace("FORMAT", format);
-	    }
+            {
+                (*disk)->replace("DRIVER", format);
+                (*disk)->replace("FORMAT", format);
+            }
 
             break;
         }
@@ -1036,12 +1266,19 @@ void VirtualMachineDisks::clear_cloning_image_id(int iid,
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int VirtualMachineDisks::set_attach(int id)
+int VirtualMachineDisks::set_attach(int id, string& error)
 {
     VirtualMachineDisk * disk = get_disk(id);
 
     if ( disk == 0 )
     {
+        error = "Disk " + to_string(id) + " does not exist";
+        return -1;
+    }
+
+    if ( disk->is_filesystem() )
+    {
+        error = "FILESYSTEM disks can not be detached";
         return -1;
     }
 
@@ -1054,8 +1291,12 @@ int VirtualMachineDisks::set_attach(int id)
 /* -------------------------------------------------------------------------- */
 
 VirtualMachineDisk * VirtualMachineDisks::set_up_attach(int vmid, int uid,
-        int cluster_id, VectorAttribute * vdisk, const std::string& tsys, VectorAttribute * vcontext,
-        string& error)
+                                                        int cluster_id,
+                                                        VectorAttribute * vdisk,
+                                                        const std::string& tsys,
+                                                        bool is_q35,
+                                                        const VectorAttribute * vcontext,
+                                                        string& error)
 {
     set<string> used_targets;
     int         max_disk_id = -1;
@@ -1082,7 +1323,7 @@ VirtualMachineDisk * VirtualMachineDisks::set_up_attach(int vmid, int uid,
 
     if ( vcontext != 0 )
     {
-        string target = vcontext->vector_value("TARGET");
+        const string& target = vcontext->vector_value("TARGET");
 
         if ( !target.empty() )
         {
@@ -1125,9 +1366,17 @@ VirtualMachineDisk * VirtualMachineDisks::set_up_attach(int vmid, int uid,
     }
 
     int rc = ipool->acquire_disk(vmid, disk, max_disk_id + 1, img_type,
-                         dev_prefix, uid, image_id, &snap, true, error);
+                                 dev_prefix, uid, image_id, &snap, true, error);
     if ( rc != 0 )
     {
+        delete disk;
+        return 0;
+    }
+
+    if ( disk->is_filesystem() )
+    {
+        error = "Can not attach disks " +  disk->vector_value("TYPE");
+
         delete disk;
         return 0;
     }
@@ -1151,6 +1400,11 @@ VirtualMachineDisk * VirtualMachineDisks::set_up_attach(int vmid, int uid,
     else
     {
         queue<pair <string, VirtualMachineDisk *> > disks_queue;
+
+        if ( img_type == Image::CDROM && dev_prefix.empty() )
+        {
+            dev_prefix = is_q35 ? "sd" : "hd";
+        }
 
         disks_queue.push(make_pair(dev_prefix, disk));
 
@@ -1227,6 +1481,12 @@ int VirtualMachineDisks::set_up_resize(int disk_id, long size, string& err)
         return -1;
     }
 
+    if (disk->is_filesystem())
+    {
+        err = "FILESYSTEM disks can not be resized";
+        return -1;
+    }
+
     if ( disk->vector_value("SIZE", size_prev) != 0 )
     {
         err = "Wrong format for disk SIZE";
@@ -1280,7 +1540,7 @@ int VirtualMachineDisks::set_active_snapshot(int id, int snap_id)
         return -1;
     }
 
-    disk->set_active_snapshot();
+    disk->set_active_snapshot("NONE");
     disk->replace("DISK_SNAPSHOT_ID", snap_id);
 
     return 0;
@@ -1303,11 +1563,11 @@ void VirtualMachineDisks::clear_active_snapshot()
 /* -------------------------------------------------------------------------- */
 
 int VirtualMachineDisks::get_active_snapshot(int& ds_id, string& tm_mad,
-        int& disk_id, int& snap_id) const
+                                             int& disk_id, int& snap_id) const
 {
     int rc;
     VirtualMachineDisk * disk =
-        static_cast<VirtualMachineDisk *>(get_attribute("DISK_SNAPSHOT_ACTIVE"));
+            static_cast<VirtualMachineDisk *>(get_attribute("DISK_SNAPSHOT_ACTIVE"));
 
     if ( disk == 0 )
     {
@@ -1337,10 +1597,10 @@ int VirtualMachineDisks::get_active_snapshot(int& ds_id, string& tm_mad,
 /* -------------------------------------------------------------------------- */
 
 int VirtualMachineDisks::create_snapshot(int disk_id, const string& name,
-        string& error)
+                                        string& error, const string& fs_freeze)
 {
     VirtualMachineDisk * disk =
-        static_cast<VirtualMachineDisk *>(get_attribute(disk_id));
+            static_cast<VirtualMachineDisk *>(get_attribute(disk_id));
 
     if ( disk == 0 )
     {
@@ -1348,7 +1608,7 @@ int VirtualMachineDisks::create_snapshot(int disk_id, const string& name,
         return -1;
     }
 
-    return disk->create_snapshot(name, error);
+    return disk->create_snapshot(name, error, fs_freeze);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1357,7 +1617,7 @@ int VirtualMachineDisks::create_snapshot(int disk_id, const string& name,
 const Snapshots * VirtualMachineDisks::get_snapshots(int id, string& error) const
 {
     VirtualMachineDisk * disk =
-        static_cast<VirtualMachineDisk *>(get_attribute(id));
+            static_cast<VirtualMachineDisk *>(get_attribute(id));
 
     if ( disk == 0 )
     {
@@ -1381,7 +1641,7 @@ const Snapshots * VirtualMachineDisks::get_snapshots(int id, string& error) cons
 int VirtualMachineDisks::revert_snapshot(int id, int snap_id, bool revert)
 {
     VirtualMachineDisk * disk =
-        static_cast<VirtualMachineDisk *>(get_attribute(id));
+            static_cast<VirtualMachineDisk *>(get_attribute(id));
 
     if ( disk == 0 )
     {
@@ -1394,14 +1654,14 @@ int VirtualMachineDisks::revert_snapshot(int id, int snap_id, bool revert)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
 void VirtualMachineDisks::delete_snapshot(int disk_id, int snap_id,
-        Template **ds_quota, Template **vm_quota,bool& img_owner, bool& vm_owner)
+                                          Template& ds_quota, Template& vm_quota, bool& img_owner, bool& vm_owner)
 {
     VirtualMachineDisk * disk =
-        static_cast<VirtualMachineDisk *>(get_attribute(disk_id));
-
-    *ds_quota = 0;
-    *vm_quota = 0;
+            static_cast<VirtualMachineDisk *>(get_attribute(disk_id));
 
     if ( disk == 0 )
     {
@@ -1415,7 +1675,7 @@ void VirtualMachineDisks::delete_snapshot(int disk_id, int snap_id,
 /* -------------------------------------------------------------------------- */
 
 int VirtualMachineDisks::rename_snapshot(int disk_id, int snap_id, const string& new_name,
-        string& error_str)
+                                         string& error_str)
 {
     VirtualMachineDisk * disk = get_disk(disk_id);
 
@@ -1428,11 +1688,28 @@ int VirtualMachineDisks::rename_snapshot(int disk_id, int snap_id, const string&
     return disk->rename_snapshot(snap_id, new_name, error_str);
 }
 
+
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-void VirtualMachineDisks::delete_non_persistent_snapshots(Template **vm_quotas,
-        vector<Template *> &ds_quotas)
+bool VirtualMachineDisks::has_snapshots()
+{
+    for (const auto disk : *this)
+    {
+        if (disk->has_snapshots())
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+void VirtualMachineDisks::delete_non_persistent_snapshots(Template &vm_quotas,
+                                                          vector<Template *> &ds_quotas)
 {
     long long system_disk = 0;
 
@@ -1477,22 +1754,147 @@ void VirtualMachineDisks::delete_non_persistent_snapshots(Template **vm_quotas,
 
         (*disk)->clear_snapshots();
 
-        (*disk)->remove("DISK_SNAPSHOT_ACTIVE");
+        (*disk)->clear_active_snapshot();
         (*disk)->remove("DISK_SNAPSHOT_ID");
         (*disk)->remove("DISK_SNAPSHOT_TOTAL_SIZE");
     }
 
     if ( system_disk > 0 )
     {
-        *vm_quotas = new Template();
-
         VectorAttribute * delta_disk = new VectorAttribute("DISK");
 
         delta_disk->replace("TYPE", "FS");
         delta_disk->replace("SIZE", system_disk);
 
-        (*vm_quotas)->add("VMS", 0);
-        (*vm_quotas)->set(delta_disk);
+        vm_quotas.set(delta_disk);
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+long long VirtualMachineDisks::backup_size(Template &ds_quotas,
+                                           const vector<int>& disk_ids)
+{
+    long long size = 0;
+
+    for (int id : disk_ids)
+    {
+        auto disk = get_disk(id);
+
+        if (disk == nullptr)
+        {
+            continue;
+        }
+
+        long long disk_size = 0;
+
+        disk->vector_value("SIZE", disk_size);
+
+        size += disk_size;
+    }
+
+    ds_quotas.add("SIZE", size);
+
+    return size;
+}
+
+/* -------------------------------------------------------------------------- */
+
+bool VirtualMachineDisks::backup_increment(bool do_volatile,
+                                           const vector<int>& disk_ids)
+{
+    auto can_increment = [do_volatile](const VirtualMachineDisk* disk)
+    {
+        if (disk == nullptr)
+        {
+            return true;
+        }
+
+        string type = disk->vector_value("TYPE");
+
+        one_util::toupper(type);
+
+        if ((type == "SWAP") ||
+            ((type == "FS") && !do_volatile) ||
+            (type == "FILESYSTEM"))
+        {
+            return true;
+        }
+
+        string tm_mad = disk->vector_value("TM_MAD");
+
+        one_util::toupper(tm_mad);
+
+        string format = disk->vector_value("FORMAT");
+
+        one_util::toupper(format);
+
+        bool lvm_thin_enabled;
+
+        if (disk->vector_value("LVM_THIN_ENABLE", lvm_thin_enabled) == -1)
+        {
+            lvm_thin_enabled = false;
+        }
+
+        std::set<std::string> raw_tms = { "SSH", "LOCAL", "SHARED", "QCOW2" };
+
+        if ((format == "QCOW2" && disk->has_snapshots()) ||
+            (format == "RAW"   && raw_tms.find(tm_mad) != raw_tms.end()) ||
+            ((tm_mad == "FS_LVM" || tm_mad == "FS_LVM_SSH") && !lvm_thin_enabled))
+        {
+            return false;
+        }
+
+        return true;
+    };
+
+    if (disk_ids.empty())
+    {
+        for (const auto disk : *this)
+        {
+            if (!can_increment(disk))
+            {
+                return false;
+            }
+        }
+    }
+    else
+    {
+        for (int id : disk_ids)
+        {
+            if (!can_increment(get_disk(id)))
+            {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+/* -------------------------------------------------------------------------- */
+
+void VirtualMachineDisks::backup_disk_ids(bool do_volatile, std::vector<int>& ids)
+{
+    ids.clear();
+
+    for (const auto disk : *this)
+    {
+        string type = disk->vector_value("TYPE");
+
+        one_util::toupper(type);
+
+        if ((type == "SWAP") ||
+            (type == "CDROM") ||
+            (type == "RBD_CDROM") ||
+            (type == "FILESYSTEM") ||
+            ((type == "FS") && !do_volatile))
+        {
+            continue;
+        }
+
+        ids.push_back(disk->get_disk_id());
     }
 }
 
@@ -1500,12 +1902,12 @@ void VirtualMachineDisks::delete_non_persistent_snapshots(Template **vm_quotas,
 /* -------------------------------------------------------------------------- */
 
 int VirtualMachineDisks::set_saveas(int disk_id, int snap_id, int &iid,
-        long long &size, string& err_str)
+                                    long long &size, string& err_str)
 {
     iid = -1;
 
     VirtualMachineDisk * disk =
-        static_cast<VirtualMachineDisk *>(get_attribute(disk_id));
+            static_cast<VirtualMachineDisk *>(get_attribute(disk_id));
 
     if (disk == 0)
     {
@@ -1587,7 +1989,7 @@ int VirtualMachineDisks::clear_saveas()
 /* -------------------------------------------------------------------------- */
 
 int VirtualMachineDisks::get_saveas_info(int& disk_id, string& source,
-        int& image_id, string& snap_id, string& tm_mad, string& ds_id) const
+                                         int& image_id, string& snap_id, string& tm_mad, string& ds_id) const
 {
     int rc;
 
@@ -1652,6 +2054,11 @@ int VirtualMachineDisks::check_tm_mad(const string& tm_mad, string& error)
             continue;
         }
 
+        if (disk->is_filesystem())
+        {
+            continue;
+        }
+
         if ( disk->vector_value("DATASTORE_ID", ds_img_id) == 0 )
         {
             std::string ln_target, clone_target, disk_type;
@@ -1665,7 +2072,7 @@ int VirtualMachineDisks::check_tm_mad(const string& tm_mad, string& error)
             }
 
             if ( ds_img->get_tm_mad_targets(tm_mad, ln_target, clone_target,
-                        disk_type) != 0 )
+                                            disk_type) != 0 )
             {
                 error = "Image Datastore does not support transfer mode: " + tm_mad;
 
@@ -1680,4 +2087,3 @@ int VirtualMachineDisks::check_tm_mad(const string& tm_mad, string& error)
     }
     return 0;
 }
-

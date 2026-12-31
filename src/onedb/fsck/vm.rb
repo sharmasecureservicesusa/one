@@ -8,13 +8,20 @@ module OneDBFsck
         cluster_vnc = @data_vm[:vnc] = {}
 
         @vms_ports = {}
+        @vms_last_history = Hash.new
 
         # DATA: Aggregate information of the RUNNING vms
         @db.fetch("SELECT oid,body FROM vm_pool WHERE state<>6") do |row|
-            vm_doc = nokogiri_doc(row[:body])
+            vm_doc = nokogiri_doc(row[:body], 'vm_pool')
+
+            check_ugid(vm_doc)
 
             state     = vm_doc.root.at_xpath('STATE').text.to_i
             lcm_state = vm_doc.root.at_xpath('LCM_STATE').text.to_i
+
+            # Get last history record
+            seq = vm_doc.root.at_xpath('HISTORY_RECORDS/HISTORY[last()]/SEQ').text.to_i rescue nil
+            @vms_last_history[row[:oid]] = seq unless seq.nil?
 
             # DATA: VNC ports per cluster
             cid = vm_doc.root.at_xpath("HISTORY_RECORDS/HISTORY[last()]/CID").text.to_i rescue nil
@@ -39,6 +46,10 @@ module OneDBFsck
 
                 @vms_ports[port][cid] << vm_doc.root.at_xpath('ID').text.to_i
             end
+
+            error = fix_permissions('VM', row[:oid], vm_doc)
+
+            vms_fix[row[:oid]] = vm_doc.root.to_s if error
 
             # DATA: Images used by this VM
             vm_doc.root.xpath("TEMPLATE/DISK/IMAGE_ID").each do |e|
@@ -78,10 +89,11 @@ module OneDBFsck
                         log_error("VM #{row[:oid]} is using VNet #{net_id}, "<<
                             "but it does not exist", false)
                     else
-
-                        mac = nic.at_xpath("MAC").nil? ? nil : nic.at_xpath("MAC").text
+                        mac = nic.at_xpath('MAC')&.text
 
                         ar_id_e = nic.at_xpath('AR_ID')
+
+                        floating_only = nic.at_xpath('FLOATING_ONLY')&.text&.upcase == 'YES'
 
                         if ar_id_e.nil?
                             if !counters[:vnet][net_id][:no_ar_leases][mac_s_to_i(mac)].nil?
@@ -91,10 +103,10 @@ module OneDBFsck
 
                             # DATA: IPs per network no ar
                             counters[:vnet][net_id][:no_ar_leases][mac_s_to_i(mac)] = {
-                                :ip         => nic.at_xpath("IP").nil? ? nil : nic.at_xpath("IP").text,
-                                :ip6_global => nic.at_xpath("IP6_GLOBAL").nil? ? nil : nic.at_xpath("IP6_GLOBAL").text,
-                                :ip6_link   => nic.at_xpath("IP6_LINK").nil? ? nil : nic.at_xpath("IP6_LINK").text,
-                                :ip6_ula    => nic.at_xpath("IP6_ULA").nil? ? nil : nic.at_xpath("IP6_ULA").text,
+                                :ip         => nic.at_xpath('IP')&.text,
+                                :ip6_global => nic.at_xpath('IP6_GLOBAL')&.text,
+                                :ip6_link   => nic.at_xpath('IP6_LINK')&.text,
+                                :ip6_ula    => nic.at_xpath('IP6_ULA')&.text,
                                 :mac        => mac,
                                 :vm         => row[:oid],
                                 :vnet       => nil,
@@ -107,18 +119,35 @@ module OneDBFsck
                                 log_error("VM #{row[:oid]} is using VNet #{net_id}, AR #{ar_id}, "<<
                                     "but the AR does not exist", false)
                                 # DATA: why these are not added to counters?
-                            else
-                                # DATA: IPs per network with ar
-                                counters[:vnet][net_id][:ar_leases][ar_id][mac_s_to_i(mac)] = {
-                                    :ip         => nic.at_xpath("IP").nil? ? nil : nic.at_xpath("IP").text,
-                                    :ip6_global => nic.at_xpath("IP6_GLOBAL").nil? ? nil : nic.at_xpath("IP6_GLOBAL").text,
-                                    :ip6_link   => nic.at_xpath("IP6_LINK").nil? ? nil : nic.at_xpath("IP6_LINK").text,
-                                    :ip6_ula    => nic.at_xpath("IP6_ULA").nil? ? nil : nic.at_xpath("IP6_ULA").text,
-                                    :mac        => mac,
-                                    :vm         => row[:oid],
-                                    :vnet       => nil,
-                                    :vrouter    => nil
-                                }
+                            elsif !floating_only
+                                shared_ar = counters[:vnet][net_id][:shared_ar_leases][ar_id]
+                                if shared_ar
+                                    owner = VM_BIN | (row[:oid] & 0xFFFFFFFF)
+                                    ip = nic.at_xpath(shared_ar[:attribute])&.text
+                                    shared_ar[:leases] << [owner, ip]
+                                    next
+                                end
+
+                                lease = counters[:vnet][net_id][:ar_leases][ar_id][mac_s_to_i(mac)]
+
+                                if lease.nil?
+                                    # DATA: IPs per network with ar
+                                    counters[:vnet][net_id][:ar_leases][ar_id][mac_s_to_i(mac)] = {
+                                        :ip         => nic.at_xpath('IP')&.text,
+                                        :ip6_global => nic.at_xpath('IP6_GLOBAL')&.text,
+                                        :ip6_link   => nic.at_xpath('IP6_LINK')&.text,
+                                        :ip6_ula    => nic.at_xpath('IP6_ULA')&.text,
+                                        :mac        => mac,
+                                        :vm         => row[:oid],
+                                        :vnet       => nil,
+                                        :vrouter    => nil
+                                    }
+                                else
+                                    lease[:reported] = true
+
+                                    log_error("VNet #{net_id} AR #{ar_id} has more than one lease with the same MAC address (#{mac}). "\
+                                        "VM #{row[:oid]} and #{lease[:vm]} are in conflict", false)
+                                end
                             end
                         end
                     end
@@ -193,7 +222,7 @@ module OneDBFsck
             # DATA: search history for VMMMAD and TMMAD to translate
             @db.fetch("SELECT * FROM history WHERE vid=#{row[:oid]}") do |hrow|
                 # hdoc = Nokogiri::XML(hrow[:body],nil,NOKOGIRI_ENCODING){|c| c.default_xml.noblanks}
-                hdoc = nokogiri_doc(hrow[:body])
+                hdoc = nokogiri_doc(hrow[:body], 'history')
 
                 found = false
 
@@ -201,11 +230,15 @@ module OneDBFsck
                 hdoc.root.xpath("VMMMAD").each {|e|
                     e.name = "VM_MAD"
                     found = true
+
+                    log_error("VM #{row[:oid]} history #{hrow[:seq]} changing VMMMAD to VM_MAD")
                 }
 
                 hdoc.root.xpath("TMMAD").each  {|e|
                     e.name = "TM_MAD"
                     found = true
+
+                    log_error("VM #{row[:oid]} history #{hrow[:seq]} changing TMMAD to TM_MAD")
                 }
 
                 # DATA: translate VMMMAD and TMMAD to VM_MAD and TM_MAD

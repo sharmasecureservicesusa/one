@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -20,7 +20,7 @@ require 'opennebula/template_ext'
 # exposed through the OpenNebula XMLRPC API. The extensions include
 #   - mp_import helper that imports a template into a marketplace
 #
-# rubocop:disable Style/ClassAndModuleChildren
+# rubocop:disable-next Style/ClassAndModuleChildren
 module OpenNebula::VirtualMachineExt
 
     def self.extend_object(obj)
@@ -47,19 +47,21 @@ module OpenNebula::VirtualMachineExt
             # @return [Integer, OpenNebula::Error] the new Template ID in case
             #   of success, error otherwise
             #-------------------------------------------------------------------
-            REMOVE_VNET_ATTRS = %w[AR_ID BRIDGE CLUSTER_ID IP MAC TARGET NIC_ID
-                                   NETWORK_ID VN_MAD SECURITY_GROUPS VLAN_ID
-                                   BRIDGE_TYPE]
+            REMOVE_VNET_ATTRS = ['AR_ID', 'BRIDGE', 'CLUSTER_ID', 'IP', 'MAC', 'TARGET', 'NIC_ID',
+                                 'NETWORK_ID', 'VN_MAD', 'SECURITY_GROUPS', 'VLAN_ID',
+                                 'BRIDGE_TYPE']
 
-            REMOVE_IMAGE_ATTRS = %w[DEV_PREFIX SOURCE ORIGINAL_SIZE SIZE
-                                    DISK_SNAPSHOT_TOTAL_SIZE DRIVER IMAGE_STATE
-                                    SAVE CLONE READONLY PERSISTENT TARGET
-                                    ALLOW_ORPHANS CLONE_TARGET CLUSTER_ID
-                                    DATASTORE DATASTORE_ID DISK_ID DISK_TYPE
-                                    IMAGE_ID IMAGE IMAGE_UNAME IMAGE_UID
-                                    LN_TARGET TM_MAD TYPE OPENNEBULA_MANAGED]
+            REMOVE_IMAGE_ATTRS = ['DEV_PREFIX', 'SOURCE', 'DRIVER', 'FORMAT', 'ORIGINAL_SIZE',
+                                  'DISK_SNAPSHOT_TOTAL_SIZE', 'IMAGE_STATE', 'SAVE',
+                                  'CLONE', 'READONLY', 'PERSISTENT', 'TARGET', 'ALLOW_ORPHANS',
+                                  'CLONE_TARGET', 'CLUSTER_ID', 'DATASTORE', 'DATASTORE_ID',
+                                  'DISK_ID', 'DISK_TYPE', 'IMAGE_ID', 'IMAGE', 'IMAGE_UNAME',
+                                  'IMAGE_UID', 'LN_TARGET', 'TM_MAD', 'TM_MAD_SYSTEM',
+                                  'OPENNEBULA_MANAGED', 'PERSISTENT_SNAPSHOTS']
 
             def save_as_template(name, desc, opts = {})
+                require 'opennebula/template'
+
                 opts = {
                     :persistent => false,
                     :poweroff   => false,
@@ -143,16 +145,16 @@ module OpenNebula::VirtualMachineExt
                     if !valid?(image_id)
                         logger.info 'Adding volatile disk' if logger
 
-                        disk_str = template_like_str(
-                            'TEMPLATE',
-                            true,
-                            "DISK [ DISK_ID = #{disk_id} ]"
-                        )
+                        disk_str = disk.template_like_str('.').tr("\n", ",\n")
 
-                        replace << "#{disk_str}\n"
+                        replace << "DISK = [ #{disk_str} ]\n"
 
                         next
                     end
+
+                    # SIZE, TYPE is important for volatile disk, remove them now
+                    disk.delete_element('SIZE')
+                    disk.delete_element('TYPE')
 
                     # CDROM disk, copy definition
                     if type == 'CDROM'
@@ -244,7 +246,7 @@ module OpenNebula::VirtualMachineExt
                 # --------------------------------------------------------------
                 # Rollback. Delete the template and the images created
                 # --------------------------------------------------------------
-                if ntid
+                if ntid && !OpenNebula.is_error?(ntid)
                     ntmpl = OpenNebula::Template.new_with_id(ntid, @client)
                     ntmpl.delete
                 end
@@ -257,173 +259,15 @@ module OpenNebula::VirtualMachineExt
                 raise
             end
 
-            #-------------------------------------------------------------------
-            #  Backups a VM. TODO Add final description
-            #  @param keep [Bool]
-            #  @param logger[Logger]
-            #  @param binfo[Hash] Oneshot
-            #-------------------------------------------------------------------
-            def backup(keep = false, logger = nil, binfo = nil)
-                # --------------------------------------------------------------
-                # Check backup consistency
-                # --------------------------------------------------------------
-                unless binfo
-                    rc = info
-                    raise rc.message if OpenNebula.is_error?(rc)
-
-                    binfo = backup_info
-                end
-
-                raise 'No backup information' if binfo.nil?
-
-                raise 'No frequency defined' unless valid?(binfo[:freq])
-
-                return if Time.now.to_i - binfo[:last].to_i < binfo[:freq].to_i
-
-                # --------------------------------------------------------------
-                # Save VM as new template
-                # --------------------------------------------------------------
-                logger.info 'Saving VM as template' if logger
-
-                tid = save_as_template(
-                    binfo[:name], '', :poweroff => true, :logger => logger
-                )
-
-                tmp = OpenNebula::Template.new_with_id(tid, @client)
-                rc  = tmp.info
-
-                raise rc.message if OpenNebula.is_error?(rc)
-
-                # --------------------------------------------------------------
-                # Import template into Marketplace & update VM info
-                # --------------------------------------------------------------
-                logger.info "Importing template #{tmp.id} to marketplace "\
-                    "#{binfo[:market]}" if logger
-
-                tmp.extend(OpenNebula::TemplateExt)
-
-                rc, ids = tmp.mp_import(binfo[:market], true, binfo[:name],
-                                        :wait => true, :logger => logger)
-
-                raise rc.message if OpenNebula.is_error?(rc)
-
-                logger.info "Imported app ids: #{ids.join(',')}" if logger
-
-                rc = update(backup_attr(binfo, ids), true)
-
-                if OpenNebula.is_error?(rc)
-                    raise 'Could not update the backup reference: ' \
-                      " #{rc.message}. New backup ids are #{ids.join(',')}."
-                end
-
-                # --------------------------------------------------------------
-                # Cleanup
-                # --------------------------------------------------------------
-                logger.info "Deleting template #{tmp.id}" if logger
-
-                tmp.delete(true)
-
-                binfo[:apps].each do |id|
-                    logger.info "Deleting applicance #{id}" if logger
-
-                    papp = OpenNebula::MarketPlaceApp.new_with_id(id, @client)
-
-                    papp.delete
-                end if !keep && binfo[:apps]
-            rescue Error, StandardError => e
-                logger.fatal(e.inspect) if logger
-                raise
-            end
-
-            #-------------------------------------------------------------------
-            # Restores VM information from previous backup
-            #
-            # @param datastore [Integer] Datastore ID to import app backup
-            # @param logger    [Logger]  Logger instance to print debug info
-            #
-            # @return [Integer] VM ID
-            #-------------------------------------------------------------------
-            def restore(datastore, logger = nil)
-                rc = info
-
-                if OpenNebula.is_error?(rc)
-                    raise "Error getting VM: #{rc.message}"
-                end
-
-                logger.info 'Reading backup information' if logger
-
-                backup_ids = backup_info[:apps]
-
-                # highest (=last) of the app ids is the template id
-                app_id = backup_ids.last
-
-                app = OpenNebula::MarketPlaceApp.new_with_id(app_id, @client)
-                rc  = app.info
-
-                if OpenNebula.is_error?(rc)
-                    raise "Can not find appliance #{app_id}: #{rc.message}."
-                end
-
-                if logger
-                    logger.info "Restoring VM #{self['ID']} from " \
-                                "saved appliance #{app_id}"
-                end
-
-                app.extend(OpenNebula::MarketPlaceAppExt)
-
-                exp = app.export(:dsid => Integer(datastore),
-                                 :name => "#{self['NAME']} - RESTORED")
-
-                if OpenNebula.is_error?(exp)
-                    raise "Can not restore app: #{exp.message}."
-                end
-
-                # Check possible errors when exporting apps
-                exp[:image].each do |image|
-                    next unless OpenNebula.is_error?(image)
-
-                    raise "Error restoring image: #{image.message}."
-                end
-
-                template = exp[:vmtemplate].first
-
-                if OpenNebula.is_error?(template)
-                    raise "Error restoring template: #{template.message}."
-                end
-
-                if logger
-                    logger.info(
-                        "Backup restored, VM template: #{exp[:vmtemplate]}, " \
-                        "images: #{exp[:image]}"
-                    )
-
-                    logger.info(
-                        "Instantiating the template #{exp[:vmtemplate]}"
-                    )
-                end
-
-                tmpl = OpenNebula::Template.new_with_id(template, @client)
-                rc   = tmpl.instantiate
-
-                if OpenNebula.is_error?(rc)
-                    raise "Can not instantiate the template: #{rc.message}."
-                end
-
-                rc
-            rescue Error, StandardError => e
-                logger.fatal(e.inspect) if logger
-                raise
-            end
-
             ####################################################################
             # Private extended interface
             ####################################################################
 
             private
 
-            # --------------------------------------------------------------
+            #-------------------------------------------------------------------
             # Check an attribute is defined and valid
-            # --------------------------------------------------------------
+            #-------------------------------------------------------------------
             def valid?(att)
                 return false if att.nil?
 
@@ -432,38 +276,7 @@ module OpenNebula::VirtualMachineExt
                 !att.nil?
             end
 
-            #-------------------------------------------------------------------
-            #  Get backup information from the VM
-            #-------------------------------------------------------------------
-            def backup_info
-                base  = '//USER_TEMPLATE/BACKUP'
-                binfo = {}
-
-                app_ids = self["#{base}/MARKETPLACE_APP_IDS"] || ''
-
-                binfo[:name] = "#{self['NAME']} - BACKUP " \
-                               " - #{Time.now.strftime('%Y%m%d_%k%M')}"
-
-                binfo[:freq]   = self["#{base}/FREQUENCY_SECONDS"]
-                binfo[:last]   = self["#{base}/LAST_BACKUP_TIME"]
-                binfo[:market] = Integer(self["#{base}/MARKETPLACE_ID"])
-                binfo[:apps]   = app_ids.split(',')
-
-                binfo
-            rescue StandardError
-                binfo
-            end
-
-            def backup_attr(binfo, ids)
-                'BACKUP=[' \
-                "  MARKETPLACE_APP_IDS = \"#{ids.join(',')}\"," \
-                "  FREQUENCY_SECONDS   = \"#{binfo[:freq]}\"," \
-                "  LAST_BACKUP_TIME    = \"#{Time.now.to_i}\"," \
-                "  MARKETPLACE_ID      = \"#{binfo[:market]}\" ]"
-            end
-
         end
     end
 
 end
-# rubocop:enable Style/ClassAndModuleChildren

@@ -1,7 +1,7 @@
-#!/bin/bash
+#!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -16,255 +16,400 @@
 # limitations under the License.                                             #
 #--------------------------------------------------------------------------- #
 
-DRIVER_PATH=$(dirname $0)
-source "$DRIVER_PATH/../../etc/vmm/kvm/kvmrc"
-source "$DRIVER_PATH/../../scripts_common.sh"
-XPATH="$DRIVER_PATH/../../datastore/xpath.rb"
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
-get_qemu_img_version() {
-    qemu-img --version | head -1 | awk '{print $3}' | \
-        sed -e 's/[^0-9\.]//' | awk -F. '{ printf("%d%03d%03d\n", $1,$2,$3); }'
-}
+require 'pathname'
 
-is_readonly() {
-    local DOMAIN=$1
-    local DISK=$2
+require_relative 'opennebula_vm'
+require_relative '../lib/command'
+require_relative '../lib/xmlparser'
 
-    READ_ONLY=$(virsh --connect $LIBVIRT_URI dumpxml $DOMAIN | \
-            $XPATH --stdin --subtree \
-            "//domain/devices/disk[source/@file='$DISK']/readonly")
+include VirtualMachineManagerKVM
+include Command
 
-    [[ "$READ_ONLY" =~ '<readonly/>' ]]
-}
+load_remote_env
 
-get_size_and_format_of_disk_img() {
-    local QEMU_IMG_PATH="$1"
-    local PARAM="$2"
+# ------------------------------------------------------------------------------
+# HELPER FUNCTIONS.
+#   Note input parameters are defined as instance variables
+#     - @deploy_id
+#     - @dst_host
+#     - @src_vm_dir
+#     - @dst_vm_dir
+#     - @shared
+# ------------------------------------------------------------------------------
 
-    if [ -L "$QEMU_IMG_PATH" ]; then
-        TARGET=$(readlink "$QEMU_IMG_PATH")A
-        # symlink to disk.X.snap/base.1
-        if [[ "$TARGET" =~ disk.[0-9]*.snap/base.1  ]]; then
-            echo unknown qcow2-symlink
-            return
-        fi
+# Builds per-VM migration options string from VM template attributes
+#
+# @param action_xml [XMLElement] the OpenNebula action XML containing VM template
+# @return [String] migration options string for per-VM settings
+def build_migrate_opts(action_xml)
+    opts = ''
 
-        # symlink, assume network disk
-        echo unknown network-disk
-        return
-    fi
+    mac = action_xml['/VMM_DRIVER_ACTION_DATA/VM/TEMPLATE/FEATURES/MIGRATE_AUTO_CONVERGE'].strip
 
-    IMG_INFO=$(qemu-img info $PARAM "$QEMU_IMG_PATH" --output json)
+    if !mac.empty?
+        parts = mac.split(',')
 
-    if [ -z "$IMG_INFO" ]; then
-        echo "Failed to get image info for $QEMU_IMG_PATH"
-        exit 1
-    fi
+        opts = "#{opts} --auto-converge --auto-converge-initial #{parts[0]}"
+        opts = "#{opts} --auto-converge-increment #{parts[1]}" if parts[1]
+    end
 
-    SIZE=$(echo $IMG_INFO | sed -nE 's/^.*virtual-size.: ([0-9]+).*/\1/p')
-    FORMAT=$(echo $IMG_INFO | sed -nE 's/^.*format.: "([a-z0-9]+)".*/\1/p')
+    comp = action_xml['/VMM_DRIVER_ACTION_DATA/VM/TEMPLATE/FEATURES/MIGRATE_COMPRESSED'].strip
+    opts = "#{opts} --compressed" if comp == 'YES'
 
-    if [ -z "$SIZE" ] || [ -z "$FORMAT" ]; then
-        echo "Failed to get image $QEMU_IMG_PATH size or format"
-        exit 1
-    fi
+    opts
+end
 
-    echo $SIZE $FORMAT
-}
+# Synchronizes a list of files and directories to the destination host using rsync.
+#
+# @param paths [Array/String] A list of paths to synchronize.
+# @param raise_error [Boolean] If true, raises an exception if rsync fails.
+def rsync_paths(paths, raise_error = true)
+    return if paths.empty?
 
-create_target_disk_img() {
-    local DEST_HOST=$1
-    local QEMU_IMG_PATH="$2"
-    local SIZE="$3"
+    opts  = '-az'
+    paths = paths.join(' ') if paths.class == Array
+    dpath = "#{@dst_host}:#{@dst_vm_dir}/"
 
-    ssh_monitor_and_log "$DEST_HOST" \
-        "qemu-img create -f qcow2 '$QEMU_IMG_PATH' '$SIZE'" \
-        "Failed to create new qcow image for $QEMU_IMG_PATH"
-}
+    tini = Time.now
 
-STDIN=$(cat -)
-DEPLOY_ID=$1
-DEST_HOST=$2
-DISKS=$(virsh --connect $LIBVIRT_URI domblklist "$DEPLOY_ID" \
-    | tail -n+3 | grep -v "^$" | awk '{print $1 "," $2}')
+    rc, _o, e = Command.execute_log("rsync #{opts} #{paths} #{dpath}")
 
+    STDERR.puts "rsync time #{Time.now-tini}s"
 
-unset i j XPATH_ELEMENTS
-while IFS= read -r -d '' element; do
-    XPATH_ELEMENTS[i++]="$element"
-done < <(echo $STDIN| $XPATH \
-            /VMM_DRIVER_ACTION_DATA/DATASTORE/TEMPLATE/SHARED \
-            /VMM_DRIVER_ACTION_DATA/DISK_TARGET_PATH)
+    raise StandardError, "Cannot rsync files: #{e}" if rc != 0 && raise_error
+end
 
-SHARED="${XPATH_ELEMENTS[j++]}"
-VM_DIR="${XPATH_ELEMENTS[j++]}"
+# Cleans up migration artifacts on failure.
+# For non-shared storage, it removes the destination VM directory.
+# For host migrations, it destroys and undefines the transient VM on the destination.
+#
+# @param kvm_vm [KvmDomain] The libvirt domain object.
+# @param error [String] The error message to raise.
+# @param type [Symbol] The type of migration that failed (:host, :ds).
+def cleanup_host(kvm_vm, error, type)
+    if type == :host
+        kvm_vm.destroy @dst_host
+        kvm_vm.undefine @dst_host
+    end
 
-# use "force-share" param for qemu >= 2.10
-[ "$(get_qemu_img_version)" -ge 2010000 ] && QEMU_IMG_PARAM="-U"
+    if !@shared
+        Command.ssh(:host => @dst_host, :cmds => "rm -rf #{@dst_vm_dir}")
+    end
 
-# migration can't be done with domain snapshots, drop them first
-SNAPS=$(monitor_and_log \
-   "virsh --connect $LIBVIRT_URI snapshot-list $DEPLOY_ID --name 2>/dev/null" \
-   "Failed to get snapshots for $DEPLOY_ID")
+    raise StandardError, error
+end
 
-for SNAP in $SNAPS; do
-    exec_and_log \
-        "virsh --connect $LIBVIRT_URI snapshot-delete $DEPLOY_ID --snapshotname $SNAP --metadata" \
-        "Failed to delete snapshot $SNAP from $DEPLOY_ID"
-done
+# Check if the VM includes qcow2 disks with snapshots.
+def qcow2_and_snap?(kvm_vm)
+    kvm_vm.disks.each do |disk|
+        path = disk[1]
 
-# Compact memory
-if [ "x$CLEANUP_MEMORY_ON_START" = "xyes" ]; then
-    ssh_exec_and_log "$DEST_HOST" "sudo -n sysctl vm.drop_caches=3 vm.compact_memory=1 >/dev/null" \
-        "Failed compact memory on $DEST_HOST"
-fi
+        next if path.symlink?
 
-if [ "$SHARED" = "YES" ]; then
-    retry_if "active block job" 3 5 virsh --connect $LIBVIRT_URI migrate \
-        --live $MIGRATE_OPTIONS $DEPLOY_ID $QEMU_PROTOCOL://$DEST_HOST/system
+        qimg = QemuImg.new path
 
-    RC=$?
-else
-    if [[ -z "$DISKS" ]]; then
-        error_message "No disks discovered on the VM"
-        exit 1
-    fi
+        format = qimg['format']
+        snaps  = qimg['snapshots'] && !qimg['snapshots'].empty?
 
-    ssh_monitor_and_log "$DEST_HOST" "mkdir -p '$VM_DIR'" \
-        "Failed to make remote directory $VM_DIR image"
+        return true if format == 'qcow2' && snaps
+    end
 
-    MIGRATE_DISKS=""
+    false
+end
 
-    for DISK_STR in $DISKS; do
+# Check whether a libvirt disk path targets an OpenNebula LVM device.
+def lvm_disk?(path)
+    path.symlink? && path.readlink.to_s.match(%r{^/dev/vg-one})
+end
 
-        DISK_DEV=${DISK_STR/,*/}
-        DISK_PATH=${DISK_STR/*,/}
+# Analyzes the VM's disks and prepares them for migration.
+#
+# It creates placeholder disks on the destination for local storage migrations
+# and determines which files need to be synchronized before and after the migration.
+#
+# Disks are scanned and classified as:
+#   - Regular disks are copied during migration (disks array). A place holder needs
+#     to be created in the destination host
+#
+#   - Readonly disks are copied before starting the migration (pre_sync array).
+#     Read-only files can't be `blockcopy`ed by libvirt. These files are rsync'ed
+#     them and then do a `virsh change-media` to update its path on the
+#     VM's definition.
+#
+#   - Snapshots and other ancialliary files are also copied in the pre_sync phase
+#
+#   - Network disks are assumed to be shared and not copied
+#
+#   - qcow2 disks with system snapshots are rsync after migration to transfer
+#     the snapshots (wiped out during the migration)
+#
+# To allow this post sync phase the VM is paused after migration (--suspend)
+#
+# @param kvm_vm [KvmDomain] The libvirt domain object.
+# @param type [Symbol] The type of migration being performed.
+# @return [Array] An array containing [disks_to_migrate, pre_sync_paths, post_sync_paths, rodisks].
+def prepare_disks(kvm_vm, type)
+    disks     = []
+    rodisks   = []
+    pre_sync  = ["#{@src_vm_dir}/*.xml"]
+    post_sync = []
 
-        read -r SIZE FORMAT <<<"$(get_size_and_format_of_disk_img "$DISK_PATH" "$QEMU_IMG_PARAM")"
+    symlink_cmds = ["set -e; mkdir -p #{@dst_vm_dir}; cd #{@dst_vm_dir};"]
 
-        if [ "$FORMAT" = "raw" ]; then
-            if ! is_readonly $DEPLOY_ID $DISK_PATH; then
-                RAW_DISKS+=" $DISK_PATH"
-                MIGRATE_DISKS+="${MIGRATE_DISKS:+,}${DISK_DEV}"
-            fi
+    kvm_vm.disks.each_with_index do |disk, disk_id|
+        path = disk[1]
 
-            # do initial rsync
-            multiline_exec_and_log "tar -cSf - $DISK_PATH | $SSH $DEST_HOST 'tar xSf - -C / '" \
-                "Failed to rsync disk $DISK_PATH to $DEST_HOST:$DISK_PATH"
+        if !path.symlink? # qcow2 & raw disks, regular files
+            qimg = QemuImg.new path
 
-        elif [ "$FORMAT" = "qcow2" ]; then
-            create_target_disk_img "$DEST_HOST" "$DISK_PATH" "$SIZE"
-            MIGRATE_DISKS+="${MIGRATE_DISKS:+,}${DISK_DEV}"
+            format = qimg['format']
+            size   = qimg['virtual-size']
+            snaps  = qimg['snapshots'] && !qimg['snapshots'].empty?
 
-        elif [ "$FORMAT" = "qcow2-symlink" ]; then
-            # don't create disk, .snap dir will be copied anyway
-            MIGRATE_DISKS+="${MIGRATE_DISKS:+,}${DISK_DEV}"
-
-        elif [ "$FORMAT" = "network-disk" ]; then
-            true # skip
-        fi
-
-        # copy disk snapshots
-        if [ -d "${DISK_PATH}.snap" ] || [ -L "${DISK_PATH}.snap" ]; then
-            multiline_exec_and_log "tar -cSf - $DISK_PATH.snap | $SSH $DEST_HOST 'tar xSf - -C / '" \
-                "Failed to rsync disk snapshot ${DISK_PATH}.snap to $DEST_HOST"
-        fi
-
-        # recreate symlinks
-        if [ -L "$DISK_PATH" ]; then
-            LINK_TARGET=$(readlink $DISK_PATH)
-            ssh_exec_and_log "$DEST_HOST" "[ -L \"$DISK_PATH\" ] || ln -s \"$LINK_TARGET\" \"$DISK_PATH\""
-                "Failed to create symlink $DISK_PATH -> $LINK_TARGET on $DEST_HOST"
-        fi
-    done
-
-
-    # freeze/suspend domain and rsync raw disks again
-    if [ -n "$RAW_DISKS" ]; then
-        if virsh --connect $LIBVIRT_URI domfsfreeze $DEPLOY_ID; then
-            # local domfsthaw for the case migration fails
-            trap "virsh --connect $LIBVIRT_URI domfsthaw $DEPLOY_ID" EXIT
-            FREEZE="yes"
-        else
-            if virsh --connect $LIBVIRT_URI suspend $DEPLOY_ID; then
-                # local resume for the case migration fails
-                trap "virsh --connect $LIBVIRT_URI resume $DEPLOY_ID" EXIT
-                SUSPEND="yes"
+            if format == 'raw' && kvm_vm.readonly?(path)
+                pre_sync << path
+                rodisks  << disk
             else
-                error_message "Could not freeze or suspend the domain"
-                exit 1
-            fi
-        fi
+                disks     << disk
+                post_sync << path if format == 'qcow2' && snaps
 
-        for DISK in $RAW_DISKS; do
-            multiline_exec_and_log "tar -cSf - $DISK | $SSH $DEST_HOST 'tar xSf - -C / '" \
-                "Failed to rsync disk $DISK to $DEST_HOST:$DISK"
-        done
-    fi
+                create_params = {
+                    :host => @dst_host,
+                    :cmds => <<~EOS,
+                        mkdir -p #{path.dirname}
+                        qemu-img create -f #{format} #{path} #{size}
+                    EOS
+                    :emsg => 'Cannot create disk'
+                }
 
-    # Enumerate disks to copy
-    if [ -n "$MIGRATE_DISKS" ]; then
-        DISK_OPTS="--copy-storage-all --migrate-disks ${MIGRATE_DISKS}"
-    fi
+                Command.ssh(create_params) if type == :host
+            end
+        elsif path.to_s.match(%r{disk.[0-9]*.snap/}) # qcow2-symlink
+            disks << disk
+        elsif lvm_disk?(path)
+            disks << disk
+            # else
+            # network-disk, other symlinks are assumed to be network disks
+        end
 
-    retry_if "active block job" 3 5 \
-        virsh --connect $LIBVIRT_URI migrate \
-        --live $MIGRATE_OPTIONS $DEPLOY_ID $QEMU_PROTOCOL://$DEST_HOST/system \
-        $DISK_OPTS
-    RC=$?
+        # Add disk snapshots dir to the list of paths to sync.
+        if (m = path.to_s.match(%r{(disk.[0-9]*.snap)/}))
+            if type == :host
+                pre_sync << Pathname.new("#{@src_vm_dir}/#{m[1]}").cleanpath
+            else # :ds
+                pre_sync << Pathname.new(path.dirname).cleanpath
+            end
+        elsif File.directory?("#{path}.snap") # raw disks with snapshots
+            pre_sync << Pathname.new("#{path}.snap").cleanpath
+        end
 
-    # remote domfsthaw/resume, give it time
-    if [ $RC -eq 0 ]; then
-        if [ "$FREEZE" = "yes" ]; then
-            for I in $(seq 5); do
-                virsh --connect $QEMU_PROTOCOL://$DEST_HOST/system domfsthaw $DEPLOY_ID \
-                    && break
-                sleep 2
-            done
-        elif [ "$SUSPEND" = "yes" ]; then
-            for I in $(seq 5); do
-                virsh --connect $QEMU_PROTOCOL://$DEST_HOST/system resume $DEPLOY_ID \
-                    && break
-                sleep 2
-            done
-        fi
-    fi
-fi
+        # Recreate disk symlinks
+        if (m = path.to_s.match(%r{(/([0-9a-z]*).snap/.*)}))
+            # Persistent disks @ shared DS pointing to image datastore
+            target = path
+            lname = "disk.#{disk_id}"
+        elsif path.symlink?
+            target = path.readlink
+            lname  = path
 
-# cleanup target host in case of error
-if [ $RC -ne 0 ]; then
-    for CLEAN_OP in destroy undefine; do
-        virsh --connect $QEMU_PROTOCOL://$DEST_HOST/system "${CLEAN_OP}" $DEPLOY_ID >/dev/null 2>&1
-    done
+            if lvm_disk?(path)
+                # LVM disks
+                target = "/dev/vg-one-#{@dst_vm_dir.dirname.basename}/#{target.basename}"
+                lname  = @dst_vm_dir + lname.relative_path_from(@src_vm_dir)
 
-    ssh $DEST_HOST "rm -rf $VM_DIR"
-
-    error_message "Could not migrate $DEPLOY_ID to $DEST_HOST"
-    exit $RC
-fi
-
-# Synchronize VM time on background on remote host
-if [ "$SYNC_TIME" = "yes" ]; then
-    SYNC_TIME_CMD=$(cat <<EOF
-(
-    for I in \$(seq 4 -1 1); do
-        if virsh --connect $LIBVIRT_URI --readonly dominfo $DEPLOY_ID; then
-            virsh --connect $LIBVIRT_URI domtime --sync $DEPLOY_ID && exit
-            [ "\$I" -gt 1 ] && sleep 5
+                symlink_cmds << <<~EOS.chomp
+                    rm #{lname}
+                EOS
+            end
+        elsif (m = path.to_s.match(%r{(disk.([0-9]*).snap/.*)}))
+            # Disk snapshots
+            target = m[1]
+            lname  = "disk.#{m[2]}"
         else
-            exit
-        fi
-    done
-) &>/dev/null &
-EOF
-)
-    ssh_exec_and_log_no_error "${DEST_HOST}" \
-        "${SYNC_TIME_CMD}" \
-        "Failed to synchronize VM time"
-fi
+            next
+        end
 
-# Compact memory
-if [ "x$CLEANUP_MEMORY_ON_STOP" = "xyes" ]; then
-    sudo -n sysctl vm.drop_caches=3 vm.compact_memory=1 &>/dev/null &
-fi
+        symlink_cmds << <<~EOS.chomp
+            [ -L "#{lname}" ] || ln -s "#{target}" "#{lname}"
+        EOS
+    end
 
+    Command.ssh(:host => @dst_host, :cmds => symlink_cmds.join("\n"),
+                :emsg => 'Cannot symlink disks')
+
+    [disks, pre_sync, post_sync, rodisks]
+end
+
+# Creates placeholder disk images on the destination datastore.
+#
+# For storage-only migrations, this function creates empty disk images or
+# qcow2 images linked to their backing files on the destination datastore.
+#
+# This allows to control the backing file paths during the migration (--shallow + --reuse-external).
+# If not, blockcopy will create the images with backing files pointing to absolute paths.
+#
+# @param disks [Array] An array of disk information, each element being [dev, path].
+def disk_placeholders(disks)
+    disks.each do |(_dev, path)|
+        next if File.symlink? path
+
+        qimg = QemuImg.new(path.to_s)
+
+        format    = qimg['format']
+        size      = qimg['virtual-size']
+
+        dest_path = (@dst_vm_dir + path.relative_path_from(@src_vm_dir)).cleanpath
+
+        cmds = [
+            'set -e',
+            "mkdir -p #{dest_path.dirname}",
+            "rm -f #{dest_path}"
+        ]
+
+        backing = qimg['backing-filename']
+
+        if format == 'qcow2' && backing && !backing.empty?
+            backing_fmt    = qimg['backing-filename-format']
+            backing_target =
+                if backing.start_with?(@src_vm_dir.to_s)
+                    backing.sub(@src_vm_dir.to_s, @dst_vm_dir.to_s)
+                else
+                    backing
+                end
+
+            create_cmd =  "qemu-img create -f #{format}"
+            create_cmd << " -F #{backing_fmt}" if backing_fmt && !backing_fmt.empty?
+            create_cmd << " -b #{backing_target} #{dest_path}"
+        else
+            create_cmd = "qemu-img create -f #{format} #{dest_path} #{size}"
+        end
+
+        cmds << create_cmd
+
+        Command.ssh(:host => @src_host,
+                    :cmds => cmds.join("\n"),
+                    :emsg => 'Cannot create destination disk')
+    end
+end
+
+# ------------------------------------------------------------------------------
+# Main execution logic
+# ------------------------------------------------------------------------------
+
+begin
+    @deploy_id = ARGV[0]
+    @dst_host  = ARGV[1]
+    @src_host  = ARGV[2]
+    vmid       = ARGV[3]
+
+    action_xml  = XMLElement.new_s(STDIN.read)
+
+    @src_vm_dir = Pathname.new(action_xml['/VMM_DRIVER_ACTION_DATA/DATASTORE/BASE_PATH'])
+                          .cleanpath + vmid
+    @dst_vm_dir = Pathname.new(action_xml['/VMM_DRIVER_ACTION_DATA/DISK_TARGET_PATH']).cleanpath
+    @shared = action_xml['/VMM_DRIVER_ACTION_DATA/DATASTORE/TEMPLATE/SHARED']
+              .casecmp('YES') == 0
+
+    src_path = @src_vm_dir.parent.basename.to_s
+    dst_path = @dst_vm_dir.parent.basename.to_s
+
+    kvm_vm = KvmDomain.new(@deploy_id)
+
+    if src_path != dst_path && qcow2_and_snap?(kvm_vm)
+        raise 'Cannot migrate storage of VMs with qcow2 disks with snapshots'
+    end
+
+    # Migration can't be done with domain snapshots, drop them first
+    kvm_vm.snapshots_delete
+
+    if @src_host != @dst_host
+        migrate_opts = build_migrate_opts(action_xml)
+
+        if @shared
+            # Thin-volume drivers resume only after source storage cleanup.
+            disks = action_xml.elements('/VMM_DRIVER_ACTION_DATA/VM/TEMPLATE/DISK')
+
+            has_thin_lvm = disks.any? do |disk|
+                disk['TM_MAD'] == 'lvm' ||
+                    (src_path == dst_path && disk['TM_MAD'] == 'fs_lvm_ssh' &&
+                     disk['LVM_THIN_ENABLE'].to_s.casecmp('YES').zero?)
+            end
+
+            migrate_opts = "#{migrate_opts} --suspend" if has_thin_lvm
+
+            rc, _out, err = kvm_vm.live_migrate(@dst_host, migrate_opts)
+
+            cleanup_host(kvm_vm, err, :host) if rc != 0
+        else
+            disks, pre_sync, post_sync, _rodisks = prepare_disks(kvm_vm, :host)
+
+            rsync_paths(pre_sync)
+
+            rc, _out, err = kvm_vm.live_migrate_disks(
+                @dst_host,
+                disks.map {|(dev, _path)| dev },
+                migrate_opts
+            )
+
+            cleanup_host(kvm_vm, err, :host) if rc != 0
+
+            rsync_paths(post_sync)
+
+            kvm_vm.resume(@dst_host)
+        end
+    elsif src_path != dst_path
+        disks, pre_sync, post_sync, rodisks = prepare_disks(kvm_vm, :ds)
+
+        rsync_paths(pre_sync)
+
+        disk_placeholders(disks)
+
+        rc, _out, err = kvm_vm.live_blockcopy_disks(disks, rodisks, @src_vm_dir, @dst_vm_dir)
+
+        cleanup_host(kvm_vm, err, :ds) if rc != 0
+
+        rsync_paths(post_sync)
+    else
+        STDERR.puts 'Unsupported migration type'
+        exit(1)
+    end
+
+    # Redefine system snapshots on the destination libvirtd
+    kvm_vm.snapshots_redefine(@dst_host, @dst_vm_dir)
+
+    exit(0) if src_path != dst_path
+
+    # Sync guest time
+    if ENV['SYNC_TIME'].to_s.upcase == 'YES'
+        cmds =<<~EOS
+            (
+              for I in $(seq 4 -1 1); do
+                if #{virsh} --readonly dominfo #{@deploy_id}; then
+                  #{virsh} domtime --sync #{@deploy_id} && exit
+                  [ "\$I" -gt 1 ] && sleep 5
+                else
+                  exit
+                fi
+              done
+            ) &>/dev/null &
+        EOS
+
+        rc, _o, e = Command.ssh(:host => @dst_host, :cmds => cmds, :emsg => '')
+
+        STDERR.puts "Failed to synchronize VM time: #{e}" if rc != 0
+    end
+
+    # Compact memory
+    # rubocop:disable-next Layout/LineLength
+    if ENV['CLEANUP_MEMORY_ON_STOP'].to_s.upcase == 'YES'
+        `(sudo -l | grep -q sysctl) && sudo -n sysctl vm.drop_caches=3 vm.compact_memory=1 &>/dev/null &`
+    end
+rescue StandardError => e
+    STDERR.puts "Error migrating VM #{@deploy_id}: #{e.message}"
+    STDERR.puts e.backtrace.to_s
+    exit(1)
+end

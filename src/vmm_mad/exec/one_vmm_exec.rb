@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -32,14 +32,9 @@ else
     ETC_LOCATION      = ONE_LOCATION + '/etc/'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 $LOAD_PATH << MAD_LOCATION
@@ -47,11 +42,11 @@ $LOAD_PATH << MAD_LOCATION
 require 'VirtualMachineDriver'
 require 'one_vnm'
 require 'one_tm'
+require 'one_datastore_exec'
 require 'getoptlong'
 require 'ssh_stream'
 require 'rexml/document'
-
-require 'pp'
+require 'shellwords'
 
 # VmmAction
 class VmmAction
@@ -129,6 +124,8 @@ class VmmAction
         end
 
         @tm = TransferManagerDriver.new(nil)
+
+        @ds = DatastoreExecDriver.new
     end
 
     # Execute a set of steps defined with
@@ -167,19 +164,18 @@ class VmmAction
 
     # List of xpaths required by the VNM driver actions. TEMPLATE/NIC is
     # also required but added separately to the driver xml
-    XPATH_LIST = %w[
-        ID DEPLOY_ID TEMPLATE/CONTEXT USER_TEMPLATE
-        TEMPLATE/SECURITY_GROUP_RULE
-        HISTORY_RECORDS/HISTORY/HOSTNAME
-        HISTORY_RECORDS/HISTORY/HID
-        HISTORY_RECORDS/HISTORY/DS_ID
-        HISTORY_RECORDS/HISTORY/VM_MAD
+    XPATH_LIST = [
+        'ID', 'DEPLOY_ID', 'TEMPLATE/CONTEXT', 'USER_TEMPLATE', 'TEMPLATE/SECURITY_GROUP_RULE',
+        'TEMPLATE/MIRROR',
+        'HISTORY_RECORDS/HISTORY/HOSTNAME', 'HISTORY_RECORDS/HISTORY/HID',
+        'HISTORY_RECORDS/HISTORY/DS_ID', 'HISTORY_RECORDS/HISTORY/VM_MAD'
     ]
 
     DRIVER_NAMES = {
         :vmm => 'virtualization driver',
         :vnm => 'network driver',
-        :tm  => 'transfer manager driver'
+        :tm  => 'transfer manager driver',
+        :ds  => 'datastore driver'
     }
 
     # Prepares the list of drivers executed on the host and the xml that will
@@ -200,7 +196,7 @@ class VmmAction
             end
         end
 
-        %w[NIC NIC_ALIAS].each do |r|
+        ['NIC', 'NIC_ALIAS', 'PCI'].each do |r|
             vm_template_xml.elements.each("TEMPLATE/#{r}") do |element|
                 vn_mad = element.get_text('VN_MAD').to_s
 
@@ -244,6 +240,7 @@ class VmmAction
                     @id,
                     host,
                     step[:action],
+                    :script_name => step[:script_name],
                     :ssh_stream => ssh,
                     :respond => false,
                     :stdin => stdin,
@@ -260,10 +257,17 @@ class VmmAction
 
                 params = get_parameters(step[:parameters])
 
-                result, info = vnm.do_action(@id, step[:action],
-                                             :parameters => params)
+                result, info = vnm.do_action(@id,
+                                             step[:action],
+                                             :parameters => params,
+                                             :stdin => step[:stdin])
             when :tm
                 result, info = @tm.do_transfer_action(
+                    @id, step[:parameters], step[:stdin]
+                )
+
+            when :ds
+                result, info = @ds.do_datastore_action(
                     @id, step[:parameters], step[:stdin]
                 )
 
@@ -322,11 +326,9 @@ class VmmAction
         else
             path = name.to_s.upcase
         end
-        # rubocop:disable Style/GuardClause
         if (elem = @xml_data.elements[path])
             @data[name] = elem.text
         end
-        # rubocop:enable Style/GuardClause
     end
 
     # Adds a REXML node to a specific xpath
@@ -394,7 +396,7 @@ class ExecDriver < VirtualMachineDriver
         # ----------------------------------------------------------------------
         local_dfile = action.data[:local_dfile]
 
-        if !local_dfile || File.zero?(local_dfile)
+        if !local_dfile || File.empty?(local_dfile)
             send_message(ACTION[:deploy], RESULT[:failure], id,
                          "Cannot open deployment file #{local_dfile}")
             return
@@ -602,25 +604,15 @@ class ExecDriver < VirtualMachineDriver
         post << action.data[:tm_command]
         failed << action.data[:tm_command]
 
+        same_host = action.data[:host] == action.data[:dest_host]
+
         steps = [
             # Execute a pre-migrate TM setup
             {
                 :driver     => :tm,
                 :action     => :tm_premigrate,
                 :parameters => pre.split,
-                :stdin      => action.data[:vm]
-            },
-            # Execute pre-boot networking setup on migrating host
-            {
-                :driver      => :vnm,
-                :action      => :pre,
-                :destination => true
-            },
-            # Migrate the Virtual Machine
-            {
-                :driver     => :vmm,
-                :action     => :migrate,
-                :parameters => [:deploy_id, :dest_host, :host],
+                :stdin      => action.data[:vm],
                 :fail_actions => [
                     {
                         :driver     => :tm,
@@ -630,33 +622,72 @@ class ExecDriver < VirtualMachineDriver
                         :no_fail    => true
                     }
                 ]
-            },
+            }
+        ]
+
+        unless same_host
+            # Execute pre-boot networking setup on migrating host
+            steps << {
+                :driver      => :vnm,
+                :action      => :pre,
+                :destination => true,
+                :fail_actions => [
+                    {
+                        :driver     => :tm,
+                        :action     => :tm_failmigrate,
+                        :parameters => failed.split,
+                        :stdin      => action.data[:vm],
+                        :no_fail    => true
+                    }
+                ]
+            }
+        end
+
+        # Migrate the Virtual Machine
+        steps << {
+            :driver     => :vmm,
+            :action     => :migrate,
+            :parameters => [:deploy_id, :dest_host, :host],
+            :fail_actions => [
+                {
+                    :driver     => :tm,
+                    :action     => :tm_failmigrate,
+                    :parameters => failed.split,
+                    :stdin      => action.data[:vm],
+                    :no_fail    => true
+                }
+            ]
+        }
+
+        unless same_host
             # Execute networking clean up operations
             # NOTE: VM is now in the new host. If we fail from now on, oned will
             # assume that the VM is in the previous host but it is in fact
             # migrated. Log errors will be shown in vm.log
-            {
+            steps << {
                 :driver       => :vnm,
                 :action       => :clean,
                 :parameters   => [:host],
                 :no_fail      => true
-            },
+            }
+
             # Execute post-boot networking setup on migrating host
-            {
+            steps << {
                 :driver       => :vnm,
                 :action       => :post,
                 :parameters   => [:deploy_id, :host],
                 :destination  => true,
                 :no_fail      => true
-            },
-            {
-                :driver     => :tm,
-                :action     => :tm_postmigrate,
-                :parameters => post.split,
-                :stdin      => action.data[:vm],
-                :no_fail    => true
             }
-        ]
+        end
+
+        steps << {
+            :driver     => :tm,
+            :action     => :tm_postmigrate,
+            :parameters => post.split,
+            :stdin      => action.data[:vm],
+            :no_fail    => true
+        }
 
         action.run(steps)
     end
@@ -800,18 +831,29 @@ class ExecDriver < VirtualMachineDriver
     def snapshot_revert(id, drv_message)
         xml_data = decode(drv_message)
 
-        host      = xml_data.elements['HOST'].text
-        deploy_id = xml_data.elements['DEPLOY_ID'].text
-
         snap_id_xpath = "VM/TEMPLATE/SNAPSHOT[ACTIVE='YES']/HYPERVISOR_ID"
         snapshot_name = xml_data.elements[snap_id_xpath].text
 
-        do_action("#{deploy_id} #{snapshot_name}",
-                  id,
-                  host,
-                  ACTION[:snapshot_revert],
-                  :script_name => 'snapshot_revert',
-                  :stdin => xml_data.to_s)
+        action = VmmAction.new(self, id, :snapshot_revert, drv_message)
+
+        steps = [
+            # Run the snapshot_revert action script
+            {
+                :driver       => :vmm,
+                :action       => ACTION[:snapshot_revert],
+                :script_name  => 'snapshot_revert',
+                :parameters   => [:deploy_id, snapshot_name]
+            },
+            # Execute post-boot networking setup
+            {
+                :driver       => :vnm,
+                :action       => :post,
+                :skip         => ['elastic'],
+                :parameters   => [:deploy_id, :host]
+            }
+        ]
+
+        action.run(steps)
     end
 
     #
@@ -965,10 +1007,11 @@ class ExecDriver < VirtualMachineDriver
         target_device = target_device.text if target_device
 
         nic_alias = false
-        external = false
 
         if xml_data.elements["VM/TEMPLATE/NIC[ATTACH='YES']"]
             base_tmpl = "VM/TEMPLATE/NIC[ATTACH='YES']"
+        elsif xml_data.elements["VM/TEMPLATE/PCI[ATTACH='YES']"]
+            base_tmpl = "VM/TEMPLATE/PCI[ATTACH='YES']"
         else
             base_tmpl = "VM/TEMPLATE/NIC_ALIAS[ATTACH='YES']"
             nic_alias = true
@@ -980,14 +1023,10 @@ class ExecDriver < VirtualMachineDriver
             target = xml_data.elements["#{base_tmpl}/TARGET"]
             vn_mad = xml_data.elements["#{base_tmpl}/VN_MAD"]
 
-            external = xml_data.elements["#{base_tmpl}/EXTERNAL"]
-
-            source = source.text.strip
-            mac    = mac.text.strip
-            target = target.text.strip
-            vn_mad = vn_mad.text.strip
-
-            external = !external.nil? || vn_mad == 'elastic'
+            source = source.text.strip if source
+            mac    = mac.text.strip if mac
+            target = target.text.strip if target
+            vn_mad = vn_mad.text.strip if vn_mad
         rescue StandardError
             send_message(action, RESULT[:failure], id,
                          'Missing VN_MAD, BRIDGE, TARGET or MAC in VM NIC')
@@ -1030,7 +1069,7 @@ class ExecDriver < VirtualMachineDriver
                     ]
                 }
             ]
-        elsif nic_alias && external
+        elsif nic_alias
             steps = [
                 # Execute pre-attach networking setup
                 {
@@ -1051,7 +1090,14 @@ class ExecDriver < VirtualMachineDriver
         steps << {
             :driver     => :vmm,
             :action     => :prereconfigure,
-            :parameters => [:deploy_id, target_device]
+            :parameters => [:deploy_id, target_device],
+            :fail_actions => [
+                {
+                    :driver     => :vmm,
+                    :action     => :detach_nic,
+                    :parameters => [:deploy_id, mac]
+                }
+            ]
         }
 
         if tm_command && !tm_command.empty?
@@ -1088,10 +1134,11 @@ class ExecDriver < VirtualMachineDriver
         target_device = target_device.text if target_device
 
         nic_alias = false
-        external = false
 
         if xml_data.elements["VM/TEMPLATE/NIC[ATTACH='YES']"]
             base_tmpl = "VM/TEMPLATE/NIC[ATTACH='YES']"
+        elsif xml_data.elements["VM/TEMPLATE/PCI[ATTACH='YES']"]
+            base_tmpl = "VM/TEMPLATE/PCI[ATTACH='YES']"
         else
             base_tmpl = "VM/TEMPLATE/NIC_ALIAS[ATTACH='YES']"
             nic_alias = true
@@ -1100,11 +1147,6 @@ class ExecDriver < VirtualMachineDriver
         begin
             mac = xml_data.elements["#{base_tmpl}/MAC"]
             mac = mac.text.strip
-
-            external = xml_data.elements["#{base_tmpl}/EXTERNAL"]
-            vn_mad   = xml_data.elements["#{base_tmpl}/VN_MAD"].text.strip
-
-            external = !external.nil? || vn_mad == 'elastic'
         rescue StandardError
             send_message(action, RESULT[:failure], id,
                          "Error in #{ACTION[:detach_nic]}, MAC needed in NIC")
@@ -1128,7 +1170,7 @@ class ExecDriver < VirtualMachineDriver
                     :parameters   => [:host]
                 }
             ]
-        elsif nic_alias && external
+        elsif nic_alias
             steps = [
                 # Clean networking setup
                 {
@@ -1174,11 +1216,17 @@ class ExecDriver < VirtualMachineDriver
         # Check that live snapshot is supported
         vmm_driver_path = 'VM/HISTORY_RECORDS/HISTORY/VM_MAD'
         tm_driver_path  = "VM/TEMPLATE/DISK[DISK_SNAPSHOT_ACTIVE='YES']/TM_MAD"
+        lvm_thin_enabled_path = "VM/TEMPLATE/DISK[DISK_SNAPSHOT_ACTIVE='YES']/LVM_THIN_ENABLE"
 
         vmm_driver = ensure_xpath(xml_data, id, action,
                                   vmm_driver_path) || return
         tm_driver  = ensure_xpath(xml_data, id, action,
                                   tm_driver_path) || return
+        lvm_thin_enable = xml_data.elements[lvm_thin_enabled_path]&.text&.strip
+
+        if tm_driver == 'fs_lvm_ssh' && lvm_thin_enable&.downcase == 'yes'
+            tm_driver = 'lvm_thin'
+        end
 
         if !LIVE_DISK_SNAPSHOTS.include?("#{vmm_driver}-#{tm_driver}")
             send_message(action, RESULT[:failure], id,
@@ -1286,6 +1334,170 @@ class ExecDriver < VirtualMachineDriver
                   :stdin => xml_data.to_s)
     end
 
+    def backup(id, drv_message)
+        aname    = ACTION[:backup]
+        xml_data = decode(drv_message)
+
+        action   = VmmAction.new(self, id, :backup, drv_message)
+
+        tm_command = ensure_xpath(xml_data, id, aname, 'TM_COMMAND') || return
+        bck_mad    = ensure_xpath(xml_data, id, aname,
+                                  'DATASTORE/DS_MAD') || return
+
+        pre_tm  = tm_command.split
+        post_tm = pre_tm.clone
+
+        pre_tm[0]  = "PRE#{pre_tm[0]}"
+        post_tm[0] = "POST#{post_tm[0]}"
+        pre_name   = :prebackup
+        post_name  = :postbackup
+
+        state = xml_data.elements['/VMM_DRIVER_ACTION_DATA/VM/LCM_STATE'].text
+
+        if state == '69'
+            pre_tm[0]  = "#{pre_tm[0]}_LIVE"
+            post_tm[0] = "#{post_tm[0]}_LIVE"
+
+            pre_name   = :prebackup_live
+            post_name  = :postbackup_live
+        end
+
+        ds_command = ['BACKUP', bck_mad].concat(pre_tm[2..-1])
+
+        vm_xml = xml_data.elements['/VMM_DRIVER_ACTION_DATA/VM']
+
+        failure_vm_xml = REXML::Document.new(vm_xml.to_s).root
+        failure_vm_xml.add_element('BACKUP_RESULT').text = 'FAILURE'
+
+        success_cleanup_steps = [
+            # Cleanup backup and tmp files
+            {
+                :driver     => :tm,
+                :action     => post_name,
+                :parameters => post_tm,
+                :stdin      => vm_xml
+            }
+        ]
+
+        failure_cleanup_steps = [
+            # Cleanup backup and tmp files
+            {
+                :driver     => :tm,
+                :action     => post_name,
+                :parameters => post_tm,
+                :stdin      => failure_vm_xml
+            }
+        ]
+
+        # Backup operation steps
+        # TODO: failover steps
+        steps = [
+            # Generate backup files for VM disks
+            {
+                :driver       => :tm,
+                :action       => pre_name,
+                :parameters   => pre_tm,
+                :stdin        => vm_xml,
+                :fail_actions => failure_cleanup_steps
+            },
+            # Upload backup files to repo
+            {
+                :driver       => :ds,
+                :action       => :backup,
+                :parameters   => ds_command,
+                :stdin        => <<~EOF,
+                    <DS_DRIVER_ACTION_DATA>
+                      #{xml_data.elements['DATASTORE']}
+                      #{vm_xml}
+                    </DS_DRIVER_ACTION_DATA>
+                EOF
+                :fail_actions => failure_cleanup_steps
+            }
+        ] + success_cleanup_steps
+
+        action.run(steps)
+    end
+
+    def backup_cancel(id, drv_message)
+        aname    = ACTION[:backup_cancel]
+        xml_data = decode(drv_message)
+
+        action = VmmAction.new(self, id, :backup_cancel, drv_message)
+
+        tm_command = ensure_xpath(xml_data, id, aname, 'TM_COMMAND') || return
+        bck_mad    = ensure_xpath(xml_data, id, aname, 'DATASTORE/DS_MAD') || return
+
+        tm = tm_command.split
+
+        ds_command = ['BACKUP_CANCEL', bck_mad].concat(tm[2..-1])
+        vm_xml = xml_data.elements['/VMM_DRIVER_ACTION_DATA/VM']
+
+        # Backup cancel operation steps
+        steps = [
+            {
+                :driver     => :ds,
+                :action     => :backup_cancel,
+                :parameters => ds_command,
+                :stdin      => vm_xml
+            }
+        ]
+
+        action.run(steps)
+    end
+
+    #
+    # UPDATENIC action, update network parameters
+    #
+    def update_nic(id, drv_message)
+        xml_data = decode(drv_message)
+        vn_id    = xml_data.elements['VIRTUAL_NETWORK_ID'].text
+
+        action = VmmAction.new(self, id, :update_nic, drv_message)
+
+        steps = [
+            # Execute update networking action
+            {
+                :driver       => :vnm,
+                :action       => :update_nic,
+                :parameters   => [:deploy_id, vn_id],
+                :stdin        => Base64.encode64(xml_data.elements['VM'].to_s)
+            }
+        ]
+
+        action.run(steps, vn_id)
+    end
+
+    def exec(id, drv_message)
+        xml_data = decode(drv_message)
+
+        host = xml_data.elements['HOST'].text
+
+        cmd = xml_data.elements['VM/TEMPLATE/QEMU_GA_EXEC/COMMAND'].text
+        cmd_stdin = xml_data.elements['VM/TEMPLATE/QEMU_GA_EXEC/STDIN'].text
+        params = [id, host, Shellwords.escape(cmd), cmd_stdin].join(' ')
+
+        do_action(params,
+                  id,
+                  host,
+                  ACTION[:exec],
+                  :script_name => 'exec',
+                  :stdin => xml_data.to_s,
+                  :no_extra_params => true)
+    end
+
+    def exec_cancel(id, drv_message)
+        xml_data = decode(drv_message)
+
+        host = xml_data.elements['HOST'].text
+
+        do_action('',
+                  id,
+                  host,
+                  ACTION[:exec_cancel],
+                  :script_name => 'exec_cancel',
+                  :stdin => xml_data.to_s)
+    end
+
     private
 
     def ensure_xpath(xml_data, id, action, xpath)
@@ -1309,33 +1521,6 @@ class ExecDriver < VirtualMachineDriver
         }
 
         steps = [reboot_step]
-
-        if @hypervisor == 'lxd'
-            steps += [
-                {
-                    :driver     => :vnm,
-                    :action     => :clean,
-                    :parameters => [:host]
-                },
-                {
-                    :driver   => :vnm,
-                    :action   => :pre
-                },
-                reboot_step,
-                {
-                    :driver       => :vnm,
-                    :action       => :post,
-                    :parameters   => [:deploy_info, :host],
-                    :fail_actions => [
-                        {
-                            :driver     => :vmm,
-                            :action     => :cancel,
-                            :parameters => [:deploy_info, :host]
-                        }
-                    ]
-                }
-            ]
-        end
 
         action.run(steps)
     end

@@ -5,14 +5,15 @@ module OneDBFsck
     def check_network_cluster
         cluster = @data_cluster
 
-        @fixes_host_cluster = {}
+        @fixes_vnet_cluster = {}
 
         @db.fetch('SELECT oid,body FROM network_pool') do |row|
-            doc = nokogiri_doc(row[:body])
+            doc = nokogiri_doc(row[:body], 'network_pool')
 
             doc.root.xpath('CLUSTERS/ID').each do |e|
                 cluster_id    = e.text.to_i
                 cluster_entry = cluster[cluster_id]
+                vnet_id       = row[:oid]
 
                 if cluster_entry.nil?
                     e.remove
@@ -20,9 +21,22 @@ module OneDBFsck
                     log_error("VNet #{row[:oid]} is in cluster " \
                               "#{cluster_id}, but it does not exist")
 
-                    @fixes_host_cluster[row[:oid]] = { :body => doc.root.to_s }
+                    @db.fetch('SELECT cid FROM cluster_network_relation where ' \
+                              "oid=#{vnet_id}") do |row2|
+                        clusters = doc.root.at_xpath('CLUSTERS').children
+
+                        if clusters.find {|n| n.text == row2[:cid].to_s }.nil?
+                            cluster_e = doc.create_element('ID')
+
+                            doc.root.at_xpath('CLUSTERS').add_child(cluster_e).content = row2[:cid]
+                        end
+
+                        cluster[row2[:cid]][:vnets] << vnet_id
+                    end
+
+                    @fixes_vnet_cluster[row[:oid]] = doc.root.to_s
                 else
-                    cluster_entry[:vnets] << row[:oid]
+                    cluster_entry[:vnets] << vnet_id
                 end
             end
         end
@@ -33,17 +47,16 @@ module OneDBFsck
         @fixes_network = {}
 
         @db[:network_pool].each do |row|
-            doc = nokogiri_doc(row[:body])
+            doc = nokogiri_doc(row[:body], 'network_pool')
             oid = row[:oid]
 
-            used_leases   = doc.root.at_xpath('USED_LEASES').text.to_i
-            counter_no_ar = counters[:vnet][row[:oid]][:no_ar_leases]
-            ar_leases     = counters[:vnet][row[:oid]][:ar_leases]
+            check_ugid(doc)
 
-            error, new_used_leases = check_ar_leases(oid,
-                                                     doc,
-                                                     ar_leases,
-                                                     counter_no_ar)
+            used_leases   = doc.root.at_xpath('USED_LEASES').text.to_i
+            vnet_counters = counters[:vnet][oid]
+            counter_no_ar = vnet_counters[:no_ar_leases]
+
+            error, new_used_leases = check_ar_leases(oid, doc, vnet_counters)
 
             if new_used_leases != used_leases
                 log_error("VNet #{oid} has #{used_leases} used leases, " \
@@ -62,34 +75,111 @@ module OneDBFsck
 
             error = check_vn_mad(doc, oid, error)
 
+            error ||= fix_permissions('VNET', row[:oid], doc)
+
             @fixes_network[oid] = doc.root.to_s if error
+        end
+    end
+
+    # Check Global MAC address space
+    def check_global_mac_space
+        return unless @mac_global_space
+
+        @fixes_global_mac = nil
+        assigned_macs = {}
+
+        @db.fetch('SELECT oid, body FROM network_pool') do |row|
+            doc = nokogiri_doc(row[:body], 'network_pool')
+            vnet_id = row[:oid]
+
+            doc.root.xpath('AR_POOL/AR').each do |ar|
+                next if ar.at_xpath('PARENT_NETWORK_AR_ID')
+                next if ar.at_xpath('SHARED')&.text == 'YES'
+
+                mac_s = ar.at_xpath('MAC')&.text
+                next if mac_s.nil? || mac_s.empty?
+
+                mac_i = mac_s_to_i(mac_s)
+                gmac_id = (mac_i >> 20) & 0xFFFFF
+
+                if assigned_macs.key?(gmac_id)
+                    other = assigned_macs[gmac_id]
+
+                    log_error("Global MAC conflict: VNet #{vnet_id} AR " \
+                              "#{ar.at_xpath('AR_ID').text} and VNet " \
+                              "#{other[:vnet_id]} AR #{other[:ar_id]} use the same " \
+                              "global MAC ID #{gmac_id}", false)
+                else
+                    assigned_macs[gmac_id] = {
+                        :vnet_id => vnet_id,
+                        :ar_id   => ar.at_xpath('AR_ID').text,
+                        :mac_s   => mac_s
+                    }
+                end
+            end
+        end
+
+        # MAC_GLOBAL_SIZE = 1u << 20
+        size = 1048576
+
+        new_map = '0' * size
+        assigned_macs.each_key do |id|
+            new_map[size - 1 - id] = '1'
+        end
+
+        # Optimization: Trim leading zeros
+        new_map.sub!(/^0+/, '')
+        new_map = '0' if new_map.empty?
+
+        map_encoded = Base64.strict_encode64(Zlib::Deflate.deflate(new_map))
+
+        row = @db[:network_vlan_bitmap].where(:id => 1).first
+
+        if row.nil?
+            log_error('Global MAC bitmap (id=1) is missing')
+
+            @fixes_global_mac = { :op => :insert, :map => map_encoded }
+            return
+        end
+
+        old_map_encoded = row[:map]
+
+        begin
+            old_map = Zlib::Inflate.inflate(Base64.decode64(old_map_encoded))
+            old_map.sub!(/^0+/, '')
+            old_map = '0' if old_map.empty?
+        rescue
+            log_error('Global MAC bitmap (id=1) is corrupted')
+            @fixes_global_mac = { :op => :update, :map => map_encoded }
+            return
+        end
+
+        if old_map != new_map
+            log_error('Global MAC bitmap (id=1) is inconsistent')
+            @fixes_global_mac = { :op => :update, :map => map_encoded }
+        end
+    end
+
+    # Fix Global MAC address space
+    def fix_global_mac_space
+        return if @fixes_global_mac.nil?
+
+        @db.transaction do
+            if @fixes_global_mac[:op] == :insert
+                @db[:network_vlan_bitmap].insert(:id => 1,
+                                                 :map => @fixes_global_mac[:map])
+            else
+                @db[:network_vlan_bitmap].where(:id => 1)
+                                         .update(:map => @fixes_global_mac[:map])
+            end
         end
     end
 
     # Fix network cluster
     def fix_network_cluster
         @db.transaction do
-            @fixes_host_cluster.each do |id, entry|
-                body = entry[:body]
-
-                @db.fetch('SELECT cid FROM cluster_network_relation where ' \
-                          "oid=#{id}") do |row|
-                    doc      = nokogiri_doc(body)
-                    clusters = doc.root.at_xpath('CLUSTERS').children
-
-                    if clusters.find {|n| n.text == row[:cid].to_s }.nil?
-                        cluster_e = doc.create_element('ID')
-
-                        doc.root.at_xpath('CLUSTERS')
-                           .add_child(cluster_e).content = row[:cid]
-                    end
-
-                    @data_cluster[row[:cid]][:vnets] << id
-
-                    body = doc.root.to_s
-
-                    @db[:network_pool].where(:oid => id).update(:body => body)
-                end
+            @fixes_vnet_cluster.each do |id, body|
+                @db[:network_pool].where(:oid => id).update(:body => body)
             end
         end
     end
@@ -106,17 +196,29 @@ module OneDBFsck
     # Init vnet counters
     def init_network_counters
         @db.fetch('SELECT oid,body FROM network_pool') do |row|
-            doc = nokogiri_doc(row[:body])
+            doc = nokogiri_doc(row[:body], 'network_pool')
 
-            ar_leases = {}
+            ar_leases        = {}
+            shared_ar_leases = {}
 
-            doc.root.xpath('AR_POOL/AR/AR_ID').each do |ar_id|
-                ar_leases[ar_id.text.to_i] = {}
+            doc.root.xpath('AR_POOL/AR').each do |ar|
+                id = ar.at_xpath('AR_ID')&.text
+                next if id.nil?
+
+                ar_id = id.to_i
+                ar_leases[ar_id] = {}
+                next unless ar.at_xpath('SHARED')&.text == 'YES'
+
+                shared_ar_leases[ar_id] = {
+                    :attribute => ar.at_xpath('TYPE')&.text == 'IP4' ? 'IP' : 'IP6',
+                    :leases    => []
+                }
             end
 
             counters[:vnet][row[:oid]] = {
-                :ar_leases      => ar_leases,
-                :no_ar_leases   => {}
+                :ar_leases        => ar_leases,
+                :shared_ar_leases => shared_ar_leases,
+                :no_ar_leases     => {}
             }
         end
     end
@@ -126,7 +228,7 @@ module OneDBFsck
         query = 'SELECT oid,body,pid FROM network_pool WHERE pid<>-1'
 
         @db.fetch(query) do |row|
-            doc = nokogiri_doc(row[:body])
+            doc = nokogiri_doc(row[:body], 'network_pool')
 
             parent_vnet = doc.root.at_xpath('PARENT_NETWORK_ID').text.to_i
 
@@ -268,7 +370,7 @@ module OneDBFsck
 
         type = address_range.at_xpath('TYPE').text
 
-        if %w[IP6 IP4_6].include? type
+        if ['IP6', 'IP4_6'].include? type
             ipv6[:link_prefix] = 0xfe80000000000000
         end
 
@@ -333,23 +435,26 @@ module OneDBFsck
     #
     # @param oid           [Integer]     VNet ID
     # @param doc           [XML element] XML document with all the information
-    # @param ar_leasses    [Array]       Address range leases to check
-    # @param counter_no_ar [Array]       Counters for no address range info
+    # @param vnet_counters [Hash]       Lease counters for the virtual network
     #
     # @return              [Boolean/Interger] error if any, number leases used
-    def check_ar_leases(oid, doc, ar_leases, counter_no_ar)
+    def check_ar_leases(oid, doc, vnet_counters)
         new_used_leases = 0
         error           = false
 
-        ar_leases.each do |ar_id, counter_ar|
+        vnet_counters[:ar_leases].each do |ar_id, counter_ar|
             net_ar = doc.root.at_xpath("AR_POOL/AR[AR_ID=#{ar_id}]")
 
-            if net_ar.nil?
-                # TODO: shouldn't happen?
+            shared_ar = vnet_counters[:shared_ar_leases][ar_id]
+            if shared_ar
+                changed, used = check_shared_ar_leases(oid, ar_id, net_ar, shared_ar)
+                new_used_leases += used
+                error ||= changed
+                next
             end
 
             # MAC
-            first_mac = mac_s_to_i(net_ar.at_xpath('MAC').text)
+            first_mac = mac_s_to_i(net_ar.at_xpath('MAC')&.text)
 
             # IP
             unless net_ar.at_xpath('IP').nil?
@@ -382,13 +487,13 @@ module OneDBFsck
 
             ids      = { :o => oid, :ar => ar_id }
             addrs    = { :mac => first_mac, :ip => first_ip, :ipv6 => ipv6 }
-            counters = { :ar => counter_ar, :no_ar => counter_no_ar }
+            counters = { :ar => counter_ar, :no_ar => vnet_counters[:no_ar_leases] }
 
-            error, new_leases = calculate_new_leases(leases,
-                                                     ids,
-                                                     addrs,
-                                                     counters,
-                                                     error)
+            error, new_leases, removed_leases = calculate_new_leases(leases,
+                                                                     ids,
+                                                                     addrs,
+                                                                     counters,
+                                                                     error)
 
             counter_ar.each do |mac, counter_lease|
                 next if mac.nil?
@@ -416,9 +521,57 @@ module OneDBFsck
             unless new_leases.empty?
                 add_cdata(net_ar, 'ALLOCATED', " #{new_leases.join(' ')}")
             end
+
+            next if removed_leases.empty?
+
+            removed = removed_leases.join(',')
+            doc.xpath("VNET/UPDATED_VMS/ID[contains('#{removed}',.)]").remove
+            doc.xpath("VNET/OUTDATED_VMS/ID[contains('#{removed}',.)]").remove
+            doc.xpath("VNET/UPDATING_VMS/ID[contains('#{removed}',.)]").remove
+            doc.xpath("VNET/ERROR_VMS/ID[contains('#{removed}',.)]").remove
         end
 
         [error, new_used_leases]
+    end
+
+    # Shared ARs store one lease per address index and owner. NIC MACs are
+    # generated independently of the address index.
+    def check_shared_ar_leases(oid, ar_id, net_ar, shared_ar)
+        allocated = net_ar.at_xpath('ALLOCATED')
+        stored = allocated&.text.to_s.scan(/(\d+) (\d+)/)
+                          .map {|index, owner| [index.to_i, owner.to_i] }
+        used = stored.map(&:first).uniq.size
+        size = net_ar.at_xpath('SIZE').text.to_i
+        range = "VNet #{oid} AR #{ar_id}"
+
+        attribute = shared_ar[:attribute]
+        family = attribute == 'IP' ? Socket::AF_INET : Socket::AF_INET6
+        first_ip = IPAddr.new(net_ar.at_xpath(attribute)&.text.to_s, family).to_i
+
+        leases = stored.select {|index, owner| index < size && owner == (VM_BIN | HOLD) }.to_set
+
+        shared_ar[:leases].each do |owner, ip|
+            address = IPAddr.new(ip.to_s, family).to_i
+            index = address - first_ip
+
+            unless index.between?(0, size - 1) && (address >> 32) == (first_ip >> 32)
+                log_error("#{range} has a shared lease address outside the range: #{ip}", false)
+                return [false, used]
+            end
+
+            leases.add([index, owner])
+        end
+
+        return [false, used] if leases.size == stored.size && leases == stored.to_set
+
+        log_error("#{range} has inconsistent shared leases")
+        allocated&.remove
+        add_cdata(net_ar, 'ALLOCATED', " #{leases.sort.join(' ')}") unless leases.empty?
+
+        [true, leases.map(&:first).uniq.size]
+    rescue IPAddr::Error
+        log_error("#{range} has an invalid shared lease address", false)
+        [false, used]
     end
 
     # Fix paramters of the lease
@@ -463,6 +616,7 @@ module OneDBFsck
     # @return         [Boolean/Leases] The current value of error and new leases
     def calculate_new_leases(leases, ids, addrs, counters, error)
         new_leases = []
+        removed_leases = []
 
         leases.each do |lease_str|
             index        = lease_str[0].to_i
@@ -495,6 +649,8 @@ module OneDBFsck
 
             if counter_lease.nil?
                 if lease[:vm] != HOLD
+                    removed_leases << lease_oid
+
                     log_error("VNet #{ids[:o]} AR #{ids[:ar]} has " \
                               "leased #{lease_to_s(lease)} to #{lease_obj} " \
                               "#{lease_oid}, but it is actually free")
@@ -506,7 +662,7 @@ module OneDBFsck
             else
                 new_leases << lease_str
 
-                next if counter_lease == lease
+                next if counter_lease == lease || counter_lease[:reported]
 
                 # Things that can be fixed
                 if counter_lease[:vm]      != lease[:vm] ||
@@ -546,7 +702,7 @@ module OneDBFsck
             end
         end
 
-        [error, new_leases]
+        [error, new_leases, removed_leases]
     end
 
 end

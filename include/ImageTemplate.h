@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -25,11 +25,9 @@
 class ImageTemplate : public Template
 {
 public:
-    ImageTemplate() : Template(true,'=',"TEMPLATE"){};
+    ImageTemplate() : Template(true, '=', "TEMPLATE") {};
 
-    ImageTemplate(const Template& tmpl):Template(tmpl){};
-
-    ~ImageTemplate(){};
+    ImageTemplate(const Template& tmpl):Template(tmpl) {};
 
     bool is_saving()
     {
@@ -45,20 +43,25 @@ public:
         replace("SAVE_AS_HOT", "YES");
     }
 
+    void clear_saving()
+    {
+        erase("SAVE_AS_HOT");
+    }
+
     // -------------------------------------------------------------------------
     // Restricted attributes interface implementation
     // -------------------------------------------------------------------------
-    virtual bool check_restricted(std::string& rs_attr, const Template* base)
+    bool check_restricted(std::string& rs_attr, const Template* base, bool append) override
     {
-        return Template::check_restricted(rs_attr, base, restricted);
+        return Template::check_restricted(rs_attr, base, restricted, append);
     }
 
-    virtual bool check_restricted(std::string& rs_attr)
+    bool check_restricted(std::string& rs_attr) override
     {
         return Template::check_restricted(rs_attr, restricted);
     }
 
-    static void parse_restricted(std::vector<const SingleAttribute *>& ra)
+    static void parse_restricted(const std::vector<const SingleAttribute *>& ra)
     {
         Template::parse_restricted(ra, restricted);
     }
@@ -66,17 +69,17 @@ public:
     // -------------------------------------------------------------------------
     // Encrypted attributes interface implementation
     // -------------------------------------------------------------------------
-    virtual void encrypt(const std::string& one_key)
+    void encrypt(const std::string& one_key) override
     {
         Template::encrypt(one_key, encrypted);
     }
 
-    virtual void decrypt(const std::string& one_key)
+    void decrypt(const std::string& one_key) override
     {
         Template::decrypt(one_key, encrypted);
     }
 
-    static void parse_encrypted(std::vector<const SingleAttribute *>& ea)
+    static void parse_encrypted(const std::vector<const SingleAttribute *>& ea)
     {
         Template::parse_encrypted(ea, encrypted);
     }

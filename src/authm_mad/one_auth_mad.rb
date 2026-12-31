@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -28,18 +28,13 @@ else
     ETC_LOCATION      = ONE_LOCATION + '/etc/'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 
-require 'scripts_common'
+require 'DriverLogger'
 require 'OpenNebulaDriver'
 require 'getoptlong'
 require 'shellwords'
@@ -110,11 +105,12 @@ class AuthDriver < OpenNebulaDriver
     # @param [String] id of the user, "-1" if not in defined in OpenNebula
     # @param [String] driver to be used
     # @param [Strgin] user filed of the auth string
-    # @param [String] password of the user registered in OpenNebula "-" if none
+    # @param [String] password of the user registered in OpenNebula, "-" if none
     # @param [String] secret filed of the auth string
     def authN(request_id, user_id, driver, user, password, secret)
+        password = '' if password == '-'
 
-        #OpenNebula.log_debug("authN: #{request_id} #{user_id} #{driver} #{password} #{secret}")
+        #OpenNebula::DriverLogger.log_debug("authN: #{request_id} #{user_id} #{driver} #{password} #{secret}")
 
         unless @authN_protocols.include?(driver)
             return send_message(
@@ -123,6 +119,8 @@ class AuthDriver < OpenNebulaDriver
                 request_id,
                 "Authentication driver '#{driver}' not available")
         end
+
+        secret = Base64.decode64(secret)
 
         #build path for the auth action
         #/var/lib/one/remotes/auth/<driver>/authenticate
@@ -159,7 +157,7 @@ class AuthDriver < OpenNebulaDriver
 
         requests.flatten!
 
-        #OpenNebula.log_debug("authZ: #{request_id} #{user_id} #{requests}")
+        #OpenNebula::DriverLogger.log_debug("authZ: #{request_id} #{user_id} #{requests}")
 
         if @authZ_cmd == nil
             if requests[-1] == "1"

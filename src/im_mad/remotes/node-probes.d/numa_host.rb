@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -93,6 +93,8 @@ end
 # Get information for each NUMA node.
 # ------------------------------------------------------------------------------
 nodes = {}
+
+exit 0 unless Dir.exist? NUMA::NODE_PATH
 
 Dir.foreach(NUMA::NODE_PATH) do |node|
     /node(?<node_id>\d+)/ =~ node

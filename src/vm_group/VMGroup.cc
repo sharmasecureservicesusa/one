@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -18,6 +18,9 @@
 #include "VMGroupRole.h"
 #include "VMGroupRule.h"
 #include "OneDB.h"
+#include "Nebula.h"
+#include "VirtualMachinePool.h"
+#include "VirtualMachine.h"
 
 using namespace std;
 
@@ -28,7 +31,7 @@ using namespace std;
 /* -------------------------------------------------------------------------- */
 
 VMGroup::VMGroup(int _uid, int _gid, const string& _uname, const string& _gname,
-        int _umask, unique_ptr<Template> group_template):
+                 int _umask, unique_ptr<Template> group_template):
     PoolObjectSQL(-1, VMGROUP, "", _uid, _gid, _uname, _gname, one_db::vm_group_table)
 {
     if (group_template)
@@ -55,7 +58,7 @@ string& VMGroup::to_xml(string& xml) const
     string lock_str;
 
     oss <<
-    "<VM_GROUP>"    <<
+        "<VM_GROUP>"    <<
         "<ID>"      << oid      << "</ID>"     <<
         "<UID>"     << uid      << "</UID>"    <<
         "<GID>"     << gid      << "</GID>"    <<
@@ -64,9 +67,9 @@ string& VMGroup::to_xml(string& xml) const
         "<NAME>"    << name     << "</NAME>"   <<
         perms_to_xml(perms_xml)                <<
         lock_db_to_xml(lock_str)               <<
-        roles.to_xml(roles_xml)                <<
+        _roles.to_xml(roles_xml)               <<
         obj_template->to_xml(template_xml)     <<
-    "</VM_GROUP>";
+        "</VM_GROUP>";
 
     xml = oss.str();
 
@@ -87,8 +90,8 @@ int VMGroup::from_xml(const string &xml_str)
     rc += xpath(oid,    "/VM_GROUP/ID",   -1);
     rc += xpath(uid,    "/VM_GROUP/UID",  -1);
     rc += xpath(gid,    "/VM_GROUP/GID",  -1);
-    rc += xpath(uname,  "/VM_GROUP/UNAME","not_found");
-    rc += xpath(gname,  "/VM_GROUP/GNAME","not_found");
+    rc += xpath(uname,  "/VM_GROUP/UNAME", "not_found");
+    rc += xpath(gname,  "/VM_GROUP/GNAME", "not_found");
     rc += xpath(name,   "/VM_GROUP/NAME", "not_found");
 
     // Permissions
@@ -109,19 +112,15 @@ int VMGroup::from_xml(const string &xml_str)
 
     ObjectXML::free_nodes(content);
 
-    content.clear();
-
     // VMGroup roles
     ObjectXML::get_nodes("/VM_GROUP/ROLES", content);
 
     if (!content.empty())
     {
-        rc += roles.from_xml_node(content[0]);
+        rc += _roles.from_xml_node(content[0]);
     }
 
     ObjectXML::free_nodes(content);
-
-    content.clear();
 
     if (rc != 0)
     {
@@ -245,9 +244,9 @@ int VMGroup::check_rule_names(VMGroupPolicy policy, std::string& error)
     {
         std::set<int> id_set;
 
-        if ( roles.names_to_ids(sattr->value(), id_set) != 0 )
+        if ( _roles.names_to_ids(sattr->value(), id_set) != 0 )
         {
-            std::ostringstream oss;
+            oss.str("");
 
             oss << "Some roles used in " << aname << " attribute ("
                 << sattr->value() << ") are not defined";
@@ -265,7 +264,7 @@ int VMGroup::check_rule_names(VMGroupPolicy policy, std::string& error)
 /* -------------------------------------------------------------------------- */
 
 int VMGroup::get_rules(VMGroupPolicy policy, VMGroupRule::rule_set& rules,
-        std::string& error_str)
+                       std::string& error_str)
 {
     vector<const SingleAttribute *> affined;
 
@@ -280,7 +279,7 @@ int VMGroup::get_rules(VMGroupPolicy policy, VMGroupRule::rule_set& rules,
     {
         std::set<int> id_set;
 
-        roles.names_to_ids(sattr->value(), id_set);
+        _roles.names_to_ids(sattr->value(), id_set);
 
         VMGroupRule rule(policy, id_set);
 
@@ -288,7 +287,7 @@ int VMGroup::get_rules(VMGroupPolicy policy, VMGroupRule::rule_set& rules,
 
         if ( rc.second == false )
         {
-            std::ostringstream oss;
+            oss.str("");
 
             oss << "Duplicated " << aname << " rule (" << sattr->value()
                 << ") detected.";
@@ -297,6 +296,125 @@ int VMGroup::get_rules(VMGroupPolicy policy, VMGroupRule::rule_set& rules,
 
             return -1;
         }
+    }
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int VMGroup::add_role(VectorAttribute * vrole, std::string& error)
+{
+    if (_roles.add_role(vrole, error) != 0)
+    {
+        return -1;
+    }
+
+    return check_consistency(error);
+}
+
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int VMGroup::del_role(int role_id, std::string& error)
+{
+    auto role = _roles.get(role_id);
+
+    if ( !role )
+    {
+        ostringstream oss;
+        oss << "Unable to delete role " << role_id << ", the role doesn't exists";
+
+        error = oss.str();
+
+        return -1;
+    }
+
+    if (role->size_vms() > 0)
+    {
+        ostringstream oss;
+        oss << "Unable to delete role " << role_id << ", the role has assigned VMs ";
+
+        error = oss.str();
+
+        return -1;
+    }
+
+    _roles.del_role(role_id);
+
+    return check_consistency(error);
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int VMGroup::update_role(int role_id, VectorAttribute * vrole, std::string& error)
+{
+    // Create method VMGroup::role_update and do all checks there
+    auto role = _roles.get(role_id);
+
+    if (!role)
+    {
+        ostringstream oss;
+        oss << "VMGroup " << oid << " doesn't have role " << role_id;
+
+        error = oss.str();
+
+        return -1;
+    }
+
+    if (role->size_vms() > 0)
+    {
+        ostringstream oss;
+        oss << "VMGroup " << oid << " Role " << role_id
+            << " has VMs, unable to update";
+
+        error = oss.str();
+
+        return -1;
+    }
+
+    string new_name = vrole->vector_value("NAME");
+    if (!new_name.empty() && new_name != role->name())
+    {
+        if (_roles.rename_role(role, new_name) != 0)
+        {
+            ostringstream oss;
+            oss << "VMGroup " << oid << " Role " << role_id
+                << " can not update name, role with name " << new_name
+                << " already exists";
+
+            error = oss.str();
+
+            return -1;
+        }
+    }
+
+    role->update(vrole);
+
+    return check_consistency(error);
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int VMGroup::check_consistency(std::string& error_str)
+{
+    if ( check_rule_names(VMGroupPolicy::AFFINED, error_str) == -1 )
+    {
+        return -1;
+    }
+
+    if ( check_rule_names(VMGroupPolicy::ANTI_AFFINED, error_str) == -1 )
+    {
+        return -1;
+    }
+
+    if ( check_rule_consistency(error_str) == -1 )
+    {
+        return -1;
     }
 
     return 0;
@@ -316,7 +434,7 @@ int VMGroup::check_rule_consistency(std::string& error)
         return -1;
     }
 
-    for (auto rule : affined)
+    for (const auto& rule : affined)
     {
         const VMGroupRule::role_bitset rs = rule.get_roles();
 
@@ -324,12 +442,12 @@ int VMGroup::check_rule_consistency(std::string& error)
         {
             if ( rs[i] == 1 )
             {
-                VMGroupRole * role = roles.get(i);
+                VMGroupRole * role = _roles.get(i);
 
                 if ( role != 0 && role->policy() == VMGroupPolicy::ANTI_AFFINED )
                 {
                     error = "Role " + role->name() + " is in an AFFINED rule "
-                        "but the role policy is ANTI_AFFINED";
+                            "but the role policy is ANTI_AFFINED";
 
                     return -1;
                 }
@@ -353,7 +471,7 @@ int VMGroup::check_rule_consistency(std::string& error)
         {
             if ( rs[i] == 1 )
             {
-                VMGroupRole * role = roles.get(i);
+                VMGroupRole * role = _roles.get(i);
 
                 if ( role != 0 )
                 {
@@ -408,7 +526,7 @@ int VMGroup::insert(SqlDB *db, string& error_str)
             continue;
         }
 
-        if ( roles.add_role(vatt, error_str) == -1 )
+        if ( _roles.add_role(vatt, error_str) == -1 )
         {
             delete attr;
             error = true;
@@ -420,17 +538,7 @@ int VMGroup::insert(SqlDB *db, string& error_str)
         return -1;
     }
 
-    if ( check_rule_names(VMGroupPolicy::AFFINED, error_str) == -1 )
-    {
-        return -1;
-    }
-
-    if ( check_rule_names(VMGroupPolicy::ANTI_AFFINED, error_str) == -1 )
-    {
-        return -1;
-    }
-
-    if ( check_rule_consistency(error_str) == -1 )
+    if ( check_consistency(error_str) != 0)
     {
         return -1;
     }
@@ -446,9 +554,9 @@ int VMGroup::insert(SqlDB *db, string& error_str)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int VMGroup::post_update_template(string& error)
+int VMGroup::post_update_template(string& error, Template *_old_tmpl)
 {
-    int vms = roles.vm_size();
+    int vms = _roles.vm_size();
 
     if ( vms > 0 )
     {
@@ -462,17 +570,7 @@ int VMGroup::post_update_template(string& error)
 
     obj_template->erase("ROLE");
 
-    if ( check_rule_names(VMGroupPolicy::AFFINED, error) == -1 )
-    {
-        return -1;
-    }
-
-    if ( check_rule_names(VMGroupPolicy::ANTI_AFFINED, error) == -1 )
-    {
-        return -1;
-    }
-
-    if ( check_rule_consistency(error) == -1 )
+    if ( check_consistency(error) != 0 )
     {
         return -1;
     }
@@ -482,3 +580,184 @@ int VMGroup::post_update_template(string& error)
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int VMGroup::check_affinity(int vmid, int my_hid, const string& role_name,
+                            string& error)
+{
+    auto role = _roles.get(role_name);
+
+    if ( !role )
+    {
+        error = "Role does not exist in VM Group";
+        return -1;
+    }
+
+    VirtualMachinePool * vmpool = Nebula::instance().get_vmpool();
+
+    // 1. Intra-role check
+    const set<int>& role_vms = role->get_vms();
+    VMGroupPolicy pol        = role->policy();
+
+    for ( auto other_vmid : role_vms )
+    {
+        if ( other_vmid == vmid )
+        {
+            continue;
+        }
+
+        if ( auto other_vm = vmpool->get_ro(other_vmid) )
+        {
+            if ( other_vm->get_state() != VirtualMachine::ACTIVE )
+            {
+                continue;
+            }
+
+            int other_hid = other_vm->get_hid();
+
+            if ( other_hid == -1 )
+            {
+                continue;
+            }
+
+            if ( pol == VMGroupPolicy::AFFINED && my_hid != other_hid )
+            {
+                ostringstream oss;
+                oss << "VM " << vmid << " is on host " << my_hid
+                    << " but role " << role_name << " is AFFINED and VM "
+                    << other_vmid << " is on host " << other_hid;
+
+                error = oss.str();
+                return -1;
+            }
+
+            if ( pol == VMGroupPolicy::ANTI_AFFINED && my_hid == other_hid )
+            {
+                ostringstream oss;
+                oss << "VM " << vmid << " is on host " << my_hid
+                    << " but role " << role_name << " is ANTI_AFFINED and VM "
+                    << other_vmid << " is on the same host";
+
+                error = oss.str();
+                return -1;
+            }
+        }
+    }
+
+    // 2. Inter-role check
+    VMGroupRule::rule_set affined, anti;
+
+    get_rules(VMGroupPolicy::AFFINED, affined, error);
+    get_rules(VMGroupPolicy::ANTI_AFFINED, anti, error);
+
+    int my_role_id = role->id();
+
+    // Check AFFINED rules
+    for ( const auto& rule : affined )
+    {
+        const VMGroupRule::role_bitset& rs = rule.get_roles();
+
+        if ( !rs.test(my_role_id) )
+        {
+            continue;
+        }
+        for ( int i = 0; i < VMGroupRoles::MAX_ROLES; ++i )
+        {
+            if ( !rs.test(i) || i == my_role_id )
+            {
+                continue;
+            }
+
+            if ( auto other_role = _roles.get(i) )
+            {
+                for ( auto other_vmid : other_role->get_vms() )
+                {
+                    if ( auto other_vm = vmpool->get_ro(other_vmid) )
+                    {
+                        if ( other_vm->get_state() != VirtualMachine::ACTIVE )
+                        {
+                            continue;
+                        }
+
+                        int other_hid = other_vm->get_hid();
+
+                        if ( other_hid != -1 && my_hid != other_hid )
+                        {
+                            ostringstream oss;
+                            oss << "VM " << vmid << " is on host " << my_hid
+                                << " but it is AFFINED with role "
+                                << other_role->name() << " and VM " << other_vmid
+                                << " is on host " << other_hid;
+
+                            error = oss.str();
+                            return -1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Check ANTI_AFFINED rules
+    for ( const auto& rule : anti )
+    {
+        const VMGroupRule::role_bitset& rs = rule.get_roles();
+
+        if ( !rs.test(my_role_id) )
+        {
+            continue;
+        }
+
+        for ( int i = 0; i < VMGroupRoles::MAX_ROLES; ++i )
+        {
+            if ( !rs.test(i) || i == my_role_id )
+            {
+                continue;
+            }
+
+            if ( auto other_role = _roles.get(i) )
+            {
+                for ( auto other_vmid : other_role->get_vms() )
+                {
+                    if ( auto other_vm = vmpool->get_ro(other_vmid) )
+                    {
+                        if ( other_vm->get_state() != VirtualMachine::ACTIVE )
+                        {
+                            continue;
+                        }
+
+                        int other_hid = other_vm->get_hid();
+
+                        if ( other_hid != -1 && my_hid == other_hid )
+                        {
+                            ostringstream oss;
+                            oss << "VM " << vmid << " is on host " << my_hid
+                                << " but it is ANTI_AFFINED with role "
+                                << other_role->name() << " and VM " << other_vmid
+                                << " is on the same host";
+
+                            error = oss.str();
+                            return -1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Host affinity check
+    if ( !role->check_host_affinity(my_hid) )
+    {
+        ostringstream oss;
+        oss << "VM " << vmid << " is on host " << my_hid
+            << " but role " << role_name << " has HOST_AFFINED/HOST_ANTI_AFFINED "
+            << "rules that are violated by this host";
+
+        error = oss.str();
+        return -1;
+    }
+
+    return 0;
+}

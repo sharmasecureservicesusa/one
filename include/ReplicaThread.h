@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -100,13 +100,11 @@ class RaftReplicaThread : public ReplicaThread
 public:
     RaftReplicaThread(int follower_id);
 
-    virtual ~RaftReplicaThread(){};
-
 private:
     /**
      * Specific logic for the replicate process
      */
-    int replicate();
+    int replicate() override;
 
     /**
      * Pointers to other components
@@ -127,13 +125,11 @@ class FedReplicaThread : public ReplicaThread
 public:
     FedReplicaThread(int zone_id);
 
-    virtual ~FedReplicaThread(){};
-
 private:
     /**
      * Specific logic for the replicate process
      */
-    int replicate();
+    int replicate() override;
 
     /**
      * Pointers to other components
@@ -149,8 +145,6 @@ class HeartBeatThread : public ReplicaThread
 public:
     HeartBeatThread(int follower_id);
 
-    virtual ~HeartBeatThread(){};
-
 private:
     /**
      *  Error statistics for follower
@@ -162,7 +156,7 @@ private:
     /**
      * Specific logic for the replicate process
      */
-    int replicate();
+    int replicate() override;
 
     /**
      * Pointers to other components

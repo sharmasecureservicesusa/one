@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -35,12 +35,12 @@ class VXLANDriver < VNMMAD::VLANDriver
     # Create driver device operations are locked
     ############################################################################
     def initialize(vm, xpath_filter = nil, deploy_id = nil)
-        @locking = true
-
         @attr_vlan_id  = ATTR_VLAN_ID
         @attr_vlan_dev = ATTR_VLAN_DEV
 
         xpath_filter ||= XPATH_FILTER
         super(vm, xpath_filter, deploy_id)
+
+        @locking = true
     end
 end

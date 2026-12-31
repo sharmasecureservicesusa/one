@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -26,7 +26,6 @@
 
 SRC=$1
 DST=$2
-VMID=$3
 DSID=$4
 
 if [ -z "${ONE_LOCATION}" ]; then
@@ -38,25 +37,52 @@ fi
 DRIVER_PATH=$(dirname $0)
 LIBFS=${DRIVER_PATH}/../../datastore/libfs.sh
 
+. $LIBFS
 . $TMCOMMON
 
 #-------------------------------------------------------------------------------
 # Set dst path and dir
 #-------------------------------------------------------------------------------
-DST_HOST=`arg_host $DST`
-DST_PATH=`arg_path $DST`
+DST_HOST=$(arg_host $DST)
+DST_PATH=$(arg_path $DST)
 DST_SNAP_DIR=${DST_PATH}.snap
-DST_FILE=`basename $DST_PATH`
-DST_DIR=`dirname $DST_PATH`
+DST_FILE=$(basename $DST_PATH)
+DST_DIR=$(dirname $DST_PATH)
 
-SRC_PATH=`arg_path $SRC`
+SRC_PATH=$(arg_path $SRC)
 SRC_SNAP_DIR=${SRC_PATH}.snap
+SRC_FORMAT=$(image_format "$SRC_PATH")
+
+#-------------------------------------------------------------------------------
+# Get Datastore information
+#-------------------------------------------------------------------------------
+
+XPATH="${DRIVER_PATH}/../../datastore/xpath.rb --stdin"
+
+unset i j XPATH_ELEMENTS
+
+while IFS= read -r -d '' element; do
+    XPATH_ELEMENTS[i++]="$element"
+done < <(onedatastore show -x $DSID | $XPATH \
+                    /DATASTORE/TEMPLATE/NFS_AUTO_ENABLE \
+                    /DATASTORE/TEMPLATE/NFS_AUTO_HOST \
+                    /DATASTORE/TEMPLATE/NFS_AUTO_PATH \
+                    /DATASTORE/TEMPLATE/NFS_AUTO_OPTS)
+
+ANFS_ENABLE="${XPATH_ELEMENTS[j++]}"
+ANFS_HOST="${XPATH_ELEMENTS[j++]}"
+ANFS_PATH="${XPATH_ELEMENTS[j++]}"
+ANFS_OPTS="${XPATH_ELEMENTS[j++]}"
 
 #-------------------------------------------------------------------------------
 # Create DST path
 #-------------------------------------------------------------------------------
 
-ssh_make_path $DST_HOST $DST_DIR 'ssh'
+NFS_MOUNT_CMD=$(autonfs_mount_command "$DSID" "$ANFS_ENABLE" "$ANFS_HOST" "$ANFS_PATH" "$ANFS_OPTS")
+
+ssh_exec_and_log "$DST_HOST" "$NFS_MOUNT_CMD" "Error setting up NFS mounts"
+ssh_make_path $DST_HOST $DST_DIR
+enable_local_monitoring $DST_HOST $DST_DIR "ssh"
 
 #-------------------------------------------------------------------------------
 # Copy SRC into DST
@@ -64,38 +90,47 @@ ssh_make_path $DST_HOST $DST_DIR 'ssh'
 log "Copying $SRC_PATH in $DST"
 
 if [ -d "${SRC_SNAP_DIR}" ]; then
-    CP_CMD=$(cat <<EOT
-    for F in \$(ls ${SRC_SNAP_DIR}); do
-        if [ -f ${SRC_SNAP_DIR}/\$F ]; then
-            cp ${SRC_SNAP_DIR}/\$F ${DST_SNAP_DIR}
+    CP_SNAPSHOTS=$(cat <<EOT
+        mkdir -p "${DST_SNAP_DIR}"
+        for F in \$(ls ${SRC_SNAP_DIR}); do
+            if [ -f ${SRC_SNAP_DIR}/\$F ]; then
+                cp ${SRC_SNAP_DIR}/\$F ${DST_SNAP_DIR}
+            fi
+        done
+EOT
+)
+fi
+
+if [ "$SRC_FORMAT" = "qcow2" ]; then
+    CP_SRC=$(cat <<EOT
+        mkdir -p "${DST_SNAP_DIR}"
+        cd ${DST_SNAP_DIR}
+        rm -f "${DST_FILE}.snap"
+        ln -sf "." "${DST_FILE}.snap"
+        rebase_backing_files "$DST_FILE"
+        SNAP="\$(ls | grep '^[[:digit:]]*$' | sort -n | tail -n 1 || :)"
+        if [ -z "\${SNAP}" ]; then
+            SNAP=0
+            cp "$SRC_PATH" "$DST_SNAP_DIR/0"
         fi
-    done
+
+        cd ..
+        rm -f "${DST_FILE}"
+        ln -sf "${DST_FILE}.snap/\$SNAP" "${DST_FILE}"
 EOT
 )
 else
-    CP_CMD="cp ${SRC_PATH} ${DST_SNAP_DIR}/0"
+    CP_SRC="cp ${SRC_PATH} ${DST_PATH}"
 fi
 
 CMD=$(cat <<EOT
 set -ex -o pipefail
-mkdir -p "${DST_SNAP_DIR}"
-cd "${DST_SNAP_DIR}"
-
-${CP_CMD}
-
-rm -f "${DST_FILE}.snap"
-ln -sf "." "${DST_FILE}.snap"
-
-rebase_backing_files "$DST_FILE"
-
-SNAP="\$(ls | grep '^[[:digit:]]*$' | sort -n | tail -n 1 || :)"
-cd ..
-rm -f "${DST_FILE}"
-ln -sf "${DST_FILE}.snap/\$SNAP" "${DST_FILE}"
-
+$(type rebase_backing_files  |grep -v 'is a function')
+${CP_SNAPSHOTS}
+${CP_SRC}
 EOT
 )
 
-ssh_exec_and_log_stdin $DST_HOST "$CMD" "$LIBFS" "Error copying $SRC to $DST"
+ssh_exec_and_log $DST_HOST "$CMD" "Error copying $SRC to $DST"
 
 exit 0

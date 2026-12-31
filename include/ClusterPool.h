@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -21,15 +21,12 @@
 #include "PoolSQL.h"
 #include "OneDB.h"
 
-
 class ClusterPool : public PoolSQL
 {
 public:
     ClusterPool(SqlDB * db,
                 const VectorAttribute * vnc_conf,
-                std::vector<const SingleAttribute *>& encrypted_attrs);
-
-    ~ClusterPool(){};
+                const std::vector<const SingleAttribute *>& encrypted_attrs);
 
     /* ---------------------------------------------------------------------- */
     /* Constants for DB management                                            */
@@ -127,7 +124,7 @@ public:
      *
      *    @return the oid assigned to the object, -1 in case of failure
      */
-    int allocate(std::string name, int * oid, std::string& error_str);
+    int allocate(const std::string& name, int * oid, std::string& error_str);
 
     /**
      *  Gets an object from the pool (if needed the object is loaded from the
@@ -162,7 +159,7 @@ public:
      *          -2 object is a system cluster (ID < 100)
      *          -3 Cluster's User IDs set is not empty
      */
-    int drop(PoolObjectSQL * objsql, std::string& error_msg);
+    int drop(PoolObjectSQL * objsql, std::string& error_msg) override;
 
     /**
      *  Bootstraps the database table(s) associated to the Cluster pool
@@ -175,7 +172,7 @@ public:
 
         rc  = Cluster::bootstrap(_db);
         rc += _db->exec_local_wr(
-                BitMap<0>::bootstrap(one_db::cluster_bitmap_table, oss_bitmap));
+                      BitMap<0>::bootstrap(one_db::cluster_bitmap_table, oss_bitmap));
 
         return rc;
     };
@@ -192,7 +189,7 @@ public:
      *  @return 0 on success
      */
     int dump(std::string& oss, const std::string& where, int sid, int eid,
-        bool desc)
+             bool desc) override
     {
         return PoolSQL::dump(oss, "CLUSTER_POOL", "body",
                              one_db::cluster_table, where,
@@ -207,7 +204,7 @@ public:
      *    @param cids vector of cluster ids
      */
     static void cluster_acl_filter(std::ostringstream& filter,
-            PoolObjectSQL::ObjectType auth_object, const std::vector<int>& cids);
+                                   PoolObjectSQL::ObjectType auth_object, const std::vector<int>& cids);
 
     /**
      * Returns the Datastore Clusters performing a DB query
@@ -259,17 +256,17 @@ public:
 
 private:
     /**
-     *  VNC configuration for clusters
+     *  VNC configuration parsed once and copied into each cluster bitmap
      */
-    const VectorAttribute vnc_conf;
+    const BitMap<65536>::Configuration vnc_conf;
 
     /**
      *  Factory method to produce objects
      *    @return a pointer to the new object
      */
-    PoolObjectSQL * create()
+    PoolObjectSQL * create() override
     {
-        return new Cluster(-1,"",0, &vnc_conf);
+        return new Cluster(-1, "", 0, vnc_conf);
     };
 };
 

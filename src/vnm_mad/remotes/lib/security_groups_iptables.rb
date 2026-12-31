@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -254,34 +254,45 @@ module SGIPTables
     def self.info
         commands = VNMNetwork::Commands.new
 
-        commands.add :iptables, "-S"
+        commands.add :iptables, '-S'
         iptables_s = commands.run!
 
-        commands.add :ip6tables, "-S"
+        commands.add :ip6tables, '-S'
         ip6tables_s = commands.run!
 
-        iptables_forwards = ""
-        ip6tables_forwards = ""
+        iptables_forwards = ''
+        ip6tables_forwards = ''
+
+        iptables_inputs = ''
+        ip6tables_inputs = ''
 
         if iptables_s.match(/^-N #{GLOBAL_CHAIN}$/)
             commands.add :iptables, "-L #{GLOBAL_CHAIN} --line-numbers"
             iptables_forwards = commands.run!
+
+            commands.add :iptables, '-L INPUT --line-numbers'
+            iptables_inputs = commands.run!
         end
 
         if ip6tables_s.match(/^-N #{GLOBAL_CHAIN}$/)
             commands.add :ip6tables, "-L #{GLOBAL_CHAIN} --line-numbers"
             ip6tables_forwards = commands.run!
+
+            commands.add :ip6tables, '-L INPUT --line-numbers'
+            ip6tables_inputs = commands.run!
         end
 
-        commands.add :ipset, "list -name"
+        commands.add :ipset, 'list -name'
         ipset_list = commands.run!
 
         {
-            :iptables_forwards => iptables_forwards,
-            :iptables_s => iptables_s,
+            :iptables_forwards  => iptables_forwards,
+            :iptables_inputs    => iptables_inputs,
+            :iptables_s         => iptables_s,
             :ip6tables_forwards => ip6tables_forwards,
-            :ip6tables_s => ip6tables_s,
-            :ipset_list => ipset_list
+            :ip6tables_inputs   => ip6tables_inputs,
+            :ip6tables_s        => ip6tables_s,
+            :ipset_list         => ipset_list
         }
     end
 
@@ -332,13 +343,27 @@ module SGIPTables
         vars[:nic]       = nic
         vars[:vm_id]     = vm_id
         vars[:nic_id]    = nic_id
-        vars[:chain]     = "one-#{vm_id}-#{nic_id}"
+        if nic[:alias_id].nil?
+            vars[:chain] = "one-#{vm_id}-#{nic_id}"
+        else
+            vars[:chain] = "one-#{vm_id}-#{nic[:parent_id]}"
+        end
         vars[:chain_in]  = "#{vars[:chain]}-i"
         vars[:chain_out] = "#{vars[:chain]}-o"
 
         if sg_id
             vars[:set_sg_in]  = "#{vars[:chain]}-#{sg_id}-i"
             vars[:set_sg_out] = "#{vars[:chain]}-#{sg_id}-o"
+        end
+
+        vars[:nics_alias] = []
+
+        if !nic[:alias_ids].nil?
+            alias_ids = nic[:alias_ids].split(',')
+            vm.each_nic_alias do |nic_alias|
+                vars[:nics_alias] << nic_alias \
+                    if alias_ids.include?(nic_alias[:nic_id])
+            end
         end
 
         vars
@@ -384,28 +409,51 @@ module SGIPTables
 
         # Send traffic to the NIC chains
         base_br = "-I #{GLOBAL_CHAIN} -m physdev --physdev-is-bridged "
-        if nic[:alias_id]
-            nro = "#{base_br} --physdev-in #{nic[:parent_nic][:tap]} -s #{nic[:ip]} -j #{chain_out}"
-        else
-            nro = "#{base_br} --physdev-in #{nic[:tap]} -j #{chain_out}"
-        end
+        nro     = "#{base_br} --physdev-in #{nic[:tap]} -j #{chain_out}"
+        nro_in  = "-I INPUT -m physdev --physdev-in #{nic[:tap]} -j #{chain_out}"
+
+        nris = []
+        nri6s = []
 
         if bridged
-            if nic[:alias_id]
-                nri = "#{base_br} --physdev-out #{nic[:parent_nic][:tap]} -d #{nic[:ip]} -j #{chain_in}"
-            else
-                nri = "#{base_br} --physdev-out #{nic[:tap]} -j #{chain_in}"
-            end
+            raise "Interface #{nic[:tap]} not available to apply SG rules" unless wait_for_interface(nic[:tap])
+
+            nris << "#{base_br} --physdev-out #{nic[:tap]} -j #{chain_in}"
+            nri6s << "#{base_br} --physdev-out #{nic[:tap]} -j #{chain_in}"
         else
-            nri = "-I #{GLOBAL_CHAIN} -d #{nic[:ip]} -j #{chain_in}"
+            if !nic[:ip].nil?
+                nris << "-I #{GLOBAL_CHAIN} -d #{nic[:ip]} -j #{chain_in}"
+            end
+
+            [:ip6, :ip6_global, :ip6_ula].each do |ip6|
+                if !nic[ip6].nil?
+                    nri6s << "-I #{GLOBAL_CHAIN} -d #{nic[ip6]} -j #{chain_in}"
+                end
+            end
+
+            vars[:nics_alias].each do |nic_alias|
+                if !nic_alias[:ip].nil?
+                    nris << "-I #{GLOBAL_CHAIN} -d #{nic_alias[:ip]} "\
+                            "-j #{chain_in}"
+                end
+
+                [:ip6, :ip6_global, :ip6_ula].each do |ip6|
+                    if !nic_alias[ip6].nil?
+                        nri6s << "-I #{GLOBAL_CHAIN} -d #{nic_alias[ip6]} "\
+                                 "-j #{chain_in}"
+                    end
+                end
+            end
         end
 
-        if IPAddr.new(nic[:ip]).ipv4?
-            commands.add :iptables, nri
-            commands.add :iptables, nro
-        else
-            commands.add :ip6tables, nri
+        nris.each {|nri| commands.add :iptables, nri }
+        commands.add :iptables, nro
+        commands.add :iptables, nro_in
+
+        nri6s.each {|nri| commands.add :ip6tables, nri }
+        if nri6s.any?
             commands.add :ip6tables, nro
+            commands.add :ip6tables, nro_in
         end
 
         # ICMPv6 Neighbor Discovery Protocol (ARP replacement for IPv6)
@@ -438,62 +486,66 @@ module SGIPTables
             "-j RETURN"
 
         # Mac-spofing
-        if nic[:filter_mac_spoofing] == "YES" && nic[:alias_id].nil?
+        if !nic[:filter_mac_spoofing].nil? &&
+           nic[:filter_mac_spoofing].upcase == 'YES'
             commands.add :iptables, "-A #{chain_out} -m mac ! "\
                 "--mac-source #{nic[:mac]} -j DROP"
             commands.add :ip6tables, "-A #{chain_out} -m mac ! "\
                 "--mac-source #{nic[:mac]} -j DROP"
         end
 
-        # IP-spofing
-        if nic[:filter_ip_spoofing] == "YES"
+        # IP-spoofing
+        if !nic[:filter_ip_spoofing].nil? &&
+           nic[:filter_ip_spoofing].upcase == 'YES'
             ipv4s = Array.new
 
             [:ip, :vrouter_ip].each do |key|
                 ipv4s << nic[key] if !nic[key].nil? && !nic[key].empty?
-            end
 
-            if !ipv4s.empty?
-                #bootp
-                commands.add :iptables, "-A #{chain_out} -p udp "\
-                    "--source 0.0.0.0/32 --sport 68 --destination "\
-                    "255.255.255.255/32 --dport 67 -j RETURN"
-
-                set = "#{vars[:chain]}-ip-spoofing"
-
-                commands.add :ipset, "create #{set} hash:ip family inet"
-
-                ipv4s.each do |ip|
-                    commands.add :ipset, "add -exist #{set} #{ip}"
+                vars[:nics_alias].each do |nic_alias|
+                    ipv4s << nic_alias[key] \
+                        if !nic_alias[key].nil? && !nic_alias[key].empty?
                 end
-
-                commands.add :iptables, "-A #{chain_out} -m set ! "\
-                    "--match-set #{set} src -j DROP"
-            else # If there are no IPv4 addresses allowed, block all
-                commands.add :iptables, "-A #{chain_out} --source 0.0.0.0/0 "\
-                    "-j DROP"
             end
+
+
+            #bootp
+            commands.add :iptables, "-A #{chain_out} -p udp "\
+                                    "--source 0.0.0.0/32 --sport 68 --destination "\
+                                    "255.255.255.255/32 --dport 67 -j RETURN"
+
+            set = "#{vars[:chain]}-ip-spoofing"
+
+            commands.add :ipset, "create #{set} hash:ip family inet"
+
+            ipv4s.each do |ip|
+                commands.add :ipset, "add -exist #{set} #{ip}"
+            end
+
+            commands.add :iptables, "-A #{chain_out} -m set ! "\
+                                    "--match-set #{set} src -j DROP"
 
             ipv6s = Array.new
 
-            [:ip6, :ip6_global, :ip6_link, :ip6_ula].each do |key|
+            [:ip6, :ip6_global, :ip6_link, :ip6_ula, :vrouter_ip6, :vrouter_ip6_global, :vrouter_ip6_link, :vrouter_ip6_ula].each do |key|
                 ipv6s << nic[key] if !nic[key].nil? && !nic[key].empty?
-            end
 
-            if !ipv6s.empty?
-                set = "#{vars[:chain]}-ip6-spoofing"
-
-                commands.add :ipset, "create #{set} hash:ip family inet6"
-
-                ipv6s.each do |ip|
-                    commands.add :ipset, "add -exist #{set} #{ip}"
+                vars[:nics_alias].each do |nic_alias|
+                    ipv6s << nic_alias[key] \
+                        if !nic_alias[key].nil? && !nic_alias[key].empty?
                 end
-
-                commands.add :ip6tables, "-A #{chain_out} -m set ! "\
-                    "--match-set #{set} src -j DROP"
-            else # If there are no IPv6 addresses allowed, block all
-                commands.add :ip6tables, "-A #{chain_out} --source ::/0 -j DROP"
             end
+
+            set = "#{vars[:chain]}-ip6-spoofing"
+
+            commands.add :ipset, "create #{set} hash:ip family inet6"
+
+            ipv6s.each do |ip|
+                commands.add :ipset, "add -exist #{set} #{ip}"
+            end
+
+            commands.add :ip6tables, "-A #{chain_out} -m set ! "\
+                                     "--match-set #{set} src -j DROP"
         end
 
         # Related, Established
@@ -538,9 +590,11 @@ module SGIPTables
         info = self.info
 
         iptables_forwards  = info[:iptables_forwards]
+        iptables_inputs    = info[:iptables_inputs]
         iptables_s         = info[:iptables_s]
 
         ip6tables_forwards = info[:ip6tables_forwards]
+        ip6tables_inputs   = info[:ip6tables_inputs]
         ip6tables_s        = info[:ip6tables_s]
 
         ipset_list = info[:ipset_list]
@@ -555,11 +609,27 @@ module SGIPTables
             end
         end
 
+        iptables_inputs.lines.reverse_each do |line|
+            fields = line.split
+            if [chain_in, chain_out].include?(fields[1])
+                n = fields[0]
+                commands.add :iptables, "-D INPUT #{n}"
+            end
+        end
+
         ip6tables_forwards.lines.reverse_each do |line|
             fields = line.split
             if [chain_in, chain_out].include?(fields[1])
                 n = fields[0]
                 commands.add :ip6tables, "-D #{GLOBAL_CHAIN} #{n}"
+            end
+        end
+
+        ip6tables_inputs.lines.reverse_each do |line|
+            fields = line.split
+            if [chain_in, chain_out].include?(fields[1])
+                n = fields[0]
+                commands.add :ip6tables, "-D INPUT #{n}"
             end
         end
 
@@ -581,6 +651,9 @@ module SGIPTables
         remove_chains_6.each {|c| commands.add :ip6tables, "-F #{c}" }
         remove_chains_6.each {|c| commands.add :ip6tables, "-X #{c}" }
 
+        # delay to allow kernel to clean up
+        commands.add 'sleep', '0.5'
+
         ipset_list.lines.each do |line|
             if line.match(/^#{chain}(-|$)/)
                 set = line.strip
@@ -590,6 +663,121 @@ module SGIPTables
 
         commands.run!
     end
+
+    def self.nic_alias_activate(vm, nic)
+        vars      = SGIPTables.vars(vm, nic)
+        chain     = vars[:chain]
+
+        commands = VNMNetwork::Commands.new
+
+        # Enable IP-spoofing
+
+        set = "#{chain}-ip-spoofing"
+        if !nic[:ip].nil?
+            commands.add :ipset, "-q add -exist #{set} #{nic[:ip]} | true"
+        end
+
+        set = "#{chain}-ip6-spoofing"
+        [:ip6, :ip6_global, :ip6_ula].each do |ip6|
+            next if nic[ip6].nil?
+
+            commands.add :ipset, "-q add -exist #{set} #{nic[ip6]} | true"
+        end
+
+        # Enable SG. Only needed for routed chain input jump since destination
+        # IP is used in the forward rule. Not needed for bridged chain input
+        # and chain output (always bridged) jumps since no source IP is used
+        # in the forward rule.
+
+        info = self.info
+        insert_shift = 0
+
+        if !nic[:ip].nil?
+            _, _, s = VNMNetwork::Command.run(:iptables,
+                                              "-C #{GLOBAL_CHAIN} "\
+                                              "-d #{nic[:ip]} "\
+                                              "-j #{vars[:chain_in]}")
+
+            if !s.success?
+                chain_in_jumps = info[:iptables_forwards].lines.select do |line|
+                    fields = line.split
+                    fields[1] == vars[:chain_in] && fields[5] != 'anywhere'
+                end
+
+                if chain_in_jumps.any?
+                    n = chain_in_jumps[-1].split[0].to_i
+                    commands.add :iptables,
+                                 "-I #{GLOBAL_CHAIN} #{n+1} "\
+                                 "-d #{nic[:ip]} -j #{vars[:chain_in]}"
+                    insert_shift = 1
+                end
+            end
+        end
+
+        [:ip6, :ip6_global, :ip6_ula].each do |ip6|
+            next if nic[ip6].nil?
+
+            _, _, s = VNMNetwork::Command.run(:iptables,
+                                              "-C #{GLOBAL_CHAIN} "\
+                                              "-d #{nic[ip6]} "\
+                                              "-j #{vars[:chain_in]}")
+
+            next if s.success?
+
+            chain_in_jumps = info[:iptables_forwards].lines.select do |line|
+                fields = line.split
+                fields[1] == vars[:chain_in] && fields[5] != 'anywhere'
+            end
+
+            next if chain_in_jumps.empty?
+
+            n = chain_in_jumps[-1].split[0].to_i + insert_shift
+            commands.add :iptables,
+                         "-I #{GLOBAL_CHAIN} #{n+1} "\
+                         "-d #{nic[ip6]} -j #{vars[:chain_in]}"
+            insert_shift += 1
+        end
+
+        commands.run!
+    end
+
+    def self.nic_alias_deactivate(vm, nic)
+        vars      = SGIPTables.vars(vm, nic)
+        chain     = vars[:chain]
+
+        commands = VNMNetwork::Commands.new
+
+        # Disable IP-spoofing
+        set = "#{chain}-ip-spoofing"
+        if !nic[:ip].nil?
+            commands.add :ipset, "-q del -exist #{set} #{nic[:ip]} | true"
+        end
+        set = "#{chain}-ip6-spoofing"
+        [:ip6, :ip6_global, :ip6_ula].each do |ip6|
+            next if nic[ip6].nil?
+
+            commands.add :ipset, "-q del -exist #{set} #{nic[ip6]} | true"
+        end
+
+        # Disable SG. Only needed for routed chain input jump.
+        commands.add :iptables, "-D #{GLOBAL_CHAIN} -d #{nic[:ip]} "\
+                                "-j #{vars[:chain_in]} | true"
+
+        commands.run!
+    end
+
+    def self.wait_for_interface(tap, timeout = 3)
+        path   = "/sys/class/net/#{tap}"
+        waited = 0
+
+        until File.exist?(path) || waited >= timeout
+            sleep 0.1
+            waited += 0.1
+        end
+
+        File.exist?(path)
+    end
+    
 end
 
 end

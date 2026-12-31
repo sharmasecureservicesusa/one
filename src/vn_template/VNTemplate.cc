@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -15,7 +15,6 @@
 /* ------------------------------------------------------------------------ */
 
 #include "VNTemplate.h"
-#include "VirtualNetwork.h"
 #include "OneDB.h"
 
 using namespace std;
@@ -31,7 +30,7 @@ VNTemplate::VNTemplate(int id,
                        const string& _gname,
                        int umask,
                        unique_ptr<VirtualNetworkTemplate> _template_contents):
-    PoolObjectSQL(id,VNTEMPLATE,"",_uid,_gid,_uname,_gname,one_db::vn_template_table),
+    PoolObjectSQL(id, VNTEMPLATE, "", _uid, _gid, _uname, _gname, one_db::vn_template_table),
     regtime(time(0))
 {
     if (_template_contents)
@@ -52,9 +51,7 @@ VNTemplate::VNTemplate(int id,
 
 int VNTemplate::insert(SqlDB *db, string& error_str)
 {
-    string vn_mad, phydev, bridge, vlan_id, outer_id;
-    bool auto_id = false, auto_outer = false;
-    int rc;
+    string vn_mad;
 
     // ---------------------------------------------------------------------
     // Check always mandatory attributes
@@ -68,22 +65,7 @@ int VNTemplate::insert(SqlDB *db, string& error_str)
         goto error_vnmad;
     }
 
-    get_template_attribute("PHYDEV", phydev);
-    get_template_attribute("BRIDGE", bridge);
-    get_template_attribute("AUTOMATIC_VLAN_ID", auto_id);
-
-    get_template_attribute("VLAN_ID", vlan_id);
-    get_template_attribute("AUTOMATIC_OUTER_VLAN_ID", auto_outer);
-
-    get_template_attribute("OUTER_VLAN_ID", outer_id);
-
-    rc = VirtualNetwork::parse_phydev_vlans(obj_template.get(), vn_mad, phydev,
-            bridge, auto_id, vlan_id, auto_outer, outer_id, error_str);
-
-    if (rc == -1)
-    {
-        return -1;
-    }
+    encrypt();
 
     // ------------------------------------------------------------------------
     // Insert the Template
@@ -109,7 +91,7 @@ int VNTemplate::insert_replace(SqlDB *db, bool replace, string& error_str)
     char * sql_name;
     char * sql_xml;
 
-   // Update the Object
+    // Update the Object
 
     sql_name = db->escape_str(name);
 
@@ -205,16 +187,16 @@ string& VNTemplate::to_xml(string& xml) const
     string          lock_str;
 
     oss << "<VNTEMPLATE>"
-            << "<ID>"       << oid        << "</ID>"
-            << "<UID>"      << uid        << "</UID>"
-            << "<GID>"      << gid        << "</GID>"
-            << "<UNAME>"    << uname      << "</UNAME>"
-            << "<GNAME>"    << gname      << "</GNAME>"
-            << "<NAME>"     << name       << "</NAME>"
-            << lock_db_to_xml(lock_str)
-            << perms_to_xml(perm_str)
-            << "<REGTIME>"  << regtime    << "</REGTIME>"
-            << obj_template->to_xml(template_xml)
+        << "<ID>"       << oid        << "</ID>"
+        << "<UID>"      << uid        << "</UID>"
+        << "<GID>"      << gid        << "</GID>"
+        << "<UNAME>"    << uname      << "</UNAME>"
+        << "<GNAME>"    << gname      << "</GNAME>"
+        << "<NAME>"     << name       << "</NAME>"
+        << lock_db_to_xml(lock_str)
+        << perms_to_xml(perm_str)
+        << "<REGTIME>"  << regtime    << "</REGTIME>"
+        << obj_template->to_xml(template_xml)
         << "</VNTEMPLATE>";
 
     xml = oss.str();

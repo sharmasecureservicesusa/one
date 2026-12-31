@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -19,8 +19,11 @@
 
 #include "Log.h"
 
+#include <concepts>
+#include <functional>
 #include <sstream>
 #include <syslog.h>
+#include <utility>
 
 /**
  *  The Logger class for the OpenNebula components
@@ -28,7 +31,8 @@
 class NebulaLog
 {
 public:
-    enum LogType {
+    enum LogType
+    {
         FILE       = 0,
         FILE_TS    = 1,
         STD        = 2,
@@ -41,11 +45,11 @@ public:
     // ---------------------------------------------------------------
 
     static void init_log_system(
-        LogType                 ltype,
-        Log::MessageType        clevel,
-        const char *            filename,
-        std::ios_base::openmode mode,
-        const std::string&      daemon)
+            LogType                 ltype,
+            Log::MessageType        clevel,
+            const char *            filename,
+            std::ios_base::openmode mode,
+            const std::string&      daemon)
     {
         _log_type = ltype;
 
@@ -92,28 +96,55 @@ public:
     }
 
     static void log(
-        const char *           module,
-        const Log::MessageType type,
-        const char *           message)
+            const char *           module,
+            const Log::MessageType type,
+            const char *           message)
     {
-        logger->log(module,type,message);
+        logger->log(module, type, message);
     };
 
     static void log(
-        const char *                module,
-        const Log::MessageType      type,
-        const std::ostringstream&   message)
+            const char *                module,
+            const Log::MessageType      type,
+            const std::ostringstream&   message)
     {
-        logger->log(module,type,message.str().c_str());
+        logger->log(module, type, message.str().c_str());
     };
 
     static void log(
-        const char *           module,
-        const Log::MessageType type,
-        const std::string&          message)
+            const char *           module,
+            const Log::MessageType type,
+            const std::string&          message)
     {
-        logger->log(module,type,message.c_str());
+        logger->log(module, type, message.c_str());
     };
+
+    /**
+     *  Lazily compose and log a message if its log level is enabled.
+     *    @param module log module
+     *    @param type message log level
+     *    @param builder callable accepting an std::ostream reference
+     */
+    template<typename Builder>
+    requires std::invocable<Builder&&, std::ostream&>
+    static void log(
+            const char *           module,
+            const Log::MessageType type,
+            Builder&&              builder)
+    {
+        if ( type > logger->get_log_level() )
+        {
+            return;
+        }
+
+        std::ostringstream message;
+
+        std::invoke(std::forward<Builder>(builder), message);
+
+        auto text = std::move(message).str();
+
+        logger->log(module, type, text.c_str());
+    }
 
     static void error(const char* module, const std::string& msg)
     {
@@ -140,9 +171,23 @@ public:
         logger->log(module, Log::DDEBUG, msg.c_str());
     }
 
+    template<typename Builder>
+    requires std::invocable<Builder&&, std::ostream&>
+    static void ddebug(const char* module, Builder&& builder)
+    {
+        log(module, Log::DDEBUG, std::forward<Builder>(builder));
+    }
+
     static void dddebug(const char* module, const std::string& msg)
     {
         logger->log(module, Log::DDDEBUG, msg.c_str());
+    }
+
+    template<typename Builder>
+    requires std::invocable<Builder&&, std::ostream&>
+    static void dddebug(const char* module, Builder&& builder)
+    {
+        log(module, Log::DDDEBUG, std::forward<Builder>(builder));
     }
 
     static Log::MessageType log_level()
@@ -155,10 +200,15 @@ public:
         return _log_type;
     };
 
-private:
-    NebulaLog(){};
+    static bool initialized()
+    {
+        return (logger != 0);
+    }
 
-    ~NebulaLog(){};
+private:
+    NebulaLog() {};
+
+    ~NebulaLog() {};
 
     static LogType _log_type;
     static Log *   logger;

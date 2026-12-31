@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -37,8 +37,8 @@ source ${DRIVER_PATH}/../../etc/datastore/datastore.conf
 
 # -------- Get mkfs and datastore arguments from OpenNebula core ------------
 
-DRV_ACTION=$1
-ID=$2
+DRV_ACTION=`cat -`
+ID=$1
 
 XPATH="${DRIVER_PATH}/../xpath.rb -b $DRV_ACTION"
 
@@ -50,21 +50,29 @@ done < <($XPATH     /DS_DRIVER_ACTION_DATA/DATASTORE/BASE_PATH \
                     /DS_DRIVER_ACTION_DATA/DATASTORE/TEMPLATE/RESTRICTED_DIRS \
                     /DS_DRIVER_ACTION_DATA/DATASTORE/TEMPLATE/SAFE_DIRS \
                     /DS_DRIVER_ACTION_DATA/DATASTORE/TEMPLATE/BRIDGE_LIST \
+                    /DS_DRIVER_ACTION_DATA/DATASTORE/TEMPLATE/NFS_AUTO_ENABLE \
+                    /DS_DRIVER_ACTION_DATA/DATASTORE/TEMPLATE/NFS_AUTO_HOST \
+                    /DS_DRIVER_ACTION_DATA/DATASTORE/TEMPLATE/NFS_AUTO_PATH \
+                    /DS_DRIVER_ACTION_DATA/DATASTORE/TEMPLATE/NFS_AUTO_OPTS \
                     /DS_DRIVER_ACTION_DATA/IMAGE/FORMAT \
                     /DS_DRIVER_ACTION_DATA/IMAGE/SIZE \
                     /DS_DRIVER_ACTION_DATA/IMAGE/FS )
 
 unset i
 
-BASE_PATH="${XPATH_ELEMENTS[i++]}"
+DS_BASE_PATH="${XPATH_ELEMENTS[i++]}"
 RESTRICTED_DIRS="${XPATH_ELEMENTS[i++]}"
 SAFE_DIRS="${XPATH_ELEMENTS[i++]}"
 BRIDGE_LIST="${XPATH_ELEMENTS[i++]}"
+ANFS_ENABLE="${XPATH_ELEMENTS[i++]}"
+ANFS_HOST="${XPATH_ELEMENTS[i++]}"
+ANFS_PATH="${XPATH_ELEMENTS[i++]}"
+ANFS_OPTS="${XPATH_ELEMENTS[i++]}"
 FORMAT="${XPATH_ELEMENTS[i++]}"
 SIZE="${XPATH_ELEMENTS[i++]}"
 FS="${XPATH_ELEMENTS[i++]}"
 
-set_up_datastore "$BASE_PATH" "$RESTRICTED_DIRS" "$SAFE_DIRS"
+set_up_datastore "$DS_BASE_PATH" "$RESTRICTED_DIRS" "$SAFE_DIRS"
 
 DST=`generate_image_path`
 
@@ -79,27 +87,31 @@ fi
 set -e -o pipefail
 
 FS_OPTS=$(eval $(echo "echo \$FS_OPTS_$FS"))
+
+# This command may fail, leave it here so that failure is propagated via `set -e`
 MKFS_CMD=`mkfs_command $DST $FORMAT $SIZE "$SUPPORTED_FS" "$FS" "$FS_OPTS"`
 
-REMOTE_REGISTER_CMD=$(cat <<EOF
-    set -e -o pipefail
-    export PATH=/usr/sbin:/sbin:\$PATH
-
-    mkdir -p $BASE_PATH
-
-    $MKFS_CMD
+MKFS_CMD=$(cat <<EOF
+set -e -o pipefail
+mkdir -p "$DS_BASE_PATH"
+`autonfs_tmpsetup_command "$DS_BASE_PATH" "$ANFS_ENABLE" "$ANFS_HOST" "$ANFS_PATH" "$ANFS_OPTS"`
+$MKFS_CMD
 EOF
 )
 
 if [ -n "$BRIDGE_LIST" ]; then
+    REMOTE_REGISTER_CMD=$(cat <<EOF
+export PATH=/usr/sbin:/sbin:\$PATH
+$MKFS_CMD
+EOF
+    )
+
     DST_HOST=`get_destination_host $ID`
 
     ssh_exec_and_log "$DST_HOST" "$REMOTE_REGISTER_CMD" \
         "Unable to create image with format $FORMAT in $DST_HOST:$DST"
 
 else
-    mkdir -p "$BASE_PATH"
-
     multiline_exec_and_log "$MKFS_CMD" \
         "Unable to create image with format $FORMAT in $DST"
 fi

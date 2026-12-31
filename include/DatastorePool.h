@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -27,9 +27,7 @@ class DatastorePool : public PoolSQL
 public:
     DatastorePool(SqlDB * db,
                   const std::vector<const SingleAttribute *>& _inherit_attrs,
-                  std::vector<const SingleAttribute *>& encrypted_attrs);
-
-    ~DatastorePool(){};
+                  const std::vector<const SingleAttribute *>& encrypted_attrs);
 
     /* ---------------------------------------------------------------------- */
     /* Constants for DB management                                            */
@@ -126,7 +124,7 @@ public:
      *    @return 0 on success, -1 DB error
      *            -3 Datastore's Image IDs set is not empty
      */
-    int drop(PoolObjectSQL * objsql, std::string& error_msg);
+    int drop(PoolObjectSQL * objsql, std::string& error_msg) override;
 
     /**
      *  Bootstraps the database table(s) associated to the Datastore pool
@@ -149,30 +147,19 @@ public:
      *  @return 0 on success
      */
     int dump(std::string& oss, const std::string& where, int sid, int eid,
-        bool desc)
+             bool desc) override
     {
         return PoolSQL::dump(oss, "DATASTORE_POOL", "body", one_db::ds_table,
-                where, sid, eid, desc);
+                             where, sid, eid, desc);
     };
 
     /**
-     *  Lists the Datastore ids
-     *  @param oids a vector with the oids of the objects.
+     *  Adds to the disk the datastore inherit attributes and conf values
+     *    @param ds_id of the datastore to use
+     *    @para disk vector attribute for the disk
      *
-     *  @return 0 on success
+     *    @return -1 if the DS does not exists
      */
-     int list(std::vector<int>& oids)
-     {
-        return PoolSQL::list(oids, one_db::ds_table);
-     }
-
-     /**
-      *  Adds to the disk the datastore inherit attributes and conf values
-      *    @param ds_id of the datastore to use
-      *    @para disk vector attribute for the disk
-      *
-      *    @return -1 if the DS does not exists
-      */
     int disk_attribute(int ds_id, VirtualMachineDisk * disk);
 
     /**
@@ -205,11 +192,11 @@ private:
      *  Factory method to produce objects
      *    @return a pointer to the new object
      */
-    PoolObjectSQL * create()
+    PoolObjectSQL * create() override
     {
         std::set<int> empty;
 
-        return new Datastore(-1,-1,"","", 0, 0, empty);
+        return new Datastore(-1, -1, "", "", 0, 0, empty);
     };
 };
 

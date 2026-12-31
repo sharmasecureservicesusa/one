@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -22,6 +22,7 @@
 #include <time.h>
 #include <set>
 #include <map>
+#include <span>
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
@@ -43,17 +44,21 @@
  *  The monitor probe may report additional information such as VENDOR_NAME,
  *  DEVICE_NAME, CLASS_NAME...
  */
+struct HostShareConf;
+
+struct HostShareCapacity;
+
 class HostSharePCI : public Template
 {
 public:
 
-    HostSharePCI() : Template(false, '=', "PCI_DEVICES"){};
+    HostSharePCI() : Template(false, '=', "PCI_DEVICES") {};
 
     HostSharePCI(const HostSharePCI& src);
 
-    virtual ~HostSharePCI()
+    ~HostSharePCI() override
     {
-        clear();
+        HostSharePCI::clear();
     };
 
     /**
@@ -63,6 +68,17 @@ public:
      *    @return 0 on success
      */
     int from_xml_node(const xmlNodePtr node);
+
+    /**
+     *  Return nonempty SWITCH labels shared by at least two VM devices.
+     *  A device with a unique label is an ordinary PCI request.
+     */
+    static std::set<std::string> switch_labels(std::span<const VectorAttribute * const> devices);
+
+    static bool has_switch(std::span<const VectorAttribute * const> devices)
+    {
+        return !switch_labels(devices).empty();
+    }
 
     /**
      *  Test whether this PCI device set has the requested devices available.
@@ -78,16 +94,22 @@ public:
      *    @param devs list of requested PCI devices, will include address of
      *    assigned devices.
      *    @param vmid of the VM
+     *    @param hp host/cluster vGPU profile
+     *
+     *    @return true if the devices where added
+     *
+     *    NOTE THIS FUNCTION DOES NOT PERFORM ANY ROLLBACK
      */
-    void add(std::vector<VectorAttribute *> &devs, int vmid);
+    bool add(HostShareCapacity &sr);
 
     /**
      *  Remove the VM assignment from the PCI device list
      */
-    void del(const std::vector<VectorAttribute *> &devs, int vmid);
+    void del(HostShareCapacity &sr);
 
     /**
-     *  Revert the VM assignment from the PCI device list
+     *  Revert the VM assignment from the PCI device list. It copies
+     *  back the attributes from the previous PCI device
      */
     void revert(std::vector<VectorAttribute *> &devs);
 
@@ -95,7 +117,7 @@ public:
      *  Updates the PCI list with monitor data, it will create or
      *  remove PCIDevices as needed.
      */
-    void set_monitorization(Template& ht);
+    void set_monitorization(Template& ht, const HostShareConf& hconf);
 
     void clear() override;
 
@@ -112,7 +134,7 @@ public:
     /**
      *  Gets a 4 hex digits value from attribute
      *    @param name of the attribute
-     *    @pci_device VectorAttribute representing the device
+     *    @param pci_device VectorAttribute representing the device
      *    @return the 0 if not found, -1 syntax error, >0 valid hex value
      */
     static int get_pci_value(const char * name,
@@ -125,19 +147,27 @@ public:
      *    - VM_SLOT: PCI_ID + 1
      *    - VM_FUNCTION: 0
      *    - VM_ADDRESS: BUS:SLOT.0
+     *
+     *  When the machine type is q35, SLOT needs to be 0, and devices are attached
+     *  to a different bus. Use param slot_index to select this behavior
+     *    - VM_SLOT: 0
+     *    - VM_BUS: PCI_ID + 1
+     *
+     *  When the VM uses a VM topology it assigns a VM_BUS_INDEX to match the
+     *  associated pcie-root-port.
+     *
      *  @param pci_device to set the address in
-     *  @param default_bus if not set in PCI attribute (PCI_PASSTHROUGH_BUS
-     *   in oned.conf)
+     *  @param palloc map of allocated pci ports per numa node
+     *  @param bus_index when true devices uses slot = 0 and bus = pci_id + 1
+     *  @param nodes when >0 generate NUMA-aware VM addresses for the PCI device
+     *
      *  @return -1 if wrong bus 0 on success
      */
-    static int set_pci_address(VectorAttribute * pci_device, const std::string& dbus);
-
+    static int set_pci_address(VectorAttribute * pci_device,
+                               std::map<unsigned int, std::set<unsigned int>>& palloc,
+                               bool bus_index,
+                               const std::vector<VectorAttribute *> &nodes);
 private:
-    /**
-     *  Sets the internal class structures from the template
-     */
-    void init();
-
     /**
      *  Internal structure to represent PCI devices for fast look up and
      *  update
@@ -148,7 +178,7 @@ private:
 
         PCIDevice(const PCIDevice& src);
 
-        ~PCIDevice(){};
+        ~PCIDevice() {};
 
         unsigned int vendor_id;
         unsigned int device_id;
@@ -162,6 +192,67 @@ private:
     };
 
     std::map<std::string, PCIDevice *> pci_devices;
+
+    /**
+     *  Sets the internal class structures from the template
+     */
+    void init();
+
+    /**
+     *  Test if there is a suitable PCI device for the VM request. The test
+     *  is done using the VENDOR/DEVICE/CLASS attributes
+     *
+     *  @param dev VM attribute that represents the decive request
+     *  @param addrs PCI addresses that should be considered in use
+     *
+     *  @return true if the device can be allocated to this host
+     */
+    bool test_by_name(const VectorAttribute *dev, std::set<std::string>& addrs) const;
+
+    /**
+     *  Test if there is a suitable PCI device for the VM request. The test
+     *  is done using the specific address and checks the physical switch for grouped requests.
+     *
+     *  @param addr the requested address
+     *  @param groups physical switch selected for each SWITCH label
+     *  @param label shared SWITCH label, empty for standalone devices
+     *
+     *  @return true if the device can be allocated to this host
+     */
+    bool test_by_addr(const std::string& addr, std::map<std::string, std::string>& groups,
+                      const std::string& label = {}) const;
+
+    /**
+     *  Test if a VF of the requested physical function is available
+     *
+     *  @param device VM attribute with PF_IFNAME or PF_ADDRESS
+     *  @param addrs PCI addresses that should be considered in use
+     */
+    bool test_by_pf(const VectorAttribute *dev, std::set<std::string>& addrs) const;
+
+    /**
+     *  Allocates the given VM device using the VENDOR/DEVICE/CLASS attributes
+     *  @param device VM attribute that represents the decive request
+     */
+    bool add_by_name(VectorAttribute *device,
+                     std::map<unsigned int, std::set<unsigned int>>& palloc,
+                     HostShareCapacity &sr, bool switched);
+
+    /**
+     *  Allocates the given VM device using the SHORT_ADDRESS attribute
+     *  @param device VM attribute that represents the device request
+     */
+    bool add_by_addr(VectorAttribute *device,
+                     const std::string& addr,
+                     std::map<unsigned int, std::set<unsigned int>>& palloc,
+                     HostShareCapacity &sr, bool switched);
+
+    /**
+     *  Allocates a VF of the requested physical function
+     */
+    bool add_by_pf(VectorAttribute *device,
+                   std::map<unsigned int, std::set<unsigned int>>& palloc,
+                   HostShareCapacity &sr, bool switched);
 };
 
 #endif /*HOST_SHARE_PCI_H_*/

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -21,7 +21,10 @@
 #include <set>
 #include <vector>
 #include <string>
+#include <string_view>
 #include <functional>
+#include <memory>
+#include <utility>
 
 #include <libxml/tree.h>
 #include <libxml/parser.h>
@@ -43,19 +46,18 @@ public:
     explicit Template(bool         _replace_mode = false,
                       const char   _separator    = '=',
                       const char * _xml_root     = "TEMPLATE"):
-                 replace_mode(_replace_mode),
-                 separator(_separator),
-                 xml_root(_xml_root){}
+        replace_mode(_replace_mode),
+        separator(_separator),
+        xml_root(_xml_root) {}
 
     Template(const Template& t)
+        : replace_mode(t.replace_mode)
+        , separator(t.separator)
+        , xml_root(t.xml_root)
     {
-        replace_mode = t.replace_mode;
-        separator    = t.separator;
-        xml_root     = t.xml_root;
-
         for (auto it = t.attributes.begin() ; it != t.attributes.end() ; it++)
         {
-            attributes.insert(make_pair(it->first,(it->second)->clone()));
+            attributes.insert(make_pair(it->first, (it->second)->clone()));
         }
     }
 
@@ -79,7 +81,7 @@ public:
 
             for (auto att : t.attributes)
             {
-                attributes.insert(make_pair(att.first,(att.second)->clone()));
+                attributes.insert(make_pair(att.first, (att.second)->clone()));
             }
         }
 
@@ -182,21 +184,29 @@ public:
      *    ...
      *  </template>
      *  The name of the root element is set when the Template object is created
-     *    @param xml string that hold the xml template representation
-     *    @return a reference to the generated string
+     *
+     *  Hidden attributes are defined as a map, where
+     *    - Simple attributes use an empty set { "PORT", {} }
+     *    - Vector attributes use a set of hidden subattributes { "DB", { "USER", "PASSWD"} }
+     *
+     *  @param xml string that hold the xml template representation
+     *
+     *  @return a reference to the generated string
      */
     std::string& to_xml(std::string& xml) const;
 
-    std::string& to_json(std::string& xml) const;
+    std::string& to_xml(std::string& xml, const std::string& extra) const;
 
-    std::string& to_token(std::string& xml) const;
+    std::string& to_xml(std::string& xml, const std::map<std::string, std::set<std::string>>& hidden) const;
+
+    std::string& to_json(std::string& xml) const;
 
     /**
      *  Writes the template in a plain text string
      *    @param str string that hold the template representation
      *    @return a reference to the generated string
      */
-    std::string& to_str(std::string& str) const;
+    virtual std::string& to_str(std::string& str) const;
 
     /* ---------------------------------------------------------------------- */
     /* Functions to add, remove and change attributes from a Template         */
@@ -211,16 +221,15 @@ public:
      *  will be freed when the template destructor is called.
      *    @param attr pointer to the attribute
      */
-    virtual void set(Attribute * attr);
+    void set(Attribute * attr);
 
-    virtual void set(std::vector<SingleAttribute *>& values)
+    template<typename T>
+    void set(const std::vector<T *>& values)
     {
-        _set<SingleAttribute>(values);
-    }
-
-    virtual void set(std::vector<VectorAttribute *>& values)
-    {
-        _set<VectorAttribute>(values);
+        for (auto v : values)
+        {
+            set(v);
+        }
     }
 
     /**
@@ -239,7 +248,12 @@ public:
         return replace(name, oss.str());
     }
 
-    int replace(const std::string& name, const std::string& value);
+    int replace(const std::string& name, const char* value)
+    {
+        return replace(name, std::string(value));
+    }
+
+    int replace(const std::string& name, std::string value);
 
     int replace(const std::string& name, const bool& value);
 
@@ -257,6 +271,11 @@ public:
         oss << value;
 
         set(new SingleAttribute(name, oss.str()));
+    }
+
+    void add(const std::string& name, const char* value)
+    {
+        set(new SingleAttribute(name, std::string(value)));
     }
 
     void add(const std::string& name, const std::string& value)
@@ -284,15 +303,48 @@ public:
      *    @return the number of attributes removed
      */
     template<typename T>
-    int remove(const std::string& name, std::vector<T *>& values)
+    int remove(std::string_view name, std::vector<T *>& values)
     {
         int j = 0;
 
         auto index = attributes.equal_range(name);
 
-        for ( auto i = index.first; i != index.second; i++,j++ )
+        for ( auto i = index.first; i != index.second; i++, j++ )
         {
-            values.push_back(static_cast<T *>(i->second));
+            auto att = dynamic_cast<T*>(i->second);
+
+            if (!att)
+            {
+                delete i->second;
+                continue;
+            }
+
+            values.push_back(att);
+        }
+
+        attributes.erase(index.first, index.second);
+
+        return j;
+    }
+
+    template<typename T>
+    int remove(std::string_view name, std::vector<std::unique_ptr<T>>& values)
+    {
+        int j = 0;
+
+        auto index = attributes.equal_range(name);
+
+        for ( auto i = index.first; i != index.second; i++, j++ )
+        {
+            std::unique_ptr<T> va(dynamic_cast<T *>(i->second));
+
+            if (!va)
+            {
+                delete i->second;
+                continue;
+            }
+
+            values.push_back(std::move(va));
         }
 
         attributes.erase(index.first, index.second);
@@ -314,7 +366,7 @@ public:
      *    @param name of the attribute
      *    @return the number of attributes removed
      */
-    virtual int erase(const std::string& name);
+    virtual int erase(std::string_view name);
 
     /* ---------------------------------------------------------------------- */
     /* Functions get attributes from a template                               */
@@ -328,24 +380,24 @@ public:
      *
      *    @return the number of elements in the vector
      */
-    inline virtual int get(const std::string& n,
+    inline virtual int get(std::string_view n,
                            std::vector<const VectorAttribute*>& v) const
     {
         return __get<VectorAttribute>(n, v);
     }
 
-    inline virtual int get(const std::string& n, std::vector<VectorAttribute*>& v)
+    inline virtual int get(std::string_view n, std::vector<VectorAttribute*>& v)
     {
         return __get<VectorAttribute>(n, v);
     }
 
-    inline virtual int get(const std::string& n,
+    inline virtual int get(std::string_view n,
                            std::vector<const SingleAttribute*>& s) const
     {
         return __get<SingleAttribute>(n, s);
     }
 
-    inline virtual int get(const std::string& n, std::vector<SingleAttribute*>& s)
+    inline virtual int get(std::string_view n, std::vector<SingleAttribute*>& s)
     {
         return __get<SingleAttribute>(n, s);
     }
@@ -356,14 +408,15 @@ public:
      *    @param name the attribute name.
      *    @return true first attribute or 0 if not found or wrong type
      */
-    inline const VectorAttribute * get(const std::string& name) const
+    inline const VectorAttribute * get(std::string_view name) const
     {
-      return __get<VectorAttribute>(name);
+        return __get<VectorAttribute>(name);
     }
 
-    inline VectorAttribute * get(const std::string& name)
+    inline VectorAttribute * get(std::string_view name)
     {
-      return __get<VectorAttribute>(name);
+        // Const cast to be able to reuse const method
+        return const_cast<VectorAttribute *>(std::as_const(*this).get(name));
     }
 
     /**
@@ -376,7 +429,7 @@ public:
      *    value, false otherwise.
      */
     template<typename T>
-    bool get(const std::string& name, T& value) const
+    bool get(std::string_view name, T& value) const
     {
         const SingleAttribute * s = __get<SingleAttribute>(name);
 
@@ -399,32 +452,21 @@ public:
         return true;
     }
 
-    virtual bool get(const std::string& name, bool& value) const;
+    virtual bool get(std::string_view name, bool& value) const;
 
-    virtual bool get(const std::string& name, std::string& value) const;
-
-    /**
-     *  Trims the trailing spaces in the attribute
-     *    @param name of the attribute
-     *    @return True if the attribute was found and trimmed
-     */
-    virtual bool trim(const std::string& name);
+    virtual bool get(std::string_view name, std::string& value) const;
 
     /**
-     *  Trims the trailing spaces in the NAME attribute
-     *    @return True if the attribute was found and trimmed
-     */
-    inline virtual bool trim_name()
-    {
-        return trim("NAME");
-    };
+    *  Trims starting and trailing whitespaces for all attribute values
+    */
+    void trim_attributes();
 
     /**
      *  Merges another Template, adding the new attributes and
      *  replacing the existing ones
      *    @param from_tmpl the template to be merged
      */
-     void merge(const Template * from_tmpl);
+    void merge(const Template * from_tmpl);
 
     /**
      *  Check if the template can be safely merge with a base template. If a
@@ -440,7 +482,7 @@ public:
      *   The version of this method without base template just look for any
      *   restricted attribute.
      */
-    virtual bool check_restricted(std::string& rs_attr, const Template* base)
+    virtual bool check_restricted(std::string& rs_attr, const Template* base, bool append)
     {
         return false;
     }
@@ -453,12 +495,12 @@ public:
     /**
      *  Encrypt all secret attributes
      */
-    virtual void encrypt(const std::string& one_key){};
+    virtual void encrypt(const std::string& one_key) {};
 
     /**
      *  Decrypt all secret attributes
      */
-    virtual void decrypt(const std::string& one_key){};
+    virtual void decrypt(const std::string& one_key) {};
 
     /**
      *  @return true if template is empty
@@ -483,7 +525,7 @@ protected:
     /**
      *  The template attributes
      */
-    std::multimap<std::string,Attribute *> attributes;
+    std::multimap<std::string, Attribute *, std::less<>> attributes;
 
     /**
      *  Builds a SingleAttribute from the given node
@@ -491,7 +533,7 @@ protected:
      *
      *    @return the attribute, or 0 if the node doesn't contain a single att.
      */
-    Attribute* single_xml_att(const xmlNode * node);
+    static Attribute* single_xml_att(const xmlNode * node);
 
     /**
      *  Builds a VectorAttribute from the given node
@@ -499,7 +541,7 @@ protected:
      *
      *    @return the attribute, or 0 if the node doesn't contain a vector att.
      */
-    Attribute* vector_xml_att(const xmlNode * node);
+    static Attribute* vector_xml_att(const xmlNode * node);
 
     /**
      *  Parses a list of restricted attributes in the form ATTRIBUTE_NAME or
@@ -514,7 +556,7 @@ protected:
      *    If the RA is Single the sub attribute list will be empty.
      */
     static void parse_restricted(const std::vector<const SingleAttribute *>& ras,
-        std::map<std::string, std::set<std::string> >& rattr_m);
+                                 std::map<std::string, std::set<std::string> >& rattr_m);
 
     /**
      *  Check if the template can be safely merge with a base template. If a
@@ -529,10 +571,10 @@ protected:
      *    in the template
      */
     bool check_restricted(std::string& rs_attr, const Template* base,
-           const std::map<std::string, std::set<std::string> >& ras);
+                          const std::map<std::string, std::set<std::string> >& ras, bool append);
 
     bool check_restricted(std::string& rs_attr,
-           const std::map<std::string, std::set<std::string> >& ras);
+                          const std::map<std::string, std::set<std::string> >& ras);
 
     /**
      *  Parses a list of encrypted attributes in the form ATTRIBUTE_NAME or
@@ -547,7 +589,7 @@ protected:
      *    If the EA is Single the sub attribute list will be empty.
      */
     static void parse_encrypted(const std::vector<const SingleAttribute *>& eas,
-        std::map<std::string, std::set<std::string> >& eattr_m);
+                                std::map<std::string, std::set<std::string> >& eattr_m);
 
     /**
      *  Encrypt all secret attributes
@@ -599,8 +641,8 @@ private:
      *
      *    @return the number of elements in the vector
      */
-    template<typename T>
-    int __get(const std::string& name, std::vector<const T *>& values) const
+    template<typename T, typename K = std::string>
+    int __get(const K& name, std::vector<const T *>& values) const
     {
         int j = 0;
 
@@ -623,8 +665,8 @@ private:
     }
 
     /* Non-const version of get for all attributes  */
-    template<typename T>
-    int __get(const std::string& name, std::vector<T *>& values)
+    template<typename T, typename K = std::string>
+    int __get(const K& name, std::vector<T *>& values)
     {
         int j = 0;
 
@@ -652,33 +694,22 @@ private:
      *    @param name the attribute name.
      *    @return true first attribute or 0 if not found or wrong type
      */
-    template<typename T>
-    const T * __get(const std::string& s) const
+    template<typename T, typename K = std::string>
+    const T * __get(const K& s) const
     {
-        std::vector<const T*> atts;
+        auto index = attributes.equal_range(s);
 
-        if (__get<T>(s, atts) < 1)
+        for (auto i = index.first; i != index.second; ++i)
         {
-            return 0;
+            const T * vatt = dynamic_cast<const T *>(i->second);
+
+            if (vatt != nullptr)
+            {
+                return vatt;
+            }
         }
 
-        return atts[0];
-    }
-
-    template<typename T>
-    T * __get(const std::string& s)
-    {
-        return const_cast<T *>(
-                static_cast<const Template&>(*this).__get<T>(s));
-    }
-
-    template<typename T>
-    void _set(std::vector<T *>& values)
-    {
-        for (auto v : values)
-        {
-            set(v);
-        }
+        return nullptr;
     }
 };
 

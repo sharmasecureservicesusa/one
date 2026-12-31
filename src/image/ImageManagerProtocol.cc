@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -38,7 +38,10 @@ void ImageManager::_undefined(unique_ptr<image_msg_t> msg)
 
 void ImageManager::_stat(unique_ptr<image_msg_t> msg)
 {
-    NebulaLog::dddebug("ImM", "_stat: " + msg->payload());
+    NebulaLog::dddebug("ImM", [&](std::ostream& log)
+    {
+        log << "_stat: " << msg->payload();
+    });
 
     if (msg->status() == "SUCCESS")
     {
@@ -60,29 +63,39 @@ void ImageManager::_stat(unique_ptr<image_msg_t> msg)
 void ImageManager::_cp(unique_ptr<image_msg_t> msg)
 {
     const auto& info = msg->payload();
-    NebulaLog::dddebug("ImM", "_cp: " + info);
+    NebulaLog::dddebug("ImM", [&](std::ostream& log)
+    {
+        log << "_cp: " << info;
+    });
 
-    string  source, format;
-    int     ds_id = -1;
+    string source, format;
+    int ds_id = -1;
 
     ostringstream oss;
-    istringstream is(info);
+
+    if (msg->status() == "SUCCESS")
+    {
+        // CP returns "<source> <format>". Only the format is a single word.
+        source = one_util::trim(info);
+        const auto sep = source.find_last_of(" \t\r\n\v\f");
+
+        if (sep != string::npos)
+        {
+            format = source.substr(sep + 1);
+            source.erase(sep);
+        }
+    }
 
     auto image = ipool->get(msg->oid());
 
     if (!image)
     {
-        if (msg->status() == "SUCCESS")
+        if (!source.empty())
         {
-            is >> source >> ws;
+            oss << "CP operation succeeded but image no longer exists."
+                << " Source image: " << source << ", may be left in datastore";
 
-            if (!source.empty())
-            {
-                oss << "CP operation succeeded but image no longer exists."
-                    << " Source image: " << source << ", may be left in datastore";
-
-                NebulaLog::log("ImM", Log::ERROR, oss);
-            }
+            NebulaLog::log("ImM", Log::ERROR, oss);
         }
 
         return;
@@ -90,27 +103,25 @@ void ImageManager::_cp(unique_ptr<image_msg_t> msg)
 
     ds_id = image->get_ds_id();
 
-    if (msg->status() != "SUCCESS")
-    {
-       goto error;
-    }
-
-    is >> source >> ws;
-
-    if (is.fail())
+    if (source.empty())
     {
         goto error;
     }
 
-    is >> format >> ws;
+    // A driver may pad the field separator. Keep any trailing space that
+    // belongs to the registered path itself (e.g. a VirtioFS directory).
+    if (source != image->get_path())
+    {
+        source = one_util::trim(source);
+    }
 
-    if (is.fail() || format.empty())
+    image->set_source(source);
+
+    if (format.empty())
     {
         oss << "CP operation succeeded but image FORMAT was not returned.";
         goto error_common;
     }
-
-    image->set_source(source);
 
     image->set_format(format);
 
@@ -154,10 +165,21 @@ error_common:
 
 void ImageManager::_clone(unique_ptr<image_msg_t> msg)
 {
-    NebulaLog::dddebug("ImM", "_clone: " + msg->payload());
+    const auto& info = msg->payload();
 
     int     cloning_id;
     int     ds_id = -1;
+    string  source, format;
+
+    ostringstream oss;
+    istringstream is(info);
+
+    NebulaLog::dddebug("ImM", [&](std::ostream& log)
+    {
+        log << "_clone: " << info;
+    });
+
+    is >> skipws;
 
     auto image = ipool->get(msg->oid());
 
@@ -165,12 +187,12 @@ void ImageManager::_clone(unique_ptr<image_msg_t> msg)
     {
         if (msg->status() == "SUCCESS")
         {
-            ostringstream oss;
+            is >> source;
 
-            if (!msg->payload().empty())
+            if (!source.empty())
             {
                 oss << "CLONE operation succeeded but image no longer exists."
-                    << " Source image: " << msg->payload()
+                    << " Source image: " << source
                     << ", may be left in datastore";
 
                 NebulaLog::log("ImM", Log::ERROR, oss);
@@ -185,10 +207,24 @@ void ImageManager::_clone(unique_ptr<image_msg_t> msg)
 
     if (msg->status() != "SUCCESS")
     {
-       goto error;
+        goto error;
     }
 
-    image->set_source(msg->payload());
+    is >> source;
+
+    if (is.fail())
+    {
+        goto error;
+    }
+
+    image->set_source(source);
+
+    is >> format;
+
+    if (!format.empty())
+    {
+        image->set_format(format);
+    }
 
     image->set_state_unlock();
 
@@ -207,11 +243,7 @@ void ImageManager::_clone(unique_ptr<image_msg_t> msg)
     return;
 
 error:
-    ostringstream oss;
-
     oss << "Error cloning from Image " << cloning_id;
-
-    const auto& info = msg->payload();
 
     if (!info.empty() && (info[0] != '-'))
     {
@@ -236,7 +268,10 @@ error:
 
 void ImageManager::_mkfs(unique_ptr<image_msg_t> msg)
 {
-    NebulaLog::dddebug("ImM", "_mkfs: " + msg->payload());
+    NebulaLog::dddebug("ImM", [&](std::ostream& log)
+    {
+        log << "_mkfs: " << msg->payload();
+    });
 
     int vm_id   = -1;
     int disk_id = -1;
@@ -256,14 +291,14 @@ void ImageManager::_mkfs(unique_ptr<image_msg_t> msg)
     {
         if (msg->status() == "SUCCESS")
         {
-            ostringstream oss;
-
             if (!source.empty())
             {
-                oss << "MkFS operation succeeded but image no longer exists."
+                oss << "MKFS operation succeeded but image no longer exists."
                     << " Source image: " << source << ", may be left in datastore";
 
                 NebulaLog::log("ImM", Log::ERROR, oss);
+
+                oss.str("");
             }
         }
 
@@ -271,8 +306,7 @@ void ImageManager::_mkfs(unique_ptr<image_msg_t> msg)
     }
     else if (image->get_state() == Image::DELETE)
     {
-        NebulaLog::info("ImM", "Ignoring mkfs callback, image is "
-                "being deleted");
+        NebulaLog::info("ImM", "Ignoring mkfs callback, image is being deleted");
 
         return;
     }
@@ -339,7 +373,7 @@ void ImageManager::_mkfs(unique_ptr<image_msg_t> msg)
         goto error_fmt;
     }
 
-    if (image = ipool->get(msg->oid()))
+    if ((image = ipool->get(msg->oid())))
     {
         image->set_format(format);
 
@@ -414,35 +448,112 @@ error:
 
 void ImageManager::_rm(unique_ptr<image_msg_t> msg)
 {
-    NebulaLog::dddebug("ImM", "_rm: " + msg->payload());
+    NebulaLog::dddebug("ImM", [&](std::ostream& log)
+    {
+        log << "_rm: " << msg->payload();
+    });
 
+    int img_id = msg->oid();
     int ds_id = -1;
+    int uid;
+    int gid;
     int rc;
 
     string tmp_error;
     string source;
 
+    long long size;
+    long long snap_size;
+
     ostringstream oss;
 
-    if ( auto image = ipool->get(msg->oid()) )
+    int backup_vm_id = -1;
+
+    bool success = msg->status() == "SUCCESS";
+
+    if ( auto image = ipool->get(img_id) )
     {
+        bool force = false;
+        image->get_template_attribute("FORCE_DELETE", force);
+
+        success = success || force;
+
+        if (!success)
+        {
+            oss << "Error removing image from datastore. Retry the operation "
+                << "or manually remove image source " << source << " and run "
+                << "the delete --force operation to completely delete the image";
+
+            image->set_template_error_message(oss.str());
+
+            image->set_state(Image::ERROR);
+
+            ipool->update(image.get());
+
+            goto error;
+        }
+
         ds_id  = image->get_ds_id();
+        uid    = image->get_uid();
+        gid    = image->get_gid();
         source = image->get_source();
+        size   = image->get_size();
+        snap_size = (image->get_snapshots()).total_size();
+
+        if ( image->get_type() == Image::BACKUP )
+        {
+            auto ids  = image->get_running_ids();
+            auto first = ids.cbegin();
+
+            if (first != ids.cend())
+            {
+                backup_vm_id = *first;
+            }
+        }
 
         rc = ipool->drop(image.get(), tmp_error);
+
+        if (rc < 0)
+        {
+            goto error_drop;
+        }
     }
     else
     {
         return;
     }
 
-    if (msg->status() != "SUCCESS")
+    // Remove Image reference from Datastore
+    if ( auto ds = dspool->get(ds_id) )
     {
-        goto error;
+        ds->del_image(img_id);
+        dspool->update(ds.get());
     }
-    else if (rc < 0)
+
+    // Update Group & User quota counters
+    Quotas::ds_del(uid, gid, ds_id, size + snap_size);
+
+    // Remove Image reference from VM backups
+    if ( backup_vm_id != -1 )
     {
-        goto error_drop;
+        VirtualMachinePool * vmpool = Nebula::instance().get_vmpool();
+
+        if ( auto vm = vmpool->get(backup_vm_id) )
+        {
+            vm->backups().del(img_id);
+
+            //Reset increment pointers when removing active incremental backup
+            if (vm->backups().incremental_backup_id() == img_id)
+            {
+                vm->backups().last_increment_id(-1);
+
+                vm->backups().incremental_backup_id(-1);
+            }
+
+            vmpool->update(vm.get());
+        }
+
+        // TODO BACKUP QUOTA ROLLBACK
     }
 
     NebulaLog::info("ImM", "Image successfully removed.");
@@ -459,9 +570,6 @@ error_drop:
     return;
 
 error:
-    oss << "Error removing image from datastore. Manually remove image source "
-        << source << " to completely delete the image";
-
     const auto& info = msg->payload();
 
     if (!info.empty() && (info[0] != '-'))
@@ -478,7 +586,10 @@ error:
 
 void ImageManager::_monitor(unique_ptr<image_msg_t> msg)
 {
-    NebulaLog::dddebug("ImM", "_monitor: " + msg->payload());
+    NebulaLog::dddebug("ImM", [&](std::ostream& log)
+    {
+        log << "_monitor: " << msg->payload();
+    });
 
     ostringstream oss;
 
@@ -560,7 +671,10 @@ void ImageManager::_monitor(unique_ptr<image_msg_t> msg)
 
 void ImageManager::_snap_delete(unique_ptr<image_msg_t> msg)
 {
-    NebulaLog::dddebug("ImM", "_snap_delete: " + msg->payload());
+    NebulaLog::dddebug("ImM", [&](std::ostream& log)
+    {
+        log << "_snap_delete: " << msg->payload();
+    });
 
     long long   snap_size;
     int         ds_id, uid, gid;
@@ -590,7 +704,7 @@ void ImageManager::_snap_delete(unique_ptr<image_msg_t> msg)
         ds_id     = image->get_ds_id();
         uid       = image->get_uid();
         gid       = image->get_gid();
-        snap_size = (image->get_snapshots()).get_snapshot_size(snap_id);
+        snap_size = (image->get_snapshots()).snapshot_size(snap_id);
 
         image->delete_snapshot(snap_id);
     }
@@ -635,7 +749,10 @@ void ImageManager::_snap_delete(unique_ptr<image_msg_t> msg)
 
 void ImageManager::_snap_revert(unique_ptr<image_msg_t> msg)
 {
-    NebulaLog::dddebug("ImM", "_snap_revert: " + msg->payload());
+    NebulaLog::dddebug("ImM", [&](std::ostream& log)
+    {
+        log << "_snap_revert: " << msg->payload();
+    });
 
     auto image = ipool->get(msg->oid());
 
@@ -644,7 +761,12 @@ void ImageManager::_snap_revert(unique_ptr<image_msg_t> msg)
         return;
     }
 
+    int uid = image->get_uid();
+    int gid = image->get_gid();
+
     int snap_id = image->get_target_snapshot();
+
+    Template ds_quotas;
 
     image->set_state_unlock();
 
@@ -659,7 +781,7 @@ void ImageManager::_snap_revert(unique_ptr<image_msg_t> msg)
 
     if (msg->status() == "SUCCESS")
     {
-        image->revert_snapshot(snap_id);
+        image->revert_snapshot(snap_id, ds_quotas);
     }
     else
     {
@@ -682,13 +804,18 @@ void ImageManager::_snap_revert(unique_ptr<image_msg_t> msg)
     image->clear_target_snapshot();
 
     ipool->update(image.get());
+
+    Quotas::ds_del(uid, gid, &ds_quotas);
 }
 
 /* -------------------------------------------------------------------------- */
 
 void ImageManager::_snap_flatten(unique_ptr<image_msg_t> msg)
 {
-    NebulaLog::dddebug("ImM", "_snap_flatten: " + msg->payload());
+    NebulaLog::dddebug("ImM", [&](std::ostream& log)
+    {
+        log << "_snap_flatten: " << msg->payload();
+    });
 
     long long   snap_size;
     int         ds_id, uid, gid;
@@ -705,7 +832,7 @@ void ImageManager::_snap_flatten(unique_ptr<image_msg_t> msg)
         ds_id     = image->get_ds_id();
         uid       = image->get_uid();
         gid       = image->get_gid();
-        snap_size = (image->get_snapshots()).get_total_size();
+        snap_size = (image->get_snapshots()).total_size();
 
         image->clear_snapshots();
     }
@@ -743,6 +870,148 @@ void ImageManager::_snap_flatten(unique_ptr<image_msg_t> msg)
         quotas.add("IMAGES", 0);
 
         Quotas::ds_del(uid, gid, &quotas);
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+
+void ImageManager::_restore(unique_ptr<image_msg_t> msg)
+{
+    NebulaLog::dddebug("ImM", [&](std::ostream& log)
+    {
+        log << "_restore: " << msg->payload();
+    });
+
+    if (msg->status() == "SUCCESS")
+    {
+        if (msg->payload().empty())
+        {
+            notify_request(msg->oid(), false,
+                           "Cannot get info about restored disk images");
+            return;
+        }
+
+        NebulaLog::log("ImM", Log::INFO, "Backup successfully restored: "
+                       + msg->payload());
+
+        notify_request(msg->oid(), true, msg->payload());
+    }
+    else
+    {
+        notify_request(msg->oid(), false, msg->payload());
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+
+void ImageManager::_increment_flatten(unique_ptr<image_msg_t> msg)
+{
+    NebulaLog::dddebug("ImM", [&](std::ostream& log)
+    {
+        log << "_increment_flatten: " << msg->payload();
+    });
+
+    auto image = ipool->get(msg->oid());
+
+    if ( !image )
+    {
+        return;
+    }
+
+    bool error = false;
+
+    long long size_orig;
+    long long size_new;
+
+    int ds_id = image->get_ds_id();
+    int uid   = image->get_uid();
+    int gid   = image->get_gid();
+
+    auto ids   = image->get_running_ids();
+    auto first = ids.cbegin();
+
+    int vm_id  = -1;
+
+    if (first != ids.cend())
+    {
+        vm_id = *first;
+    }
+
+    if (msg->status() == "SUCCESS")
+    {
+        auto& increments = image->increments();
+
+        size_orig = image->get_size();
+
+        string size_mb;
+        string chain;
+
+        istringstream is(msg->payload());
+
+        is >> size_mb;
+
+        is >> chain;
+
+        int rc = increments.update_increments(chain, size_mb);
+
+        size_new = increments.total_size();
+
+        image->set_size(size_new);
+
+        error = rc == -1;
+    }
+    else
+    {
+        error = true;
+    }
+
+    if (error)
+    {
+        ostringstream oss;
+        oss << "Error flattening backup increments";
+
+        const auto& info = msg->payload();
+
+        if (!info.empty() && (info[0] != '-'))
+        {
+            oss << ": " << info;
+        }
+
+        image->set_template_error_message(oss.str());
+
+        NebulaLog::log("ImM", Log::ERROR, oss);
+    }
+
+    image->set_state_unlock();
+
+    ipool->update(image.get());
+
+    image.reset();
+
+    if (msg->status() == "SUCCESS")
+    {
+        Template quotas;
+
+        quotas.add("DATASTORE", ds_id);
+        quotas.add("SIZE", size_orig - size_new);
+        quotas.add("IMAGES", 0);
+
+        Quotas::ds_del(uid, gid, &quotas);
+    }
+
+    /* ---------------------------------------------------------------------- */
+    /* Update VM state to RUNNING/POWEROFF after increment_flatten            */
+    /* ---------------------------------------------------------------------- */
+    if ( vm_id != -1 )
+    {
+        VirtualMachinePool* vmpool = Nebula::instance().get_vmpool();
+
+        if (auto vm = vmpool->get(vm_id))
+        {
+            vm->backups().active_flatten(false);
+
+            vmpool->update(vm.get());
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -40,9 +40,9 @@ private:
     // Constructor/Destructor
     // *************************************************************************
 
-    HookStateImage():state(Image::INIT){};
+    HookStateImage():state(Image::INIT) {};
 
-    virtual ~HookStateImage() = default;
+    ~HookStateImage() override = default;
 
     /**
      *  Check if type dependent attributes are well defined.
@@ -50,7 +50,7 @@ private:
      *    @param error_str string with error information
      *    @return 0 on success
      */
-    int parse_template(Template *tmpl, std::string& error_str);
+    int parse_template(Template *tmpl, std::string& error_str) override;
 
     /**
      *  Rebuilds the object from a template
@@ -58,14 +58,14 @@ private:
      *
      *    @return 0 on success, -1 otherwise
      */
-    int from_template(const Template * tmpl, std::string& error);
+    int from_template(const Template * tmpl, std::string& error) override;
 
     /* Checks the mandatory template attributes
      *    @param tmpl The hook template
      *    @param error string describing the error if any
      *    @return 0 on success
      */
-    int post_update_template(Template * tmpl, std::string& error);
+    int post_update_template(Template * tmpl, std::string& error) override;
 
     // -------------------------------------------------------------------------
     // Hook API Attributes

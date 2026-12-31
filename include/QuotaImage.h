@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -30,7 +30,7 @@
  *   0 = unlimited, default if missing
  */
 
-class QuotaImage :  public Quota
+class QuotaImage : public Quota
 {
 public:
 
@@ -38,11 +38,8 @@ public:
         Quota("IMAGE_QUOTA",
               "IMAGE",
               IMAGE_METRICS,
-              NUM_IMAGE_METRICS,
               is_default)
     {};
-
-    ~QuotaImage(){};
 
     /**
      *  Check if the resource allocation will exceed the quota limits. If not
@@ -52,13 +49,13 @@ public:
      *    @param error string
      *    @return true if the operation can be performed
      */
-    bool check(Template* tmpl, Quotas& default_quotas, std::string& error);
+    bool check(Template* tmpl, Quotas& default_quotas, std::string& error) override;
 
     /**
      *  Decrement usage counters when deallocating image
      *    @param tmpl template for the resource
      */
-    void del(Template* tmpl);
+    void del(Template* tmpl) override;
 
 protected:
 
@@ -72,12 +69,10 @@ protected:
      *    @return 0 on success, -1 if not found
      */
     int get_default_quota(const std::string& id,
-                        Quotas& default_quotas,
-                        VectorAttribute **va);
+                          Quotas& default_quotas,
+                          VectorAttribute **va) override;
 
-    static const char * IMAGE_METRICS[];
-
-    static const int NUM_IMAGE_METRICS;
+    static const std::vector<std::string> IMAGE_METRICS;
 };
 
 #endif /*QUOTA_IMAGE_H_*/

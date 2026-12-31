@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -16,19 +16,25 @@
 
 #include "AddressRangePool.h"
 #include "AddressRange.h"
+#include "VirtualNetworkPool.h"
 #include "AddressRangeInternal.h"
 #include "AddressRangeIPAM.h"
 
 #include "IPAMRequest.h"
 #include "IPAMManager.h"
+#include "VirtualMachineNic.h"
 
 #include "Nebula.h"
 #include "NebulaUtil.h"
 
 using namespace std;
 
-AddressRangePool::AddressRangePool():ar_template(false,'=',"AR_POOL"),
-    next_ar(0), used_addr(0){};
+AddressRangePool::AddressRangePool(int _vnet_id)
+    : ar_template(false, '=', "AR_POOL")
+    , vnet_id(_vnet_id)
+    , next_ar(0)
+    , used_addr(0)
+{};
 
 AddressRangePool::~AddressRangePool()
 {
@@ -41,12 +47,29 @@ AddressRangePool::~AddressRangePool()
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+bool AddressRangePool::has_vm(int vm_id) const
+{
+    set<int> ids;
+
+    for (const auto& range : ar_pool)
+    {
+        range.second->get_ids(ids, PoolObjectSQL::VM);
+
+        if (ids.count(vm_id) != 0)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 int AddressRangePool::from_vattr(VectorAttribute* va, string& error_msg)
 {
     AddressRange * ar = allocate_ar(va->vector_value("IPAM_MAD"));
     string one_key;
 
-    if (ar->from_vattr(va, error_msg) != 0)
+    if (ar->from_vattr(va, false, error_msg) != 0)
     {
         next_ar = next_ar - 1;
         delete ar;
@@ -75,15 +98,15 @@ AddressRange * AddressRangePool::allocate_ar(const string& ipam_mad)
 /* -------------------------------------------------------------------------- */
 
 AddressRange * AddressRangePool::allocate_ar(const string& ipam_mad,
-        unsigned int na)
+                                             unsigned int na)
 {
     if ( ipam_mad.empty() || ipam_mad == "internal" )
     {
-        return new AddressRangeInternal(na);
+        return new AddressRangeInternal(vnet_id, na);
     }
     else
     {
-        return new AddressRangeIPAM(na);
+        return new AddressRangeIPAM(vnet_id, na);
     }
 }
 
@@ -111,8 +134,9 @@ int AddressRangePool::add_ar(AddressRange * ar)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int AddressRangePool::update_ar(vector<VectorAttribute *> ars, bool keep_restricted,
-        string& error_msg)
+int AddressRangePool::update_ar(const vector<VectorAttribute *>& ars, bool keep_restricted,
+                                std::set<int>& update_ids, std::unique_ptr<VectorAttribute>& update_attr,
+                                string& error_msg)
 {
     unsigned int arid;
 
@@ -136,7 +160,8 @@ int AddressRangePool::update_ar(vector<VectorAttribute *> ars, bool keep_restric
             return -1;
         }
 
-        return ar_it->second->update_attributes(attr, keep_restricted, error_msg);
+        return ar_it->second->update_attributes(attr, keep_restricted,
+                                                update_ids, update_attr, error_msg);
     }
 
     error_msg = "Wrong AR definition. AR vector attribute is missing.";
@@ -223,6 +248,11 @@ int AddressRangePool::rm_ar(unsigned int ar_id, bool force, string& error_msg)
 
     ar_pool.erase(it);
 
+    if (VirtualNetworkPool::mac_global_space() && !ar_ptr->is_reservation())
+    {
+        VirtualNetworkPool::release_mac_id(ar_ptr->gmac_id());
+    }
+
     delete ar_ptr;
 
     if (the_ar != 0)
@@ -257,9 +287,16 @@ int AddressRangePool::rm_ars(string& error_msg)
             }
         }
 
+        bool reservation = it->second->is_reservation();
+
         if (it->second->attr != 0)
         {
             delete ar_template.remove(it->second->attr);
+        }
+
+        if (VirtualNetworkPool::mac_global_space() && !reservation)
+        {
+            VirtualNetworkPool::release_mac_id(it->second->gmac_id());
         }
 
         delete it->second;
@@ -273,9 +310,28 @@ int AddressRangePool::rm_ars(string& error_msg)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+void AddressRangePool::release_mac_ids()
+{
+    if (!VirtualNetworkPool::mac_global_space())
+    {
+        return;
+    }
+
+    for (auto& ar : ar_pool)
+    {
+        if (!ar.second->is_reservation())
+        {
+            VirtualNetworkPool::release_mac_id(ar.second->gmac_id());
+        }
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
 string& AddressRangePool::to_xml(string& sstream, bool extended,
-    const vector<int>& vms, const vector<int>& vnets,
-    const vector<int>& vrs) const
+                                 const vector<int>& vms, const vector<int>& vnets,
+                                 const vector<int>& vrs) const
 {
     if (extended)
     {
@@ -302,7 +358,7 @@ string& AddressRangePool::to_xml(string& sstream, bool extended,
 /* -------------------------------------------------------------------------- */
 
 int AddressRangePool::allocate_addr(PoolObjectSQL::ObjectType ot, int obid,
-    VectorAttribute * nic, const vector<string> &inherit)
+                                    VectorAttribute * nic, const set<string> &inherit)
 {
     for (auto it=ar_pool.begin(); it!=ar_pool.end(); it++)
     {
@@ -320,8 +376,8 @@ int AddressRangePool::allocate_addr(PoolObjectSQL::ObjectType ot, int obid,
 /* -------------------------------------------------------------------------- */
 
 int AddressRangePool::allocate_by_mac(const string &mac,
-    PoolObjectSQL::ObjectType ot, int obid, VectorAttribute * nic,
-    const vector<string> &inherit)
+                                      PoolObjectSQL::ObjectType ot, int obid, VectorAttribute * nic,
+                                      const set<string> &inherit)
 {
     for (auto it=ar_pool.begin(); it!=ar_pool.end(); it++)
     {
@@ -339,8 +395,8 @@ int AddressRangePool::allocate_by_mac(const string &mac,
 /* -------------------------------------------------------------------------- */
 
 int AddressRangePool::allocate_by_ip(const string &ip,
-    PoolObjectSQL::ObjectType ot, int obid, VectorAttribute * nic,
-    const vector<string> &inherit)
+                                     PoolObjectSQL::ObjectType ot, int obid, VectorAttribute * nic,
+                                     const set<string> &inherit)
 {
     for (auto it=ar_pool.begin(); it!=ar_pool.end(); it++)
     {
@@ -358,8 +414,8 @@ int AddressRangePool::allocate_by_ip(const string &ip,
 /* -------------------------------------------------------------------------- */
 
 int AddressRangePool::allocate_by_ip6(const string &ip,
-    PoolObjectSQL::ObjectType ot, int obid, VectorAttribute * nic,
-    const vector<string> &inherit)
+                                      PoolObjectSQL::ObjectType ot, int obid, VectorAttribute * nic,
+                                      const set<string> &inherit)
 {
     for (auto it=ar_pool.begin(); it!=ar_pool.end(); it++)
     {
@@ -377,7 +433,7 @@ int AddressRangePool::allocate_by_ip6(const string &ip,
 /* -------------------------------------------------------------------------- */
 
 void AddressRangePool::free_addr(unsigned int arid, PoolObjectSQL::ObjectType ot,
-    int obid, const string& mac)
+                                 int obid, const string& mac)
 {
     auto it = ar_pool.find(arid);
 
@@ -394,7 +450,7 @@ void AddressRangePool::free_addr(unsigned int arid, PoolObjectSQL::ObjectType ot
 /* -------------------------------------------------------------------------- */
 
 void AddressRangePool::free_addr_by_ip(unsigned int arid,
-    PoolObjectSQL::ObjectType ot, int obid, const string& ip)
+                                       PoolObjectSQL::ObjectType ot, int obid, const string& ip)
 {
     auto it = ar_pool.find(arid);
 
@@ -411,7 +467,7 @@ void AddressRangePool::free_addr_by_ip(unsigned int arid,
 /* -------------------------------------------------------------------------- */
 
 void AddressRangePool::free_addr_by_ip6(unsigned int arid,
-    PoolObjectSQL::ObjectType ot, int obid, const string& ip)
+                                        PoolObjectSQL::ObjectType ot, int obid, const string& ip)
 {
     auto it = ar_pool.find(arid);
 
@@ -428,7 +484,7 @@ void AddressRangePool::free_addr_by_ip6(unsigned int arid,
 /* -------------------------------------------------------------------------- */
 
 void AddressRangePool::free_addr(PoolObjectSQL::ObjectType ot, int obid,
-    const string& mac_s)
+                                 const string& mac_s)
 {
     for (auto it=ar_pool.begin(); it!=ar_pool.end(); it++)
     {
@@ -443,7 +499,7 @@ void AddressRangePool::free_addr(PoolObjectSQL::ObjectType ot, int obid,
 /* -------------------------------------------------------------------------- */
 
 void AddressRangePool::free_addr_by_ip(PoolObjectSQL::ObjectType ot, int obid,
-    const string& ip_s)
+                                       const string& ip_s)
 {
     for (auto it=ar_pool.begin(); it!=ar_pool.end(); it++)
     {
@@ -458,7 +514,7 @@ void AddressRangePool::free_addr_by_ip(PoolObjectSQL::ObjectType ot, int obid,
 /* -------------------------------------------------------------------------- */
 
 void AddressRangePool::free_addr_by_ip6(PoolObjectSQL::ObjectType ot, int obid,
-    const string& ip_s)
+                                        const string& ip_s)
 {
     for (auto it=ar_pool.begin(); it!=ar_pool.end(); it++)
     {
@@ -488,7 +544,7 @@ int AddressRangePool::free_addr_by_owner(PoolObjectSQL::ObjectType ot, int oid)
 /* -------------------------------------------------------------------------- */
 
 int AddressRangePool::free_addr_by_range(unsigned int arid,
-    PoolObjectSQL::ObjectType ot, int obid, const string& mac, unsigned int rsize)
+                                         PoolObjectSQL::ObjectType ot, int obid, const string& mac, unsigned int rsize)
 {
     unsigned int freed = 0;
 
@@ -507,8 +563,8 @@ int AddressRangePool::free_addr_by_range(unsigned int arid,
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-void AddressRangePool::get_attribute(const string& name, string& value,
-    int ar_id) const
+int AddressRangePool::get_attribute(const string& name, string& value,
+                                    int ar_id) const
 {
     auto it = ar_pool.find(ar_id);
 
@@ -516,15 +572,17 @@ void AddressRangePool::get_attribute(const string& name, string& value,
 
     if (it!=ar_pool.end())
     {
-        value = it->second->get_attribute(name);
+        return it->second->get_attribute(name, value);
     }
+
+    return -1;
 }
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
 int AddressRangePool::get_attribute(const string& name, int& value,
-    int ar_id) const
+                                    int ar_id) const
 {
     auto it = ar_pool.find(ar_id);
 
@@ -591,6 +649,21 @@ unsigned int AddressRangePool::get_size() const
     }
 
     return total;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+const VectorAttribute * AddressRangePool::get_ar(int ar_id) const
+{
+    auto it = ar_pool.find(ar_id);
+
+    if (it == ar_pool.end())
+    {
+        return nullptr;
+    }
+
+    return it->second->attr;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -720,7 +793,7 @@ int AddressRangePool::hold_by_mac(const string& mac_s)
 /* -------------------------------------------------------------------------- */
 
 int AddressRangePool::reserve_addr(int vid, unsigned int rsize,
-    AddressRange *rar)
+                                   AddressRange *rar)
 {
     for (auto it=ar_pool.begin(); it!=ar_pool.end(); it++)
     {
@@ -739,7 +812,7 @@ int AddressRangePool::reserve_addr(int vid, unsigned int rsize,
 /* -------------------------------------------------------------------------- */
 
 int AddressRangePool::reserve_addr(int vid, unsigned int rsize,
-    unsigned int ar_id, AddressRange *rar)
+                                   unsigned int ar_id, AddressRange *rar)
 {
     auto it = ar_pool.find(ar_id);
 
@@ -762,7 +835,7 @@ int AddressRangePool::reserve_addr(int vid, unsigned int rsize,
 /* -------------------------------------------------------------------------- */
 
 int AddressRangePool::reserve_addr_by_ip(int vid, unsigned int rsize,
-    unsigned int ar_id, const string& ip, AddressRange *rar)
+                                         unsigned int ar_id, const string& ip, AddressRange *rar)
 {
     auto it = ar_pool.find(ar_id);
 
@@ -784,7 +857,7 @@ int AddressRangePool::reserve_addr_by_ip(int vid, unsigned int rsize,
 /* -------------------------------------------------------------------------- */
 
 int AddressRangePool::reserve_addr_by_mac(int vid, unsigned int rsize,
-    unsigned int ar_id, const string& mac, AddressRange *rar)
+                                          unsigned int ar_id, const string& mac, AddressRange *rar)
 {
     auto it = ar_pool.find(ar_id);
 
@@ -806,7 +879,7 @@ int AddressRangePool::reserve_addr_by_mac(int vid, unsigned int rsize,
 /* -------------------------------------------------------------------------- */
 
 int AddressRangePool::reserve_addr_by_ip6(int vid, unsigned int rsize,
-    unsigned int ar_id, const string& ip, AddressRange *rar)
+                                          unsigned int ar_id, const string& ip, AddressRange *rar)
 {
     auto it = ar_pool.find(ar_id);
 
@@ -834,10 +907,13 @@ void AddressRangePool::process_security_rule(
     for (auto it=ar_pool.begin(); it!=ar_pool.end(); it++)
     {
         VectorAttribute* new_rule = new VectorAttribute(
-                                    "SECURITY_GROUP_RULE", rule->value());
+                "SECURITY_GROUP_RULE", rule->value());
 
         it->second->process_security_rule(new_rule);
 
         new_rules.push_back(new_rule);
     }
 }
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */

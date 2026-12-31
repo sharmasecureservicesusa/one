@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -28,18 +28,13 @@ else
     ETC_LOCATION      = ONE_LOCATION + '/etc/'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 
-require 'scripts_common'
+require 'DriverLogger'
 require 'OpenNebulaDriver'
 require 'rexml/document'
 require 'getoptlong'
@@ -47,17 +42,20 @@ require 'shellwords'
 
 # IPAM Manager driver
 class IPAMDriver < OpenNebulaDriver
+
     # IPAM Driver Protocol constants
     ACTION = {
-        :register_address_range   => "REGISTER_ADDRESS_RANGE",
-        :unregister_address_range => "UNREGISTER_ADDRESS_RANGE",
-        :allocate_address         => "ALLOCATE_ADDRESS",
-        :get_address              => "GET_ADDRESS",
-        :free_address             => "FREE_ADDRESS"
+        :register_address_range   => 'REGISTER_ADDRESS_RANGE',
+        :unregister_address_range => 'UNREGISTER_ADDRESS_RANGE',
+        :allocate_address         => 'ALLOCATE_ADDRESS',
+        :get_address              => 'GET_ADDRESS',
+        :free_address             => 'FREE_ADDRESS',
+        :vnet_create              => 'VNET_CREATE',
+        :vnet_delete              => 'VNET_DELETE'
     }
 
     # Init the driver
-    def initialize(ipam_type, options={})
+    def initialize(ipam_type, options = {})
         @options={
             :concurrency   => 1,
             :threaded      => false,
@@ -67,13 +65,15 @@ class IPAMDriver < OpenNebulaDriver
                 ACTION[:unregister_address_range] => nil,
                 ACTION[:allocate_address]         => nil,
                 ACTION[:get_address]              => nil,
-                ACTION[:free_address]             => nil
+                ACTION[:free_address]             => nil,
+                ACTION[:vnet_create]              => nil,
+                ACTION[:vnet_delete]              => nil
             }
         }.merge!(options)
 
-        super("ipam/", @options)
+        super('ipam/', @options)
 
-        if ipam_type == nil
+        if ipam_type.nil?
             @types = Dir["#{@local_scripts_path}/*/"].map do |d|
                 d.split('/')[-1]
             end
@@ -83,18 +83,27 @@ class IPAMDriver < OpenNebulaDriver
             @types = ipam_type
         end
 
-        register_action(ACTION[:register_address_range].to_sym,
-            method("register_address_range"))
-
-        register_action(ACTION[:unregister_address_range].to_sym,
-            method("unregister_address_range"))
-
-        register_action(ACTION[:allocate_address].to_sym,
-            method("allocate_address"))
-
-        register_action(ACTION[:get_address].to_sym, method("get_address"))
-
-        register_action(ACTION[:free_address].to_sym, method("free_address"))
+        register_action(
+            ACTION[:allocate_address].to_sym, method('allocate_address')
+        )
+        register_action(
+            ACTION[:get_address].to_sym, method('get_address')
+        )
+        register_action(
+            ACTION[:free_address].to_sym, method('free_address')
+        )
+        register_action(
+            ACTION[:vnet_create].to_sym, method('vnet_create')
+        )
+        register_action(
+            ACTION[:vnet_delete].to_sym, method('vnet_delete')
+        )
+        register_action(
+            ACTION[:register_address_range].to_sym, method('register_address_range')
+        )
+        register_action(
+            ACTION[:unregister_address_range].to_sym, method('unregister_address_range')
+        )
     end
 
     def register_address_range(id, drv_message)
@@ -117,6 +126,14 @@ class IPAMDriver < OpenNebulaDriver
         do_ipam_action(id, :free_address, drv_message)
     end
 
+    def vnet_create(id, drv_message)
+        do_vnet_action(id, :vnet_create, drv_message)
+    end
+
+    def vnet_delete(id, drv_message)
+        do_vnet_action(id, :vnet_delete, drv_message)
+    end
+
     private
 
     def do_ipam_action(id, action, arguments)
@@ -124,48 +141,73 @@ class IPAMDriver < OpenNebulaDriver
             message = Base64.decode64(arguments)
             xml_doc = REXML::Document.new(message)
 
-            xml_doc.root
             ipam = xml_doc.elements['IPAM_DRIVER_ACTION_DATA/AR/IPAM_MAD'].text.strip
             raise if ipam.empty?
-        rescue
-            send_message(ACTION[action], RESULT[:failure], id,
-                "Cannot perform #{action}, cannot find ipman driver")
+        rescue StandardError => e
+            msg = "Cannot perform #{action}, cannot find ipam driver: #{e.message}"
+            send_message(ACTION[action], RESULT[:failure], id, msg)
             return
         end
 
-        return if not is_available?(ipam, id, action)
+        return unless available?(ipam, id, action)
 
         path = File.join(@local_scripts_path, ipam)
         cmd  = File.join(path, ACTION[action].downcase)
-        cmd << " " << id
+        cmd << ' ' << id
 
         rc = LocalCommand.run(cmd, log_method(id), arguments)
-
         result, info = get_info_from_execution(rc)
-
-        info = Base64::encode64(info).strip.delete("\n")
+        info = Base64.encode64(info).strip.delete("\n")
 
         send_message(ACTION[action], result, id, info)
     end
 
-    def is_available?(ipam, id, action)
-        if @types.include?(ipam)
-            return true
-        else
-            send_message(ACTION[action], RESULT[:failure], id,
-                "IPAM driver '#{ipam}' not available")
-            return false
-        end
+    def available?(ipam, id, action)
+        return true if @types.include?(ipam)
+
+        msg = "IPAM driver '#{ipam}' not available."
+        send_message(ACTION[action], RESULT[:failure], id, msg)
+
+        return false
     end
+
+    def do_vnet_action(id, action, arguments)
+        begin
+            message = Base64.decode64(arguments)
+            xml_doc = REXML::Document.new(message)
+
+            xml_doc.root
+            vn_mad = xml_doc.elements['VNET/VN_MAD'].text.strip
+            raise if vn_mad.empty?
+        rescue StandardError => e
+            msg = "Cannot perform #{action}, cannot find vn driver: #{e.message}"
+            send_message(ACTION[action], RESULT[:failure], id, msg)
+            return
+        end
+
+        # return unless available?(vn_mad, id, action)
+
+        path = File.join(@local_scripts_path, '../vnm/')
+        path = File.join(path, vn_mad)
+        cmd  = File.join(path, ACTION[action].downcase)
+        cmd << ' ' << id
+
+        rc = LocalCommand.run(cmd, log_method(id), arguments)
+        result, info = get_info_from_execution(rc)
+        info = Base64.encode64(info).strip.delete("\n")
+
+        send_message(ACTION[action], result, id, info)
+    end
+
 end
 
 ################################################################################
 # IPAM Driver Main program
 ################################################################################
 opts = GetoptLong.new(
-    [ '--threads',    '-t', GetoptLong::OPTIONAL_ARGUMENT ],
-    [ '--ipam-types', '-i', GetoptLong::REQUIRED_ARGUMENT ],
-    [ '--timeout',    '-w', GetoptLong::OPTIONAL_ARGUMENT ]
+    ['--threads',    '-t', GetoptLong::OPTIONAL_ARGUMENT],
+    ['--ipam-types', '-i', GetoptLong::REQUIRED_ARGUMENT],
+    ['--timeout',    '-w', GetoptLong::OPTIONAL_ARGUMENT]
 )
 
 i_types = nil
@@ -175,15 +217,16 @@ timeout = nil
 begin
     opts.each do |opt, arg|
         case opt
-            when '--ipam-types'
-                i_types = arg.split(',').map {|a| a.strip }
-            when '--threads'
-                threads = arg.to_i
-            when '--timeout'
-                timeout = arg.to_i
+        when '--ipam-types'
+            i_types = arg.split(',').map {|a| a.strip }
+        when '--threads'
+            threads = arg.to_i
+        when '--timeout'
+            timeout = arg.to_i
         end
     end
-rescue Exception => e
+rescue StandardError => e
+    STDERR.puts "Error parsing options: #{e.message}"
     exit(-1)
 end
 
@@ -191,4 +234,3 @@ ipam_driver = IPAMDriver.new(i_types,
                              :concurrency   => threads,
                              :timeout       => timeout)
 ipam_driver.start_driver
-

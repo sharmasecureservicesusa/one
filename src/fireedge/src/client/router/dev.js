@@ -1,32 +1,71 @@
-import { Ballot as BallotIcon } from '@material-ui/icons'
+/* ------------------------------------------------------------------------- *
+ * Copyright 2002-2026, OpenNebula Project, OpenNebula Systems               *
+ *                                                                           *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may   *
+ * not use this file except in compliance with the License. You may obtain   *
+ * a copy of the License at                                                  *
+ *                                                                           *
+ * http://www.apache.org/licenses/LICENSE-2.0                                *
+ *                                                                           *
+ * Unless required by applicable law or agreed to in writing, software       *
+ * distributed under the License is distributed on an "AS IS" BASIS,         *
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  *
+ * See the License for the specific language governing permissions and       *
+ * limitations under the License.                                            *
+ * ------------------------------------------------------------------------- */
+import { Code as DevIcon } from 'iconoir-react'
+import loadable from '@loadable/component'
 
-import TestApi from 'client/containers/TestApi'
-import Webconsole from 'client/containers/Webconsole'
+const TestApi = loadable(
+  () => import('@ContainersModule').then((module) => module.TestApi),
+  {
+    ssr: false,
+  }
+)
+const TestForm = loadable(
+  () => import('@ContainersModule').then((module) => module.TestForm),
+  {
+    ssr: false,
+  }
+)
+const TestComponents = loadable(
+  () => import('@ContainersModule').then((module) => module.TestComponents),
+  {
+    ssr: false,
+  }
+)
 
 export const PATH = {
   TEST_API: '/test-api',
-  WEB_CONSOLE: '/webconsole'
+  TEST_FORM: '/test-form',
+  COMPONENTS_TESTING: '/components-testing',
 }
 
 export const ENDPOINTS = [
   {
-    label: 'Test API',
+    title: 'Test API', // no need to translate
     path: PATH.TEST_API,
-    authenticated: true,
     devMode: true,
     sidebar: true,
-    icon: BallotIcon,
-    Component: TestApi
+    icon: DevIcon,
+    Component: TestApi,
   },
   {
-    label: 'Webconsole',
-    path: PATH.WEB_CONSOLE,
-    authenticated: true,
+    title: 'Test Form', // no need to translate
+    path: PATH.TEST_FORM,
     devMode: true,
     sidebar: true,
-    icon: BallotIcon,
-    Component: Webconsole
-  }
+    icon: DevIcon,
+    Component: TestForm,
+  },
+  {
+    title: 'Test Comp', // no need to translate
+    path: PATH.COMPONENTS_TESTING,
+    devMode: true,
+    sidebar: true,
+    icon: DevIcon,
+    Component: TestComponents,
+  },
 ]
 
 export default { PATH, ENDPOINTS }

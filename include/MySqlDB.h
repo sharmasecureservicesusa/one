@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -27,7 +27,6 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-#include "NebulaLog.h"
 #include "SqlDB.h"
 #include "ObjectSQL.h"
 
@@ -49,9 +48,9 @@ public:
             const std::string& _database,
             const std::string& _encoding,
             int                _connections,
-            std::string&       _compare_binary);
+            const std::string& _compare_binary);
 
-    ~MySqlDB();
+    ~MySqlDB() override;
 
     /**
      *  This function returns a legal SQL string that can be used in an SQL
@@ -60,13 +59,13 @@ public:
      *    @param str the string to be escaped
      *    @return a valid SQL string or NULL in case of failure
      */
-    char * escape_str(const std::string& str) const;
+    char * escape_str(const std::string& str) const override;
 
     /**
      *  Frees a previously scaped string
      *    @param str pointer to the str
      */
-    void free_str(char * str) const
+    void free_str(char * str) const override
     {
         delete[] str;
     }
@@ -156,14 +155,15 @@ public:
         throw std::runtime_error("Aborting oned, MySQL support not compiled!");
     };
 
-    ~MySqlDB(){};
+    ~MySqlDB() {};
 
     char * escape_str(const std::string& str) const override {return nullptr;};
 
     void free_str(char * str) const override {};
 
 protected:
-    int exec_ext(std::ostringstream& c, Callbackable *o, bool q) override {
+    int exec_ext(std::ostringstream& c, Callbackable *o, bool q) override
+    {
         return -1;
     };
 };

@@ -1,6 +1,5 @@
-# rubocop:disable Naming/FileName
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -37,13 +36,14 @@ class ServiceAutoScaler
         loop do
             @srv_pool.info
 
-            vm_pool = VirtualMachinePool.new(client)
+            vm_pool = VirtualMachinePool.new(@cloud_auth.client)
 
             # -2 to get all resources, 0 just to get last record
             monitoring = vm_pool.monitoring_xml(-2, 0)
             monitoring = XMLElement.new(XMLElement.build_xml(monitoring,
                                                              'MONITORING_DATA'))
-            monitoring = monitoring.to_hash['MONITORING_DATA']['MONITORING']
+            monitoring = monitoring.to_hash['MONITORING_DATA']
+            monitoring = monitoring['MONITORING'] if monitoring
             monitoring = [monitoring].flatten
 
             vm_pool.info_all_extended
@@ -67,12 +67,6 @@ class ServiceAutoScaler
 
     private
 
-    # Get OpenNebula client
-    def client
-        # If not, get one via cloud_auth
-        @cloud_auth.client
-    end
-
     # If a role needs to scale, its cardinality is updated, and its state is set
     # to SCALING. Only one role is set to scale.
     #
@@ -91,7 +85,7 @@ class ServiceAutoScaler
             # if diff is zero, cooldown doesn't matter
             cooldown_duration = nil if diff == 0
 
-            @lcm.update_role_policies(client,
+            @lcm.update_role_policies(nil,
                                       service.id,
                                       name,
                                       policies,
@@ -105,7 +99,7 @@ class ServiceAutoScaler
             Log.info LOG_COMP,
                      "Role #{name} needs to scale #{diff} nodes", service.id
 
-            @lcm.scale_action(client,
+            @lcm.scale_action(nil,
                               service.id,
                               name,
                               role.cardinality + diff,
@@ -114,4 +108,3 @@ class ServiceAutoScaler
     end
 
 end
-# rubocop:enable Naming/FileName

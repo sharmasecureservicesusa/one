@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -23,6 +23,7 @@
 
 class DatastorePool;
 class HostPool;
+class VirtualMachine;
 class VirtualMachinePool;
 
 /* -------------------------------------------------------------------------- */
@@ -35,9 +36,7 @@ class VirtualMachineManager :
 public:
 
     VirtualMachineManager(
-        const std::string&        _mads);
-
-    ~VirtualMachineManager() = default;
+            const std::string&        _mads);
 
     /**
      *  This functions starts the associated listener thread, and creates a
@@ -54,24 +53,6 @@ public:
     int load_drivers(const std::vector<const VectorAttribute*>& _mads);
 
     /**
-     *  Check if action is supported for imported VMs
-     *    @param mad name of the driver
-     *    @param action
-     *    @return True if it is supported
-     */
-    bool is_imported_action_supported(const std::string& mad, VMActions::Action action)
-    {
-        const VirtualMachineManagerDriver * vmd = get(mad);
-
-        if ( vmd == nullptr )
-        {
-            return false;
-        }
-
-        return vmd->is_imported_action_supported(action);
-    }
-
-    /**
      * Updates firewall rules of a VM
      *   @param vm pointer to VM, needs to be locked
      *   @param sgid the id of the security group
@@ -79,6 +60,15 @@ public:
      *   @return 0 on success
      */
     int updatesg(VirtualMachine * vm, int sgid);
+
+    /**
+     * Updates nic attributes of a VM
+     *   @param vm pointer to VM, needs to be locked
+     *   @param vnid the id of the virtual network
+     *
+     *   @return 0 on success
+     */
+    int updatenic(VirtualMachine * vm, int vnid);
 
     /**
      * Get keep_snapshots capability from driver
@@ -148,6 +138,13 @@ public:
      */
     int validate_raw(const Template * vmt, std::string& error_str);
 
+    /**
+     *  Validate if the VM template satisfy all driver conditions
+     *  @param vmm_mad is the tm_mad for system datastore chosen
+     */
+    int validate_template(const std::string& vmm_mad, const VirtualMachine* vm,
+                          int hid, int cluster_id, std::string& error);
+
 private:
     /**
      *  Pointer to the Virtual Machine Pool, to access VMs
@@ -202,7 +199,7 @@ private:
     /**
      *
      */
-    void _checkpoint(std::unique_ptr<vm_msg_t> msg);
+    static void _checkpoint(std::unique_ptr<vm_msg_t> msg);
 
     /**
      *
@@ -282,7 +279,7 @@ private:
     /**
      *
      */
-    void _driver_cancel(std::unique_ptr<vm_msg_t> msg);
+    static void _driver_cancel(std::unique_ptr<vm_msg_t> msg);
 
     /**
      *
@@ -292,14 +289,34 @@ private:
     /**
      *
      */
-    static void _log(std::unique_ptr<vm_msg_t> msg);
+    void _log(std::unique_ptr<vm_msg_t> msg);
 
     /**
      *
      */
-    void log_error(VirtualMachine* vm_id,
-                   const std::string& payload,
-                   const std::string& msg);
+    void _backup(std::unique_ptr<vm_msg_t> msg);
+
+    /**
+     *
+     */
+    void _updatenic(std::unique_ptr<vm_msg_t> msg);
+
+    /**
+     *
+     */
+    void _exec(std::unique_ptr<vm_msg_t> msg);
+
+    /**
+     *
+     */
+    void _exec_cancel(std::unique_ptr<vm_msg_t> msg);
+
+    /**
+     *
+     */
+    static void log_error(VirtualMachine* vm,
+                          const std::string& payload,
+                          const std::string& msg);
 
     /**
      *
@@ -320,7 +337,7 @@ private:
 
     static const int drivers_timeout = 10;
 
-    void finalize_action()
+    void finalize_action() override
     {
         DriverManager::stop(drivers_timeout);
     };
@@ -355,18 +372,19 @@ private:
      *    @param id of the security group
      */
     std::string format_message(
-        const std::string& hostname,
-        const std::string& m_hostname,
-        const std::string& domain,
-        const std::string& ldfile,
-        const std::string& rdfile,
-        const std::string& cfile,
-        const std::string& tm_command,
-        const std::string& tm_command_rollback,
-        const std::string& disk_target_path,
-        const std::string& tmpl,
-        int ds_id,
-        int sgid);
+            const std::string& hostname,
+            const std::string& m_hostname,
+            const std::string& domain,
+            const std::string& ldfile,
+            const std::string& rdfile,
+            const std::string& cfile,
+            const std::string& tm_command,
+            const std::string& tm_command_rollback,
+            const std::string& disk_target_path,
+            const std::string& tmpl,
+            int ds_id,
+            int sgid = -1,
+            int nicid = -1);
 
 public:
     /**
@@ -524,6 +542,34 @@ public:
      * @param vid the id of the VM.
      */
     void trigger_resize(int vid);
+
+    /**
+     * Create backup for the VM
+     *
+     * @param vid the id of the VM.
+     */
+    void trigger_backup(int vid);
+
+    /**
+     * Cancel ongoing backup operation
+     *
+     * @param vid the id of the VM.
+     */
+    void trigger_backup_cancel(int vid);
+
+    /**
+     * Execute a command in the VM
+     *
+     * @param vid the id of the VM.
+     */
+    void trigger_exec(int vid);
+
+    /**
+     * Cancel the command being executed in the VM
+     *
+     * @param vid the id of the VM.
+     */
+    void trigger_exec_cancel(int vid);
 };
 
 #endif /*VIRTUAL_MACHINE_MANAGER_H*/

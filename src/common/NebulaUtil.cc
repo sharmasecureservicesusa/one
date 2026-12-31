@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -20,8 +20,11 @@
 #include <openssl/sha.h>
 #include <openssl/evp.h>
 #include <openssl/aes.h>
+#include <openssl/rand.h>
 
+#include <array>
 #include <string>
+#include <stdexcept>
 #include <sstream>
 #include <cstring>
 #include <iomanip>
@@ -34,7 +37,7 @@ using namespace std;
 
 string& one_util::toupper(string& st)
 {
-    transform(st.begin(),st.end(),st.begin(),(int(*)(int))std::toupper);
+    transform(st.begin(), st.end(), st.begin(), (int(*)(int))std::toupper);
     return st;
 };
 
@@ -43,9 +46,22 @@ string& one_util::toupper(string& st)
 
 string& one_util::tolower(string& st)
 {
-    transform(st.begin(),st.end(),st.begin(),(int(*)(int))std::tolower);
+    transform(st.begin(), st.end(), st.begin(), (int(*)(int))std::tolower);
     return st;
 };
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+bool one_util::icasecmp(const std::string& str1, const std::string& str2)
+{
+    return (str1.size() == str2.size()) &&
+           std::equal(str1.begin(), str1.end(), str2.begin(),
+                      [](const char & c1, const char & c2)
+    {
+        return (c1 == c2 || std::toupper(c1) == std::toupper(c2));
+    });
+}
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
@@ -55,9 +71,9 @@ string one_util::log_time(time_t the_time)
     char time_str[26];
 
 #ifdef SOLARIS
-    ctime_r(&(the_time),time_str,sizeof(char)*26);
+    ctime_r(&(the_time), time_str, sizeof(char)*26);
 #else
-    ctime_r(&(the_time),time_str);
+    ctime_r(&(the_time), time_str);
 #endif
 
     time_str[24] = '\0'; // Get rid of final enter character
@@ -111,7 +127,7 @@ string one_util::sha1_digest(const string& in)
 
     EVP_DigestUpdate(mdctx, in.c_str(), in.length());
 
-    EVP_DigestFinal_ex(mdctx,md_value, &md_len);
+    EVP_DigestFinal_ex(mdctx, md_value, &md_len);
 
 #if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
     EVP_MD_CTX_cleanup(mdctx);
@@ -140,8 +156,8 @@ string one_util::sha256_digest(const string& in)
     SHA256((unsigned char*) in.c_str(), in.length(), digest);
 
     for (int i = 0; i < SHA256_DIGEST_LENGTH; i++)
-         oss << setfill('0') << setw(2) << hex << nouppercase
-             << (unsigned int) digest[i];
+        oss << setfill('0') << setw(2) << hex << nouppercase
+            << (unsigned int) digest[i];
 
     return oss.str();
 }
@@ -188,6 +204,8 @@ string * one_util::aes256cbc_encrypt(const string& in, const string& password)
     }
     else
     {
+        delete aes256;
+
         return nullptr;
     }
 }
@@ -250,7 +268,24 @@ string * one_util::aes256cbc_decrypt(const string& in, const string& password)
 
 string one_util::random_password()
 {
-    return sha256_digest(std::to_string(random<int>()));
+    array<unsigned char, 32> bytes;
+
+    if (RAND_bytes(bytes.data(), static_cast<int>(bytes.size())) != 1)
+    {
+        throw runtime_error("Could not generate a random password");
+    }
+
+    constexpr char hex[] = "0123456789abcdef";
+    string password;
+    password.reserve(bytes.size() * 2);
+
+    for (const auto byte : bytes)
+    {
+        password += hex[byte >> 4];
+        password += hex[byte & 0x0f];
+    }
+
+    return password;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -333,7 +368,7 @@ string one_util::trim(const string& str)
         return string();
     }
 
-    auto rwlast = find_if(str.rbegin(),str.rend(),not_space);
+    auto rwlast = find_if(str.rbegin(), str.rend(), not_space);
 
     auto wlast(rwlast.base());
 
@@ -346,7 +381,7 @@ string one_util::trim(const string& str)
 /* -------------------------------------------------------------------------- */
 
 string one_util::gsub(const string& st, const string& sfind,
-    const string& srepl)
+                      const string& srepl)
 {
     string result = st;
 
@@ -359,7 +394,7 @@ string one_util::gsub(const string& st, const string& sfind,
 
     while (pos != string::npos)
     {
-        result.replace(pos, sfind_len , srepl);
+        result.replace(pos, sfind_len, srepl);
         pos += srepl_len;
 
         pos = result.find(sfind, pos);
@@ -437,7 +472,7 @@ string one_util::uuid()
     // Generate from random numbers to avoid adding a dependency
     ostringstream oss;
 
-    oss.fill('0');
+    oss << std::setfill('0');
     oss << hex
         << setw(4) << random<short uint>()
         << setw(4) << random<short uint>()
@@ -449,4 +484,64 @@ string one_util::uuid()
         << setw(4) << random<short uint>();
 
     return oss.str();
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+template <>
+bool one_util::str_cast(const std::string& str, std::string& value)
+{
+    if (str.empty())
+    {
+        return false;
+    }
+
+    value = str;
+
+    return true;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+bool one_util::string_to_options(const std::string& str,
+                       const std::set<std::string>& valid_keys,
+                       std::map<std::string, std::string>& out)
+{
+    out.clear();
+
+    static const char *KEY_REGEXP   = "^[A-Za-z_][A-Za-z0-9_-]*$";
+    static const char *VALUE_REGEXP = "^[^[:space:]<>&'\"]+$";
+
+    std::istringstream iss(str);
+    std::string token;
+
+    while (iss >> token)
+    {
+        std::vector<std::string> kv = one_util::split(token, '=', true);
+
+        if (kv.size() != 2)
+        {
+            return false;
+        }
+
+        const std::string& key = kv[0];
+        const std::string& val = kv[1];
+
+        if (!valid_keys.empty() && valid_keys.count(key) == 0)
+        {
+            return false;
+        }
+
+        if (one_util::regex_match(KEY_REGEXP, key.c_str()) != 0 ||
+            one_util::regex_match(VALUE_REGEXP, val.c_str()) != 0)
+        {
+            return false;
+        }
+
+        out[key] = val;
+    }
+
+    return true;
 }

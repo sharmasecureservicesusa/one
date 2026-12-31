@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -32,9 +32,7 @@
 class HostPool : public PoolSQL
 {
 public:
-    HostPool(SqlDB * db, std::vector<const SingleAttribute *>& secrets);
-
-    ~HostPool() = default;
+    HostPool(SqlDB * db, const std::vector<const SingleAttribute *>& secrets);
 
     /**
      *  Function to allocate a new Host object
@@ -42,13 +40,13 @@ public:
      *    @return the oid assigned to the object or -1 in case of failure
      */
     int allocate (
-        int *              oid,
-        const std::string& hostname,
-        const std::string& im_mad_name,
-        const std::string& vmm_mad_name,
-        int                cluster_id,
-        const std::string& cluster_name,
-        std::string&       error_str);
+            int *              oid,
+            const std::string& hostname,
+            const std::string& im_mad_name,
+            const std::string& vmm_mad_name,
+            int                cluster_id,
+            const std::string& cluster_name,
+            std::string&       error_str);
 
     /**
      *  Updates a Host in the data base. It also updates the previous state
@@ -57,7 +55,7 @@ public:
      *
      *    @return 0 on success.
      */
-    virtual int update(PoolObjectSQL * objsql);
+    int update(PoolObjectSQL * objsql) override;
 
     /**
      *  Gets an object from the pool (if needed the object is loaded from the
@@ -89,9 +87,9 @@ public:
      *    @param hostname
      *    @return a pointer to the Host, nullptr if the Host could not be loaded
      */
-    std::unique_ptr<Host> get(std::string name)
+    std::unique_ptr<Host> get(const std::string& name)
     {
-        // The owner is set to -1, because it is not used in the key() method
+        // Host names are unique, so look up by name alone.
         return PoolSQL::get<Host>(name, -1);
     }
 
@@ -101,24 +99,11 @@ public:
      *    @param hostname
      *    @return a pointer to the Host, 0 if the Host could not be loaded
      */
-    std::unique_ptr<Host> get_ro(std::string name)
+    std::unique_ptr<Host> get_ro(const std::string& name)
     {
-        // The owner is set to -1, because it is not used in the key() method
+        // Host names are unique, so look up by name alone.
         return PoolSQL::get_ro<Host>(name, -1);
     }
-
-    /**
-     *  Generate an index key for the object
-     *    @param name of the object
-     *    @param uid owner of the object, only used if needed
-     *
-     *    @return the key, a string
-     */
-    std::string key(const std::string& name, int uid)
-    {
-        // Name is enough key because Hosts can't repeat names.
-        return name;
-    };
 
     /**
      *  Bootstraps the database table(s) associated to the Host pool
@@ -154,9 +139,9 @@ public:
 
         if ( auto host = get(oid) )
         {
-          host->add_capacity(sr);
+            host->add_capacity(sr);
 
-          update(host.get());
+            update(host.get());
         }
         else
         {
@@ -185,7 +170,7 @@ public:
         }
     }
 
-    int drop(PoolObjectSQL * objsql, std::string& error_msg)
+    int drop(PoolObjectSQL * objsql, std::string& error_msg) override
     {
         Host * host = static_cast<Host *>(objsql);
 
@@ -210,10 +195,10 @@ public:
      *  @return 0 on success
      */
     int dump(std::string& oss, const std::string& where, int sid, int eid,
-        bool desc)
+             bool desc) override
     {
         return PoolSQL::dump(oss, "HOST_POOL", "body", one_db::host_table,
-                where, sid, eid, desc);
+                             where, sid, eid, desc);
     };
 
     /**
@@ -269,9 +254,9 @@ private:
      *  Factory method to produce Host objects
      *    @return a pointer to the new Host
      */
-    PoolObjectSQL * create()
+    PoolObjectSQL * create() override
     {
-        return new Host(-1,"","","",-1,"");
+        return new Host(-1, "", "", "", -1, "");
     };
 };
 

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -16,7 +16,7 @@
 package keys
 
 // Available template parts and keys are listed here: https://docs.opennebula.io/5.8/operation/references/template.html
-// Some specific part are not defined: vCenter, Public Cloud, Hypervisor, User Inputs
+// Some specific part are not defined: Public Cloud, Hypervisor, User Inputs
 
 // Template is a type used to enumerate VM generic keys
 type Template string
@@ -51,16 +51,21 @@ type OS string
 const (
 	OSVec string = "OS"
 
-	Arch       OS = "ARCH"
-	Machine    OS = "MACHINE"
-	Kernel     OS = "KERNEL"
-	KernelDS   OS = "KERNEL_DS"
-	Initrd     OS = "INITRD"
-	InitrdDS   OS = "INITRD_DS"
-	Root       OS = "ROOT"
-	KernelCmd  OS = "KERNEL_CMD"
-	Bootloader OS = "BOOTLOADER"
-	Boot       OS = "BOOT"
+	Arch           OS = "ARCH"
+	Machine        OS = "MACHINE"
+	Kernel         OS = "KERNEL"
+	KernelDS       OS = "KERNEL_DS"
+	Initrd         OS = "INITRD"
+	InitrdDS       OS = "INITRD_DS"
+	Root           OS = "ROOT"
+	KernelCmd      OS = "KERNEL_CMD"
+	Bootloader     OS = "BOOTLOADER"
+	Boot           OS = "BOOT"
+	SDDiskBus      OS = "SD_DISK_BUS"
+	UUID           OS = "UUID"
+	Firmware       OS = "FIRMWARE"
+	FirmwareFormat OS = "FIRMWARE_FORMAT"
+	FirmwareSecure OS = "FIRMWARE_SECURE"
 )
 
 // CPUModel define keys for the VM CPU model
@@ -69,7 +74,9 @@ type CPUModel string
 const (
 	CPUModelVec string = "CPU_MODEL"
 
-	Model CPUModel = "MODEL"
+    Model            CPUModel = "MODEL"
+    Features         CPUModel = "FEATURES"
+    FeaturesDisabled CPUModel = "FEATURES_DISABLED"
 )
 
 // Feature define keys for the VM features
@@ -78,12 +85,16 @@ type Feature string
 const (
 	FeaturesVec string = "FEATURES"
 
-	PAE              Feature = "PAE"
-	ACPI             Feature = "ACPI"
-	APIC             Feature = "APIC"
-	LocalTime        Feature = "LOCAL_TIME"
-	GuestAgent       Feature = "GUEST_AGENT"
-	VirtIOScsiQueues Feature = "VIRTIO_SCSI_QUEUES"
+	PAE                 Feature = "PAE"
+	ACPI                Feature = "ACPI"
+	APIC                Feature = "APIC"
+	LocalTime           Feature = "LOCAL_TIME"
+	HyperV              Feature = "HYPERV"
+	GuestAgent          Feature = "GUEST_AGENT"
+	VirtIOScsiQueues    Feature = "VIRTIO_SCSI_QUEUES"
+	IOThreads           Feature = "IOTHREADS"
+	MigrateAutoConverge Feature = "MIGRATE_AUTO_CONVERGE"
+	MigrateCompressed   Feature = "MIGRATE_COMPRESSED"
 )
 
 // IOGraphics define keys for the VM IO graphics
@@ -164,4 +175,6 @@ const (
 	Action   SchedAction = "ACTION"
 	EndType  SchedAction = "END_TYPE"
 	EndValue SchedAction = "END_VALUE"
+	ActionID SchedAction = "ID"
+	ParentID SchedAction = "PARENT_ID"
 )

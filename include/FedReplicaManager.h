@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -37,7 +37,7 @@ public:
      */
     FedReplicaManager(LogDB * d);
 
-    virtual ~FedReplicaManager();
+    ~FedReplicaManager() override;
 
     /**
      *  Sends the replication event to the replica threads. [MASTER]
@@ -72,15 +72,14 @@ public:
     void replicate_failure(int zone_id, uint64_t zone_last);
 
     /**
-     *  XML-RPC API call to replicate a log entry on slaves
+     *  RPC API call to replicate a log entry on slaves
      *     @param zone_id
      *     @param success status of API call
      *     @param last index replicate in zone slave
      *     @param error description if any
-     *     @return 0 on success -1 if a xml-rpc/network error occurred
+     *     @return 0 on success -1 if a rpc/network error occurred
      */
-    int xmlrpc_replicate_log(int zone_id, bool& success, uint64_t& last,
-            std::string& err);
+    int rpc_replicate_log(int zone_id, bool& success, uint64_t& last, std::string& err);
 
     /**
      *  Start the replication threads, and updates the server list of the zone
@@ -120,7 +119,7 @@ private:
     /**
      *  Creates federation replica thread objects
      */
-    ReplicaThread * thread_factory(int follower_id);
+    ReplicaThread * thread_factory(int follower_id) override;
 
     /**
      *  Controls access to the zone list and server data
@@ -129,23 +128,23 @@ private:
 
     // -------------------------------------------------------------------------
     // Synchronization variables
-    //   - xmlrpc_timeout. To timeout xml-rpc api calls to replicate log
+    //   - rpc_timeout_ms. To timeout api calls to replicate log
     //   - zones list of zones in the federation with:
-    //     - list of servers <id, xmlrpc endpoint>
+    //     - list of servers <id, rpc endpoint>
     //     - next index to send to this zone
     // -------------------------------------------------------------------------
-    static const time_t xmlrpc_timeout_ms;
+    static const time_t rpc_timeout_ms;
 
     struct ZoneServers
     {
         ZoneServers(int z, uint64_t l, const std::string& s):
-            zone_id(z), endpoint(s), next(l), last(UINT64_MAX){};
+            zone_id(z), endpoint(s), next(l), last(UINT64_MAX) {};
 
-        ~ZoneServers(){};
+        ~ZoneServers() {};
 
         int zone_id;
 
-        std::string  endpoint;
+        std::string endpoint;
 
         uint64_t next;
 
@@ -166,7 +165,7 @@ private:
      *    @return 0 on success, -1 otherwise
      */
     int get_next_record(int zone_id, std::string& zedp, LogDBRecord& lr,
-            std::string& error);
+                        std::string& error);
 
 };
 

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -18,6 +18,7 @@
 #define DRIVER_MESSAGE_H
 
 #include <unistd.h>
+#include <errno.h>
 
 #include <string>
 #include <iostream>
@@ -25,6 +26,38 @@
 
 #include "EnumString.h"
 #include "SSLUtil.h"
+
+/**
+ *  Writes the whole buffer to the file descriptor, retrying on short writes
+ *  and EINTR. Writes larger than PIPE_BUF are not atomic, so callers sharing
+ *  a fd between threads need to serialize the calls.
+ *    @return 0 on success, -1 on error
+ */
+inline int write_all(int fd, const std::string& buf)
+{
+    const char * ptr  = buf.c_str();
+    size_t       left = buf.size();
+
+    while (left > 0)
+    {
+        ssize_t rc = ::write(fd, ptr, left);
+
+        if (rc == -1)
+        {
+            if (errno == EINTR)
+            {
+                continue;
+            }
+
+            return -1;
+        }
+
+        ptr  += rc;
+        left -= rc;
+    }
+
+    return 0;
+}
 
 /**
  *  This class represents a generic message used by the Monitoring Protocol.
@@ -45,8 +78,8 @@
  *
  */
 template<typename E, //Enum class for the message types
-         bool encode   = false, //Payload is base64 encoded
          bool compress = false, //Payload is compressed
+         bool encode   = false, //Payload is base64 encoded
          bool encrypt  = false, //Payload is encrypted
          bool has_timestamp = false> //Message includes timestamp
 class Message
@@ -142,6 +175,15 @@ public:
         return _payload;
     }
 
+    std::string payload64() const
+    {
+        std::string buffer;
+
+        ssl_util::base64_decode(_payload, buffer);
+
+        return buffer;
+    }
+
     void payload(const std::string& p)
     {
         _payload = p;
@@ -166,7 +208,7 @@ private:
     /**
      *  Message fields
      */
-    E _type;
+    E _type = E::UNDEFINED;
 
     std::string _status = std::string("-");
 
@@ -187,17 +229,17 @@ private:
 
 template<typename E, bool compress, bool encode, bool encrypt, bool has_timestamp>
 Message<E, compress, encode, encrypt, has_timestamp>
-    ::Message(E type, std::string &&status, int oid, const std::string& payload)
-        : _type(type)
-        , _status(std::move(status))
-        , _oid(oid)
-        , _payload(payload)
+::Message(E type, std::string &&status, int oid, const std::string& payload)
+    : _type(type)
+    , _status(std::move(status))
+    , _oid(oid)
+    , _payload(payload)
 {
 }
 
 template<typename E, bool compress, bool encode, bool encrypt, bool has_timestamp>
 int Message<E, compress, encode, encrypt, has_timestamp>
-    ::parse_from(const std::string& input)
+::parse_from(const std::string& input)
 {
     std::istringstream is(input);
     std::string buffer;
@@ -209,7 +251,7 @@ int Message<E, compress, encode, encrypt, has_timestamp>
 
     is >> buffer;
 
-    _type = _type_str._from_str(buffer.c_str());
+    _type = _type_str._from_str(buffer);
 
     if ( !is.good() || _type == E::UNDEFINED )
     {
@@ -226,6 +268,8 @@ int Message<E, compress, encode, encrypt, has_timestamp>
     {
         is >> _timestamp >> std::ws;
     }
+
+    is.clear(); //Clear failbit
 
     getline(is, buffer);
 
@@ -270,7 +314,7 @@ error:
 
 template<typename E, bool compress, bool encode, bool encrypt, bool has_timestamp>
 int Message<E, compress, encode, encrypt, has_timestamp>
-    ::write_to(std::string& out) const
+::write_to(std::string& out) const
 {
     out.clear();
 
@@ -323,7 +367,7 @@ int Message<E, compress, encode, encrypt, has_timestamp>
 
 template<typename E, bool compress, bool encode, bool encrypt, bool has_timestamp>
 int Message<E, compress, encode, encrypt, has_timestamp>
-    ::write_to(int fd) const
+::write_to(int fd) const
 {
     std::string out;
 
@@ -332,9 +376,7 @@ int Message<E, compress, encode, encrypt, has_timestamp>
         return -1;
     }
 
-    ::write(fd, (const void *) out.c_str(), out.size());
-
-    return 0;
+    return write_all(fd, out);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -342,7 +384,7 @@ int Message<E, compress, encode, encrypt, has_timestamp>
 
 template<typename E, bool compress, bool encode, bool encrypt, bool has_timestamp>
 int Message<E, compress, encode, encrypt, has_timestamp>
-    ::write_to(std::ostream& oss) const
+::write_to(std::ostream& oss) const
 {
     std::string out;
 

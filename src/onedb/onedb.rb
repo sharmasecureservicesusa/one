@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -87,30 +87,8 @@ class OneDB
                 :db_name => ops[:db_name],
                 :encoding=> ops[:encoding]
             )
-        elsif ops[:backend] == :postgresql
-            begin
-                require 'pg'
-            rescue
-                STDERR.puts "Ruby gem pg is needed for this operation:"
-                STDERR.puts "   $ sudo gem install pg"
-                exit -1
-            end
-
-            passwd     = ops[:passwd]
-            passwd     = ENV['ONE_DB_PASSWORD'] unless passwd
-            passwd     = get_password("PostgreSQL Password: ") unless passwd
-            ops[:port] = 5432 if ops[:port] == 0
-
-            @backend = BackEndPostgreSQL.new(
-                :server  => ops[:server],
-                :port    => ops[:port],
-                :user    => ops[:user],
-                :passwd  => passwd,
-                :db_name => ops[:db_name],
-                :encoding=> ops[:encoding]
-            )
         else
-            raise "You need to specify the SQLite, MySQL or PostgreSQL connection options."
+            raise "DB BACKEND must be sqlite or mysql."
         end
     end
 
@@ -127,15 +105,11 @@ class OneDB
 
     def read_credentials(ops)
         begin
-            # Suppress augeas require warning message
-            $VERBOSE = nil
-
-            gem 'augeas', '~> 0.6'
             require 'augeas'
         rescue Gem::LoadError
             STDERR.puts(
                 'Augeas gem is not installed, run `gem install ' \
-                'augeas -v \'0.6\'` to install it'
+                'ruby-augeas` to install it'
             )
             exit(-1)
         end
@@ -180,7 +154,7 @@ class OneDB
     def backup(bck_file, ops, backend=@backend)
         bck_file = backend.bck_file(ops[:federated]) if bck_file.nil?
 
-        if !ops[:force] && File.exists?(bck_file)
+        if !ops[:force] && File.exist?(bck_file)
             raise "File #{bck_file} exists, backup aborted. Use -f " <<
                   "to overwrite."
         end
@@ -190,7 +164,7 @@ class OneDB
     end
 
     def restore(bck_file, ops, backend=@backend)
-        if !File.exists?(bck_file)
+        if !File.exist?(bck_file)
             raise "File #{bck_file} doesn't exist, backup restoration aborted."
         end
 
@@ -363,8 +337,11 @@ class OneDB
                         'obtained separately.'
 
             puts
-            puts 'The database will be restored'
-            restore(ops[:backup], :force => true)
+
+            if !ops.include?(:no_backup)
+                puts 'The database will be restored'
+                restore(ops[:backup], :force => true)
+            end
 
             -1
         rescue Exception => e
@@ -464,9 +441,9 @@ class OneDB
 
         file = "#{RUBY_LIB_LOCATION}/onedb/fsck.rb"
 
-        if File.exists? file
+        if File.exist? file
 
-            one_not_running()
+            one_not_running() if ops[:dry].nil?
 
             load(file)
             @backend.extend OneDBFsck
@@ -476,14 +453,16 @@ class OneDB
             ops[:backup] = @backend.bck_file if ops[:backup].nil?
 
             # FSCK will be executed, make DB backup
-            backup(ops[:backup], ops)
+            backup(ops[:backup], ops) if ops[:dry].nil?
 
             begin
                 puts "  > Running fsck" if ops[:verbose]
 
                 time0 = Time.now
 
-                result = @backend.fsck
+                @backend.read_config
+
+                result = @backend.fsck(ops[:dry] || false)
 
                 if !result
                     raise "Error running fsck version #{ret[:version]}"
@@ -496,7 +475,7 @@ class OneDB
 
                 puts "  > Total time: #{"%0.02f" % (time1 - time0).to_s}s" if ops[:verbose]
 
-                return 0
+                return @backend.errors == 0 ? 0 : 1
             rescue Exception => e
                 puts
                 puts e.message
@@ -508,7 +487,7 @@ class OneDB
 
                 ops[:force] = true
 
-                restore(ops[:backup], ops)
+                restore(ops[:backup], ops) if ops[:dry].nil?
 
                 return -1
             end
@@ -525,7 +504,7 @@ class OneDB
             puts ""
         end
 
-        if File.exists? file
+        if File.exist? file
 
             load(file)
             @backend.extend OneDBPatch
@@ -615,117 +594,10 @@ class OneDB
         return 0
     end
 
-    def vcenter_one54(ops)
-        @backend.read_db_version
-
-        file = "#{RUBY_LIB_LOCATION}/onedb/vcenter_one54.rb"
-
-        if File.exists? file
-            load(file)
-            @backend.extend One54Vcenter
-
-            one_not_running()
-
-            ops[:backup] = @backend.bck_file if ops[:backup].nil?
-
-            # Migrator will be executed, make DB backup
-            backup(ops[:backup], ops)
-
-            begin
-                time0 = Time.now
-
-                puts "  > Migrating templates" if ops[:verbose]
-
-                result = @backend.migrate_templates(ops[:verbose])
-
-                if !result
-                    raise "The migrator script didn't succeed"
-                end
-
-                puts "  > Migrating VMs" if ops[:verbose]
-
-                result = @backend.migrate_vms(ops[:verbose])
-
-                if !result
-                    raise "The migrator script didn't succeed"
-                end
-
-                puts "  > Migrating hosts" if ops[:verbose]
-
-                result = @backend.migrate_hosts(ops[:verbose])
-
-                if !result
-                    raise "The migrator script didn't succeed"
-                end
-
-                puts "  > Migrating datastores" if ops[:verbose]
-
-                result = @backend.migrate_datastores(ops[:verbose])
-
-                if !result
-                    raise "The migrator script didn't succeed"
-                end
-
-                puts "  > Migrating vnets" if ops[:verbose]
-
-                result = @backend.migrate_vnets(ops[:verbose])
-
-                if !result
-                    raise "The migrator script didn't succeed"
-                end
-
-                puts "  > Migrating images" if ops[:verbose]
-
-                result = @backend.migrate_images(ops[:verbose])
-
-                if !result
-                    raise "The migrator script didn't succeed"
-                end
-
-                puts "  > Done" if ops[:verbose]
-                puts "" if ops[:verbose]
-
-                time1 = Time.now
-
-                puts "  > Total time: #{"%0.02f" % (time1 - time0).to_s}s" if ops[:verbose]
-
-                return 0
-
-            rescue Exception => e
-                puts
-                puts e.message
-                puts e.backtrace.join("\n")
-                puts
-
-                puts "Error running migrator to OpenNebula 5.4 for vcenter"
-                puts "The database will be restored"
-
-                ops[:force] = true
-
-                restore(ops[:backup], ops)
-
-                return -1
-            end
-        else
-            raise "No vcenter_one54 file found in #{RUBY_LIB_LOCATION}/onedb/vcenter_one54.rb"
-        end
-    end
-
-    # Create or recreate FTS index on vm_pool search_token column
-    #
-    # @param recreate [Boolean] True to delete the index and create it again
-    def fts_index(recreate = false)
-        if backend.is_a? BackEndSQLite
-            raise 'This is operation is not supported for sqlite backend'
-        end
-
-        backend.fts_index(recreate)
-    end
-
     private
 
     def one_not_running()
-        if File.exists?(LOCK_FILE)
+        if File.exist?(LOCK_FILE)
             raise "First stop OpenNebula. Lock file found: #{LOCK_FILE}"
         end
 
@@ -760,14 +632,14 @@ class OneDB
         shared_upgrade = Gem::Version.new(shared) < Gem::Version.new(source)
         local_upgrade  = Gem::Version.new(local)  < Gem::Version.new(source_local)
 
-        # Both need to be lower than current version as sometimes the DB schema
+        # One needs to be lower than current version as sometimes the DB schema
         # have been increased only for local or shared.
-        return [true, 2] if shared_upgrade && local_upgrade
+        return [true, 2] if shared_upgrade || local_upgrade
 
         shared_new = Gem::Version.new(shared) > Gem::Version.new(source)
         local_new  = Gem::Version.new(local)  > Gem::Version.new(source_local)
 
-        # Both version should be lower or equal than source.
+        # Both version should be higher than source.
         return [true, 3] if shared_new || local_new
 
         [false, 0]

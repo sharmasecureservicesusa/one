@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -16,21 +16,18 @@
 
 require 'one_helper'
 require 'one_helper/onevm_helper'
+require 'opennebula/image'
+require 'opennebula/image_pool'
+require 'opennebula/template_pool'
 
 # CLI helper for oneimage command
 class OneImageHelper < OpenNebulaHelper::OneHelper
 
     # This list contains prefixes that should skip adding user home to the path
     # This must have the same content as the case $FROM in downloader.sh
-    PREFIXES = %w[http https ssh s3 rbd vcenter lxd docker dockerfile]
+    PREFIXES = ['http', 'https', 'ssh', 's3', 'rbd', 'lxd']
 
     TEMPLATE_OPTIONS=[
-        {
-            :name => 'name',
-            :large => '--name name',
-            :format => String,
-            :description => 'Name of the new image'
-        },
         {
             :name => 'description',
             :large => '--description description',
@@ -67,7 +64,7 @@ class OneImageHelper < OpenNebulaHelper::OneHelper
             :format => String,
             :proc => lambda do |o, _options|
                 prefix=o.strip.downcase
-                if %w[hd sd xvd vd].include? prefix
+                if ['hd', 'sd', 'xvd', 'vd'].include? prefix
                     [0, prefix]
                 else
                     [-1, 'The prefix must be hd, sd, xvd or vd']
@@ -118,23 +115,6 @@ class OneImageHelper < OpenNebulaHelper::OneHelper
             :format => String
         },
         {
-            :name => 'vcenter_disk_type',
-            :large => '--vcenter_disk_type vcenter_disk_type',
-            :description => "The vCenter Disk Type of the image \n"<<
-                ' ' * 31 <<
-                'for vCenter: THIN, THICK, ZEROEDTHICK ' \
-                '(for others, check the documentation) ',
-            :format => String
-        },
-        {
-            :name => 'vcenter_adapter_type',
-            :large => '--vcenter_adapter_type vcenter_adapter_type',
-            :description => 'Controller that will handle this image in ' \
-                'vCenter (lsiLogic, ide, busLogic). For other '\
-                'values check the documentation',
-            :format => String
-        },
-        {
             :name => 'source',
             :large => '--source source',
             :description =>
@@ -175,9 +155,17 @@ class OneImageHelper < OpenNebulaHelper::OneHelper
         :name => 'no_check_capacity',
         :large => '--no_check_capacity',
         :description =>
-            'Check Datastore capacity. By Default YES',
-        :format => String
+            'Do not check Datastore capacity, only for admins.'
     }
+
+    FILTERS = [
+        {
+            :name => 'backup',
+            :large => '--backup',
+            :description => 'Show only backup type images',
+            :format => String
+        }
+    ]
 
     def self.rname
         'IMAGE'
@@ -197,6 +185,22 @@ class OneImageHelper < OpenNebulaHelper::OneHelper
         id = id.to_i
         type_str = Image::IMAGE_TYPES[id]
         Image::SHORT_IMAGE_TYPES[type_str]
+    end
+
+    def retrieve_snapshot_id(image_id, id)
+        return [0, id.to_i] if id =~ /\A\d+\z/
+
+        image = retrieve_resource(image_id)
+        image.info
+
+        ids = image.retrieve_elements(
+            "/IMAGE/SNAPSHOTS/SNAPSHOT[NAME='#{id}']/ID"
+        )
+
+        return [-1, "#{id} not found or duplicated"] \
+                if ids.nil? || ids.size > 1
+
+        [0, ids[0].to_i]
     end
 
     def format_pool(options)
@@ -234,6 +238,11 @@ class OneImageHelper < OpenNebulaHelper::OneHelper
                 OpenNebulaHelper.time_to_str(d['REGTIME'])
             end
 
+            column :MODTIME, 'Last modification time of the Image',
+                   :size=>15 do |d|
+                OpenNebulaHelper.time_to_str(d['MODTIME'])
+            end
+
             column :PERSISTENT, 'Whether the Image is persistent or not',
                    :size=>3 do |d|
                 OpenNebulaHelper.boolean_to_str(d['PERSISTENT'])
@@ -265,17 +274,20 @@ class OneImageHelper < OpenNebulaHelper::OneHelper
         pool = factory_pool
         tmpl_pool = OpenNebula::TemplatePool.new(@client, -2)
 
-        pool.info
-        tmpl_pool.info
+        rc = pool.info
+        return rc if OpenNebula.is_error?(rc)
+
+        rc = tmpl_pool.info
+        return rc if OpenNebula.is_error?(rc)
 
         pool.each do |img|
+            next if img['TYPE'].to_i == 6 # skip backup images
+
             attrs = { :id    => img['ID'],
                       :name  => img['NAME'],
                       :uname => img['UNAME'] }
 
-            orphans << img['ID'] if check_orphan(tmpl_pool,
-                                                 xpath,
-                                                 'IMAGE', attrs)
+            orphans << img['ID'] if check_orphan(tmpl_pool, xpath, 'IMAGE', attrs)
         end
 
         orphans
@@ -306,6 +318,7 @@ class OneImageHelper < OpenNebulaHelper::OneHelper
         size = OpenNebulaHelper.unit_to_str(image['SIZE'].to_i, {}, 'M')
         lock = OpenNebulaHelper.level_lock_to_str(image['LOCK/LOCKED'])
         regtime = OpenNebulaHelper.time_to_str(image['REGTIME'])
+        modtime = OpenNebulaHelper.time_to_str(image['MODTIME'])
         pers = OpenNebulaHelper.boolean_to_str(image['PERSISTENT'])
 
         CLIHelper.print_header(str_h1 % "IMAGE #{image['ID']} INFORMATION")
@@ -317,6 +330,7 @@ class OneImageHelper < OpenNebulaHelper::OneHelper
         puts format(str, 'DATASTORE', image['DATASTORE'])
         puts format(str, 'TYPE', image.type_str)
         puts format(str, 'REGISTER TIME', regtime)
+        puts format(str, 'LAST MODIFIED', modtime)
         puts format(str, 'PERSISTENT', pers)
         puts format(str, 'SOURCE', image['SOURCE'])
         puts format(str, 'PATH', path) if path && !path.empty?
@@ -328,7 +342,7 @@ class OneImageHelper < OpenNebulaHelper::OneHelper
 
         CLIHelper.print_header(str_h1 % 'PERMISSIONS', false)
 
-        %w[OWNER GROUP OTHER].each do |e|
+        ['OWNER', 'GROUP', 'OTHER'].each do |e|
             mask = '---'
             mask[0] = 'u' if image["PERMISSIONS/#{e}_U"] == '1'
             mask[1] = 'm' if image["PERMISSIONS/#{e}_M"] == '1'
@@ -348,18 +362,39 @@ class OneImageHelper < OpenNebulaHelper::OneHelper
         CLIHelper.print_header(str_h1 % 'IMAGE TEMPLATE', false)
         puts image.template_str
 
-        puts
-        CLIHelper.print_header('VIRTUAL MACHINES', false)
-        puts
-
         vms=image.retrieve_elements('VMS/ID')
 
         return unless vms
 
-        vms.map! {|e| e.to_i }
-        onevm_helper=OneVMHelper.new
-        onevm_helper.client=@client
-        onevm_helper.list_pool({ :ids=>vms, :no_pager => true }, false)
+        if image.type_str.casecmp('backup').zero?
+            CLIHelper.print_header(str_h1 % 'BACKUP INFORMATION', false)
+            puts format(str, 'VM', vms[0])
+
+            disk_ids = image.retrieve_elements('BACKUP_DISK_IDS/ID')
+            puts format(str, 'DISK IDS', disk_ids.join(',')) if disk_ids
+
+            if image.has_elements?('/IMAGE/BACKUP_INCREMENTS/INCREMENT')
+                puts format(str, 'TYPE', 'INCREMENTAL')
+
+                puts
+
+                CLIHelper.print_header('BACKUP INCREMENTS', false)
+                format_backup_increments(image)
+            else
+                puts format(str, 'TYPE', 'FULL')
+            end
+        else
+            puts
+            CLIHelper.print_header('VIRTUAL MACHINES', false)
+            puts
+
+            vms.map! {|e| e.to_i }
+            onevm_helper=OneVMHelper.new
+            onevm_helper.client=@client
+            onevm_helper.list_pool({ :ids=>vms, :no_pager => true },
+                                   false)
+
+        end
     end
 
     def format_snapshots(image)
@@ -371,7 +406,7 @@ class OneImageHelper < OpenNebulaHelper::OneHelper
                     ''
                 end
             end
-            column :ID, 'Snapshot ID', :size=>3 do |d|
+            column :ID, 'Snapshot ID', :adjust, :size=>3 do |d|
                 d['ID']
             end
 
@@ -412,6 +447,49 @@ class OneImageHelper < OpenNebulaHelper::OneHelper
         table.show(image_snapshots)
     end
 
+    def format_backup_increments(image)
+        table=CLIHelper::ShowTable.new(nil, self) do
+            column :ID, 'Increment ID', :adjust, :size=>3 do |d|
+                d['ID']
+            end
+
+            column :PID, 'Parent increment ID', :adjust, :size=>3 do |d|
+                d['PARENT_ID']
+            end
+
+            column :TYPE, 'T', :size=>1 do |d|
+                d['TYPE'][0]
+            end
+
+            column :SIZE, '', :left, :size=>8 do |d|
+                if d['SIZE']
+                    OpenNebulaHelper.unit_to_str(
+                        d['SIZE'].to_i,
+                        {},
+                        'M'
+                    )
+                else
+                    '-'
+                end
+            end
+
+            column :DATE, 'Creation date', :size=>15 do |d|
+                OpenNebulaHelper.time_to_str(d['DATE'])
+            end
+
+            column :SOURCE, 'Backup source', :left, :size=>37 do |d|
+                d['SOURCE']
+            end
+
+            default :ID, :PID, :TYPE, :SIZE, :DATE, :SOURCE
+        end
+
+        ihash      = image.to_hash
+        increments = [ihash['IMAGE']['BACKUP_INCREMENTS']['INCREMENT']].flatten
+
+        table.show(increments)
+    end
+
     class << self
 
         def create_image_variables(options, name)
@@ -436,6 +514,8 @@ class OneImageHelper < OpenNebulaHelper::OneHelper
                 o[:name].to_sym
             end
 
+            template_options << :name
+
             template = create_image_variables(
                 options,
                 template_options - [:persistent, :dry, :prefix]
@@ -450,6 +530,18 @@ class OneImageHelper < OpenNebulaHelper::OneHelper
             end
 
             [0, template]
+        end
+
+        def create_template_options_used?(options, conflicting_opts)
+            # Get the template options names as symbols, options hash uses symbols
+            template_options=TEMPLATE_OPTIONS.map do |o|
+                o[:name].to_sym
+            end
+
+            # Check if one at least one of the template options is in options hash
+            conflicting_opts.replace(options.keys & template_options)
+
+            !conflicting_opts.empty?
         end
 
     end

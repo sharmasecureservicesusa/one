@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -25,32 +25,20 @@
 using namespace std;
 
 
-const string VirtualMachineManagerDriver::imported_actions_default =
-    "shutdown, shutdown-hard, hold, release, suspend, resume, delete, reboot, "
-    "reboot-hard, resched, unresched, disk-attach, disk-detach, nic-attach, "
-    "nic-detach, snap-create, snap-delete";
-
-const string VirtualMachineManagerDriver::imported_actions_default_public =
-    "shutdown, shutdown-hard, hold, release, suspend, resume, delete, reboot, "
-    "reboot-hard, resched, unresched, disk-attach, disk-detach, nic-attach, "
-    "nic-detach, snap-create, snap-delete, poweroff, poweroff-hard";
-
 VirtualMachineManagerDriver::VirtualMachineManagerDriver(
-    const string             &mad_location,
-    const map<string,string> &attrs):
-        Driver(),
-        driver_conf(true),
-        keep_snapshots(false),
-        ds_live_migration(false),
-        cold_nic_attach(false),
-        live_resize(false),
-        support_shareable_(false)
+        const string             &mad_location,
+        const map<string, string, std::less<>> &attrs):
+    Driver(),
+    driver_conf(true),
+    keep_snapshots(false),
+    cold_nic_attach(false),
+    live_resize(false),
+    support_shareable_(false)
 {
     char *          error_msg = nullptr;
     const char *    cfile;
     string          file;
     int             rc;
-    string          action_defaults;
 
     auto it = attrs.find("DEFAULT");
 
@@ -104,11 +92,6 @@ VirtualMachineManagerDriver::VirtualMachineManagerDriver(
     driver_conf.get("KEEP_SNAPSHOTS", keep_snapshots);
 
     // -------------------------------------------------------------------------
-    // Parse DS_LIVE_MIGRATION
-    // -------------------------------------------------------------------------
-    driver_conf.get("DS_LIVE_MIGRATION", ds_live_migration);
-
-    // -------------------------------------------------------------------------
     // Parse COLD_NIC_ATTACH
     // -------------------------------------------------------------------------
     driver_conf.get("COLD_NIC_ATTACH", cold_nic_attach);
@@ -116,54 +99,6 @@ VirtualMachineManagerDriver::VirtualMachineManagerDriver(
     driver_conf.get("LIVE_RESIZE", live_resize);
 
     driver_conf.get("SUPPORT_SHAREABLE", support_shareable_);
-
-    // -------------------------------------------------------------------------
-    // Parse IMPORTED_VMS_ACTIONS string and init the action set
-    // -------------------------------------------------------------------------
-    it = attrs.find("IMPORTED_VMS_ACTIONS");
-
-    if (it != attrs.end())
-    {
-        action_defaults = it->second;
-    }
-    else
-    {
-        NebulaLog::log("VMM", Log::INFO, "Using default imported VMs actions");
-
-        it = attrs.find("NAME");
-
-        if (it != attrs.end())
-        {
-            if ( it->second == "kvm" || it->second == "xen" )
-            {
-                action_defaults = imported_actions_default;
-            }
-            else if ( it->second == "sl" || it->second == "ec2" ||
-                      it->second == "az" || it->second == "vcenter" )
-            {
-                action_defaults = imported_actions_default_public;
-            }
-        }
-    }
-
-    vector<string> actions;
-
-    VMActions::Action id;
-
-    actions = one_util::split(action_defaults, ',');
-
-    for (auto action : actions)
-    {
-        action = one_util::trim(action);
-
-        if ( VMActions::action_from_str(action, id) != 0 )
-        {
-            NebulaLog::log("VMM", Log::ERROR, "Wrong action: " + action);
-            continue;
-        }
-
-        imported_actions.set(id);
-    }
 
     string name, exec, args;
     driver_conf.get("NAME", name);

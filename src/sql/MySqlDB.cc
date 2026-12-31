@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -17,6 +17,9 @@
 #include "MySqlDB.h"
 #include <mysql/errmsg.h>
 #include <mysqld_error.h>
+#include "NebulaLog.h"
+
+#include <charconv>
 
 /*********
  * Doc: https://dev.mysql.com/doc/refman/8.0/en/c-api.html
@@ -28,9 +31,6 @@ using namespace std;
 
 static unsigned long get_server_version(MYSQL * db)
 {
-    string version_str;
-    vector<unsigned int> ids;
-
     string version_query = "SELECT @@GLOBAL.version";
 
     if ( mysql_query(db, version_query.c_str()) != 0 )
@@ -47,27 +47,47 @@ static unsigned long get_server_version(MYSQL * db)
 
     MYSQL_ROW row = mysql_fetch_row(result);
 
-    if ( row == nullptr )
+    if (row == nullptr || row[0] == nullptr)
     {
         mysql_free_result(result);
         return ULONG_MAX;
     }
 
-    version_str = ((char **) row)[0];
+    const string version_str = row[0];
 
     mysql_free_result(result);
 
-    string version_number;
-    stringstream version_iss(version_str);
+    // Parse major.minor.patch in order, ignoring the vendor suffix.
+    const char* pos = version_str.data();
+    const char* end = pos + version_str.size();
+    unsigned long version = 0;
 
-    if (!getline(version_iss, version_number, '-') || version_number.empty())
+    for (int i = 0; i < 3; ++i)
     {
-        return ULONG_MAX;
+        unsigned long part;
+        const auto [next, ec] = from_chars(pos, end, part);
+
+        // Minor and patch each occupy two digits in the packed version.
+        if (ec != errc{} || (i > 0 && part >= 100) || version > (ULONG_MAX - part) / 100)
+        {
+            return ULONG_MAX;
+        }
+
+        version = version * 100 + part;
+        pos = next;
+
+        if (i < 2)
+        {
+            if (pos == end || *pos != '.')
+            {
+                return ULONG_MAX;
+            }
+
+            ++pos;
+        }
     }
 
-    one_util::split(version_number, '.', ids);
-
-    return ids[0] * 10000 + ids[1] * 100 + ids[2];
+    return pos == end || *pos == '-' ? version : ULONG_MAX;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -116,7 +136,7 @@ int MySqlDB::db_encoding(string& error)
     MYSQL * connection = mysql_init(nullptr);
 
     if ( mysql_real_connect(connection, server.c_str(), user.c_str(),
-                password.c_str(), 0, port, NULL, 0) == nullptr)
+                            password.c_str(), 0, port, NULL, 0) == nullptr)
     {
         error = "Could not open connect to database server: ";
         error.append(mysql_error(connection));
@@ -128,7 +148,9 @@ int MySqlDB::db_encoding(string& error)
 
     if ( mysql_query(connection, create_sql.c_str()) != 0 )
     {
-        error = "Could not create the database.";
+        error = "Could not create the database: ";
+        error.append(mysql_error(connection));
+
         return -1;
     }
 
@@ -141,7 +163,7 @@ int MySqlDB::db_encoding(string& error)
 
     //Get encodings for database and tables
     string db_sql = "SELECT default_character_set_name FROM "
-     "information_schema.SCHEMATA WHERE schema_name = \"" + database + "\"";
+                    "information_schema.SCHEMATA WHERE schema_name = \"" + database + "\"";
 
     string db_enc = get_encoding(connection, db_sql, error);
 
@@ -151,16 +173,16 @@ int MySqlDB::db_encoding(string& error)
     }
 
     string table_sql = "SELECT CCSA.character_set_name FROM information_schema."\
-     "`TABLES` T, information_schema.`COLLATION_CHARACTER_SET_APPLICABILITY`"
-     " CCSA WHERE CCSA.collation_name = T.table_collation AND T.table_schema = "
-     "\"" + database + "\" AND T.table_name = \"system_attributes\"";
+                       "`TABLES` T, information_schema.`COLLATION_CHARACTER_SET_APPLICABILITY`"
+                       " CCSA WHERE CCSA.collation_name = T.table_collation AND T.table_schema = "
+                       "\"" + database + "\" AND T.table_name = \"system_attributes\"";
 
     string table_enc = get_encoding(connection, table_sql, error);
 
     if ( !table_enc.empty() && table_enc != db_enc)
     {
         error = "Database and table charsets (" + db_enc + ", " + table_enc
-            + ") differs";
+                + ") differs";
         return -1;
     }
 
@@ -175,7 +197,7 @@ int MySqlDB::db_encoding(string& error)
 /* -------------------------------------------------------------------------- */
 
 MySqlDB::MySqlDB(const string& s, int p, const string& u, const string& _p,
-    const string& d, const string& e, int m, string& _compare_binary)
+                 const string& d, const string& e, int m, const string& _compare_binary)
     : max_connections(m), server(s), port(p), user(u), password(_p),
       database(d), encoding(e)
 {
@@ -202,18 +224,15 @@ MySqlDB::MySqlDB(const string& s, int p, const string& u, const string& _p,
     {
         connections[i] = mysql_init(NULL);
 
-        bool reconnect = true;
-        mysql_options(connections[i], MYSQL_OPT_RECONNECT, &reconnect);
-
         mysql_options(connections[i], MYSQL_SET_CHARSET_NAME, encoding.c_str());
 
         rc = mysql_real_connect(connections[i], server.c_str(), user.c_str(),
-                password.c_str(), database.c_str(), port, NULL, 
-                CLIENT_REMEMBER_OPTIONS);
+                                password.c_str(), database.c_str(), port, NULL,
+                                CLIENT_REMEMBER_OPTIONS);
 
         if ( rc == nullptr)
         {
-            std::string error = "Could not open connect to database server: ";
+            error = "Could not open connect to database server: ";
             error.append(mysql_error(connections[i]));
 
             throw runtime_error(error);
@@ -228,11 +247,11 @@ MySqlDB::MySqlDB(const string& s, int p, const string& u, const string& _p,
     db_escape_connect = mysql_init(NULL);
 
     rc = mysql_real_connect(db_escape_connect, server.c_str(), user.c_str(),
-            password.c_str(), 0, port, NULL, 0);
+                            password.c_str(), 0, port, NULL, 0);
 
     if ( rc == nullptr)
     {
-        std::string error = "Could not open connect to database server: ";
+        error = "Could not open connect to database server: ";
         error.append(mysql_error(db_escape_connect));
 
         throw runtime_error(error);
@@ -240,7 +259,7 @@ MySqlDB::MySqlDB(const string& s, int p, const string& u, const string& _p,
 
     if ( mysql_set_character_set(db_escape_connect, encoding.c_str()) != 0 )
     {
-        std::string error = "Could not set encoding : ";
+        error = "Could not set encoding : ";
         error.append(mysql_error(db_escape_connect));
 
         throw runtime_error(error);
@@ -254,46 +273,41 @@ MySqlDB::MySqlDB(const string& s, int p, const string& u, const string& _p,
     oss.clear();
 
     //--------------------------------------------------------------------------
-    // Get server information and FTS support & features
+    // Get server information and JSON query support & features
     //--------------------------------------------------------------------------
-    unsigned long version;
-    unsigned long min_fts_version;
-
     string server_info = mysql_get_server_info(db_escape_connect);
-
-    version = get_server_version(db_escape_connect);
 
     one_util::tolower(server_info);
 
+    const bool mariadb = server_info.find("mariadb") != string::npos;
+
+    const unsigned long min_json_version       = mariadb ? 100203 : 50708;
+    const unsigned long min_json_table_version = mariadb ? 100600 : 80004;
+
+    const auto version = get_server_version(db_escape_connect);
+    const bool known   = version != ULONG_MAX;
+
+    const bool json_query = known && version >= min_json_version;
+    const bool json_table = known && version >= min_json_table_version;
+
     oss.str("");
 
-    oss << "Using " << server_info << " (" << version << ")" << " with:";
+    oss << "Using " << server_info << " ("
+        << (known ? to_string(version) : "unknown version") << ") with:";
 
     NebulaLog::log("ONE", Log::INFO, oss);
+    NebulaLog::log("ONE", Log::INFO,
+                   json_query ? "\tJSON queries enabled" : "\tJSON queries disabled");
+    NebulaLog::log("ONE", Log::INFO,
+                   json_table ? "\tJSON_TABLE enabled" : "\tJSON_TABLE disabled");
 
-    if (server_info.find("mariadb") == std::string::npos)
+    features =
     {
-        min_fts_version = 50600;
-    }
-    else
-    {
-        min_fts_version = 100005;
-    }
-
-    if (version >= min_fts_version)
-    {
-        NebulaLog::log("ONE", Log::INFO, "\tFTS enabled");
-    }
-    else
-    {
-        NebulaLog::log("ONE", Log::INFO, "\tFTS disabled");
-    }
-
-    features = {
         {SqlFeature::MULTIPLE_VALUE, true},
         {SqlFeature::LIMIT, true},
-        {SqlFeature::FTS, version >= min_fts_version},
-        {SqlFeature::COMPARE_BINARY, one_util::toupper(_compare_binary) == "YES"}
+        {SqlFeature::JSON_QUERY, json_query},
+        {SqlFeature::JSON_TABLE, json_table},
+        {SqlFeature::COMPARE_BINARY, one_util::icasecmp(_compare_binary, "YES")}
     };
 }
 
@@ -351,16 +365,22 @@ int MySqlDB::exec_ext(std::ostringstream& cmd, Callbackable *obj, bool quiet)
 
                 // Try to re-connect
                 if (mysql_real_connect(db, server.c_str(), user.c_str(),
-                        password.c_str(), database.c_str(), port, NULL, 0))
+                                       password.c_str(), database.c_str(), port, NULL, 0))
                 {
                     oss << "... Reconnected.";
+
+                    // Retry the sql command
+                    if (mysql_query(db, c_str) != 0)
+                    {
+                        ec = SqlDB::CONNECTION;
+                    }
                 }
                 else
                 {
                     oss << "... Reconnection attempt failed.";
+                    ec = SqlDB::CONNECTION;
                 }
 
-                ec = SqlDB::CONNECTION;
                 break;
 
             // Error codes that should be considered applied for the RAFT log.
@@ -373,17 +393,20 @@ int MySqlDB::exec_ext(std::ostringstream& cmd, Callbackable *obj, bool quiet)
                 break;
         }
 
-        if (ec != SqlError::CONNECTION)
+        if (ec != SqlDB::SUCCESS) // Reconnected, second run of the query succesfull
         {
-            oss << "SQL command was: " << c_str;
-            oss << ", error " << err_num << " : " << err_msg;
+            if (ec != SqlError::CONNECTION)
+            {
+                oss << "SQL command was: " << loggable_sql(str);
+                oss << ", error " << err_num << " : " << err_msg;
+            }
+
+            NebulaLog::log("ONE", error_level, oss);
+
+            free_db_connection(db);
+
+            return ec;
         }
-
-        NebulaLog::log("ONE", error_level, oss);
-
-        free_db_connection(db);
-
-        return ec;
     }
 
     if (obj != 0)
@@ -401,14 +424,14 @@ int MySqlDB::exec_ext(std::ostringstream& cmd, Callbackable *obj, bool quiet)
 
             if (result == NULL)
             {
-                ostringstream   oss;
                 const char *    err_msg = mysql_error(db);
                 int             err_num = mysql_errno(db);
 
-                oss << "SQL command was: " << c_str;
-                oss << ", error " << err_num << " : " << err_msg;
-
-                NebulaLog::log("ONE",error_level,oss);
+                NebulaLog::log("ONE", error_level, [&](std::ostream& log)
+                {
+                    log << "SQL command was: " << loggable_sql(str) << ", error "
+                        << err_num << " : " << err_msg;
+                });
 
                 free_db_connection(db);
 
@@ -457,7 +480,7 @@ int MySqlDB::exec_ext(std::ostringstream& cmd, Callbackable *obj, bool quiet)
         std::ostringstream oss;
 
         oss << "Slow query (" << one_util::float_to_str(sec) << "s) detected: "
-            << str;
+            << loggable_sql(str);
 
         NebulaLog::log("SQL", Log::WARNING, oss);
     }
@@ -486,7 +509,7 @@ MYSQL * MySqlDB::get_db_connection()
 
     unique_lock<mutex> lock(_mutex);
 
-    cond.wait(lock, [&]{ return !db_connect.empty(); });
+    cond.wait(lock, [&] { return !db_connect.empty(); });
 
     db = db_connect.front();
 
@@ -505,4 +528,3 @@ void MySqlDB::free_db_connection(MYSQL * db)
 
     cond.notify_one();
 }
-

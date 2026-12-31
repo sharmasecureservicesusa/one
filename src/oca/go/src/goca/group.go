@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -17,10 +17,12 @@
 package goca
 
 import (
+	"context"
 	"encoding/xml"
 	"errors"
 
 	"github.com/OpenNebula/one/src/oca/go/src/goca/parameters"
+	"github.com/OpenNebula/one/src/oca/go/src/goca/schemas/shared"
 	"github.com/OpenNebula/one/src/oca/go/src/goca/schemas/group"
 )
 
@@ -42,9 +44,14 @@ func (c *Controller) Group(id int) *GroupController {
 
 // ByName returns a Group ID from name
 func (c *GroupsController) ByName(name string) (int, error) {
+	return c.ByNameContext(context.Background(), name)
+}
+
+// ByNameContext returns a Group ID from name
+func (c *GroupsController) ByNameContext(ctx context.Context, name string) (int, error) {
 	var id int
 
-	groupPool, err := c.Info()
+	groupPool, err := c.InfoContext(ctx)
 	if err != nil {
 		return -1, err
 	}
@@ -70,7 +77,13 @@ func (c *GroupsController) ByName(name string) (int, error) {
 // Info returns a group pool. A connection to OpenNebula is
 // performed.
 func (gc *GroupsController) Info() (*group.Pool, error) {
-	response, err := gc.c.Client.Call("one.grouppool.info")
+	return gc.InfoContext(context.Background())
+}
+
+// InfoContext returns a group pool. A connection to OpenNebula is
+// performed.
+func (gc *GroupsController) InfoContext(ctx context.Context) (*group.Pool, error) {
+	response, err := gc.c.Client.GroupPoolInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -84,9 +97,51 @@ func (gc *GroupsController) Info() (*group.Pool, error) {
 	return groupPool, nil
 }
 
+// DefaultQuotaInfo returns default quota limits.
+func (gc *GroupsController) DefaultQuotaInfo() (*shared.QuotasList, error) {
+	return gc.DefaultQuotaInfoContext(context.Background())
+}
+
+// DefaultQuotaInfoContext returns default quota limits.
+// * ctx: context for cancelation
+func (gc *GroupsController) DefaultQuotaInfoContext(ctx context.Context) (*shared.QuotasList, error) {
+	response, err := gc.c.Client.GroupDefaultQuotaInfo(ctx)
+
+	if err != nil {
+		return nil, err
+	}
+
+	quotas := &shared.QuotasList{}
+	err = xml.Unmarshal([]byte(response.Body()), quotas)
+	if err != nil {
+		return nil, err
+	}
+
+	return quotas, nil
+}
+
+// DefaultQuota sets limits for group default quota.
+// * tpl: The new quota template contents. Syntax can be the usual attribute=value or XML.
+func (gc *GroupsController) DefaultQuotaUpdate(tpl string) error {
+	return gc.DefaultQuotaUpdateContext(context.Background(), tpl)
+}
+
+// DefaultQuotaUpdateContext sets limits for group default quota.
+// * ctx: context for cancelation
+// * tpl: The new quota template contents. Syntax can be the usual attribute=value or XML.
+func (gc *GroupsController) DefaultQuotaUpdateContext(ctx context.Context, tpl string) error {
+	_, err := gc.c.Client.GroupDefaultQuotaUpdate(ctx, tpl)
+	return err
+}
+
 // Info retrieves information for the group.
 func (gc *GroupController) Info(decrypt bool) (*group.Group, error) {
-	response, err := gc.c.Client.Call("one.group.info", gc.ID, decrypt)
+	return gc.InfoContext(context.Background(), decrypt)
+}
+
+// InfoContext retrieves information for the group.
+func (gc *GroupController) InfoContext(ctx context.Context, decrypt bool) (*group.Group, error) {
+	response, err := gc.c.Client.GroupInfo(ctx, gc.ID, decrypt)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +155,12 @@ func (gc *GroupController) Info(decrypt bool) (*group.Group, error) {
 
 // Create allocates a new group. It returns the new group ID.
 func (gc *GroupsController) Create(name string) (int, error) {
-	response, err := gc.c.Client.Call("one.group.allocate", name)
+	return gc.CreateContext(context.Background(), name)
+}
+
+// CreateContext allocates a new group. It returns the new group ID.
+func (gc *GroupsController) CreateContext(ctx context.Context, name string) (int, error) {
+	response, err := gc.c.Client.GroupAllocate(ctx, name)
 	if err != nil {
 		return -1, err
 	}
@@ -110,7 +170,12 @@ func (gc *GroupsController) Create(name string) (int, error) {
 
 // Delete deletes the given group from the pool.
 func (gc *GroupController) Delete() error {
-	_, err := gc.c.Client.Call("one.group.delete", gc.ID)
+	return gc.DeleteContext(context.Background())
+}
+
+// DeleteContext deletes the given group from the pool.
+func (gc *GroupController) DeleteContext(ctx context.Context) error {
+	_, err := gc.c.Client.GroupDelete(ctx, gc.ID)
 	return err
 }
 
@@ -119,27 +184,71 @@ func (gc *GroupController) Delete() error {
 // * uType: Update type: Replace: Replace the whole template.
 //   Merge: Merge new template with the existing one.
 func (gc *GroupController) Update(tpl string, uType parameters.UpdateType) error {
-	_, err := gc.c.Client.Call("one.group.update", gc.ID, tpl, uType)
+	return gc.UpdateContext(context.Background(), tpl, uType)
+}
+
+// Update adds group content.
+//   - ctx: context for cancelation
+//   - tpl: The new group contents. Syntax can be the usual attribute=value or XML.
+//   - uType: Update type: Replace: Replace the whole template.
+//     Merge: Merge new template with the existing one.
+func (gc *GroupController) UpdateContext(ctx context.Context, tpl string, uType parameters.UpdateType) error {
+	_, err := gc.c.Client.GroupUpdate(ctx, gc.ID, tpl, int(uType))
 	return err
 }
 
 // AddAdmin adds a User to the Group administrators set
 // * userID: The user ID.
 func (gc *GroupController) AddAdmin(userID int) error {
-	_, err := gc.c.Client.Call("one.group.addadmin", gc.ID, int(userID))
+	return gc.AddAdminContext(context.Background(), userID)
+}
+
+// AddAdmin adds a User to the Group administrators set
+// * ctx: context for cancelation
+// * userID: The user ID.
+func (gc *GroupController) AddAdminContext(ctx context.Context, userID int) error {
+	_, err := gc.c.Client.GroupAddAdmin(ctx, gc.ID, userID)
 	return err
 }
 
 // DelAdmin removes a User from the Group administrators set
 // * userID: The user ID.
 func (gc *GroupController) DelAdmin(userID int) error {
-	_, err := gc.c.Client.Call("one.group.deladmin", gc.ID, int(userID))
+	return gc.DelAdminContext(context.Background(), userID)
+}
+
+// DelAdmin removes a User from the Group administrators set
+// * ctx: context for cancelation
+// * userID: The user ID.
+func (gc *GroupController) DelAdminContext(ctx context.Context, userID int) error {
+	_, err := gc.c.Client.GroupDelAdmin(ctx, gc.ID, userID)
 	return err
 }
 
 // Quota sets the group quota limits.
 // * tpl: The new quota template contents. Syntax can be the usual attribute=value or XML.
 func (gc *GroupController) Quota(tpl string) error {
-	_, err := gc.c.Client.Call("one.group.quota", gc.ID, tpl)
+	return gc.QuotaContext(context.Background(), tpl)
+}
+
+// Quota sets the group quota limits.
+// * ctx: context for cancelation
+// * tpl: The new quota template contents. Syntax can be the usual attribute=value or XML.
+func (gc *GroupController) QuotaContext(ctx context.Context, tpl string) error {
+	_, err := gc.c.Client.GroupQuota(ctx, gc.ID, tpl)
+	return err
+}
+
+// Vlan sets the group VLAN rules.
+// * tpl: The new VLAN rules template contents. Syntax can be the usual attribute=value or XML.
+func (gc *GroupController) Vlan(tpl string) error {
+	return gc.VlanContext(context.Background(), tpl)
+}
+
+// VlanContext sets the group VLAN rules.
+// * ctx: context for cancelation
+// * tpl: The new VLAN rules template contents. Syntax can be the usual attribute=value or XML.
+func (gc *GroupController) VlanContext(ctx context.Context, tpl string) error {
+	_, err := gc.c.Client.GroupVlan(ctx, gc.ID, tpl)
 	return err
 }

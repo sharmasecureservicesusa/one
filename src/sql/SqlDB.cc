@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -35,7 +35,7 @@ int SqlDB::exec(std::ostringstream& cmd, Callbackable* obj, bool quiet)
             NebulaLog::error("SQL", "Lost connection to DB server, exiting...");
 
             // Kill the master process. The call is in the thread to avoid deadlock
-            std::thread thr([]{ kill(getpid(), SIGTERM); });
+            std::thread thr([] { kill(getpid(), SIGTERM); });
             thr.detach();
         }
     }
@@ -45,4 +45,20 @@ int SqlDB::exec(std::ostringstream& cmd, Callbackable* obj, bool quiet)
     }
 
     return rc;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+std::string SqlDB::loggable_sql(const std::string& sql)
+{
+    bool has_secret = sql.find("PRIVATE KEY-----") != std::string::npos ||
+                      sql.find("INTO logdb ") != std::string::npos;
+
+    if (!has_secret)
+    {
+        return sql;
+    }
+
+    return sql.substr(0, sql.find('\'')) + "[hidden]";
 }

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -28,6 +28,7 @@ const (
 	Size         AddressRange = "SIZE"
 	Type         AddressRange = "TYPE"
 	Mac          AddressRange = "MAC"
+	Shared       AddressRange = "SHARED"
 	GlobalPrefix AddressRange = "GLOBAL_PREFIX"
 	UlaPrefix    AddressRange = "ULA_PREFIX"
 	PrefixLength AddressRange = "PREFIX_LENGTH"

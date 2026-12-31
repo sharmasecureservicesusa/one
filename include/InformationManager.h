@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -30,16 +30,14 @@ class InformationManager : public DriverManager<Driver<im_msg_t>>
 {
 public:
     InformationManager(
-        HostPool * _hpool,
-        VirtualMachinePool * _vmpool,
-        const std::string& mad_location)
-            : DriverManager(mad_location)
-            , hpool(_hpool)
-            , vmpool(_vmpool)
+            HostPool * _hpool,
+            VirtualMachinePool * _vmpool,
+            const std::string& mad_location)
+        : DriverManager(mad_location)
+        , hpool(_hpool)
+        , vmpool(_vmpool)
     {
     }
-
-    ~InformationManager() = default;
 
     /**
      *  This functions starts the associated listener thread, and creates a
@@ -87,6 +85,11 @@ public:
      */
     void raft_status(RaftManager::State raft);
 
+    /**
+     *  Called when the driver is reconnected
+     */
+    void reconnected() override;
+
 protected:
     /**
      *  Received undefined message -> print error
@@ -107,6 +110,11 @@ protected:
      *  Message VM_STATE from monitor
      */
     void _vm_state(std::unique_ptr<im_msg_t> msg);
+
+    /**
+     *  Message VM_EXEC from monitor
+     */
+    void _vm_exec(std::unique_ptr<im_msg_t> msg);
 
 private:
     /**

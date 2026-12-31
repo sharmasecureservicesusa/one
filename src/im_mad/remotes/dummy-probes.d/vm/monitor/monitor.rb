@@ -1,6 +1,6 @@
 #!/usr/bin/env ruby
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -27,14 +27,9 @@ else
     ETC_LOCATION      = ONE_LOCATION + '/etc/'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 
@@ -76,14 +71,14 @@ vmpool.each do |vm|
         base_net = Time.now.to_i % 10000
 
         mon_s = unindent(<<-EOS)
-          NETTX=#{base_net + (50 * rand(3))}
-          NETRX=#{base_net + (100 * rand(4))}
+          NETTX=#{base_net + (rand(1..3) * 50)}
+          NETRX=#{base_net + (rand(1..4) * 100)}
           MEMORY=#{max_memory * rand(20..100)/100}
           CPU=#{max_cpu * rand(5..100)/100}
-          DISKRDBYTES=#{rand(1000)}
-          DISKWRBYTES=#{rand(1000)}
-          DISKRDIOPS=#{rand(1000)}
-          DISKWRIOPS=#{rand(1000)}
+          DISKRDBYTES=#{rand(1..1000)}
+          DISKWRBYTES=#{rand(1..1000)}
+          DISKRDIOPS=#{rand(1..1000)}
+          DISKWRIOPS=#{rand(1..1000)}
         EOS
 
         mon_s64 = Base64.strict_encode64(mon_s)

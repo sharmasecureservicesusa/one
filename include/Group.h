@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -21,6 +21,7 @@
 #include "GroupTemplate.h"
 #include "ObjectCollection.h"
 #include "QuotasSQL.h"
+#include "GroupVlans.h"
 #include "VMActions.h"
 
 
@@ -31,7 +32,7 @@ class Group : public PoolObjectSQL
 {
 public:
 
-    virtual ~Group() = default;
+    static const std::string INVALID_NAME_CHARS;
 
     /**
      * Function to print the Group object into a string in XML format
@@ -120,6 +121,11 @@ public:
     GroupQuotas quota;
 
     /**
+     *  VLAN rules for this group
+     */
+    GroupVlans vlans;
+
+    /**
      *  Writes/updates the Group quotas fields in the database.
      *    @param db pointer to the db
      *    @return 0 on success
@@ -127,6 +133,16 @@ public:
     int update_quotas(SqlDB *db)
     {
         return quota.update(oid, db->get_local_db());
+    }
+
+    /**
+     *  Writes/updates the Group VLAN rules fields in the database.
+     *    @param db pointer to the db
+     *    @return 0 on success
+     */
+    int update_vlans(SqlDB *db)
+    {
+        return vlans.update(oid, db->get_local_db());
     }
 
     /**
@@ -165,7 +181,7 @@ protected:
      *    @param error string describing the error if any
      *    @return 0 on success
      */
-    int post_update_template(std::string& error) override;
+    int post_update_template(std::string& error, Template *_old_tmpl) override;
 
 private:
 
@@ -239,13 +255,6 @@ private:
      *    @return 0 on success
      */
     int select(SqlDB * db, const std::string& name, int uid) override;
-
-    /**
-     *  Reads the Group quotas from the database.
-     *    @param db pointer to the db
-     *    @return 0 on success
-     */
-    int select_quotas(SqlDB * db);
 
     /**
      *  Drops the group from the database

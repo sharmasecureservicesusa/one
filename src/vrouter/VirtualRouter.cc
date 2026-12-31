@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -48,6 +48,7 @@ static void prepare_nic_vm(VectorAttribute * nic)
     {
         vrouter_prefix(nic, "MAC");
         vrouter_prefix(nic, "IP");
+        vrouter_prefix(nic, "IP6");
         vrouter_prefix(nic, "IP6_LINK");
         vrouter_prefix(nic, "IP6_ULA");
         vrouter_prefix(nic, "IP6_GLOBAL");
@@ -77,8 +78,8 @@ VirtualRouter::VirtualRouter(   int             id,
                                 const string&   _gname,
                                 int             _umask,
                                 unique_ptr<Template> _template_contents):
-        PoolObjectSQL(id,VROUTER,"",_uid,_gid,_uname,_gname,one_db::vr_table),
-        vms("VMS")
+    PoolObjectSQL(id, VROUTER, "", _uid, _gid, _uname, _gname, one_db::vr_table),
+    vms("VMS")
 {
     if (_template_contents)
     {
@@ -99,7 +100,6 @@ VirtualRouter::VirtualRouter(   int             id,
 int VirtualRouter::insert(SqlDB *db, string& error_str)
 {
     int             rc;
-    ostringstream   oss;
 
     // ---------------------------------------------------------------------
     // Check default attributes
@@ -194,25 +194,28 @@ int VirtualRouter::shutdown_vms(const set<int>& _vms, const RequestAttributes& r
 int VirtualRouter::get_network_leases(string& estr) const
 {
     vector<VectorAttribute  *> nics;
-    VirtualNetworkPool *  vnpool;
 
-    Nebula& nd = Nebula::instance();
-    vnpool     = nd.get_vnpool();
+    VirtualNetworkPool* vnpool = Nebula::instance().get_vnpool();
 
-    int num_nics = obj_template->get("NIC",nics);
+    int num_nics = obj_template->get("NIC", nics);
 
     for (int i=0; i<num_nics; i++)
     {
         VirtualMachineNic nic(nics[i], i);
 
+        if (nic.is_auto())
+        {
+            estr = "Virtual Router is incompatible with auto mode";
+            return -1;
+        }
+
         if (vnpool->nic_attribute(PoolObjectSQL::VROUTER, &nic, i, uid, oid,
-                estr) == -1)
+                                  estr) == -1)
         {
             return -1;
         }
 
         prepare_nic_vm(nics[i]);
-
     }
 
     return 0;
@@ -231,7 +234,7 @@ int VirtualRouter::insert_replace(SqlDB *db, bool replace, string& error_str)
     char * sql_name;
     char * sql_xml;
 
-   // Update the Object
+    // Update the Object
 
     sql_name = db->escape_str(name);
 
@@ -329,16 +332,16 @@ string& VirtualRouter::to_xml(string& xml) const
     string          lock_str;
 
     oss << "<VROUTER>"
-            << "<ID>"       << oid        << "</ID>"
-            << "<UID>"      << uid        << "</UID>"
-            << "<GID>"      << gid        << "</GID>"
-            << "<UNAME>"    << uname      << "</UNAME>"
-            << "<GNAME>"    << gname      << "</GNAME>"
-            << "<NAME>"     << name       << "</NAME>"
-            << perms_to_xml(perm_str)
-            << lock_db_to_xml(lock_str)
-            << vms.to_xml(vm_collection_xml)
-            << obj_template->to_xml(template_xml)
+        << "<ID>"       << oid        << "</ID>"
+        << "<UID>"      << uid        << "</UID>"
+        << "<GID>"      << gid        << "</GID>"
+        << "<UNAME>"    << uname      << "</UNAME>"
+        << "<GNAME>"    << gname      << "</GNAME>"
+        << "<NAME>"     << name       << "</NAME>"
+        << perms_to_xml(perm_str)
+        << lock_db_to_xml(lock_str)
+        << vms.to_xml(vm_collection_xml)
+        << obj_template->to_xml(template_xml)
         << "</VROUTER>";
 
     xml = oss.str();
@@ -385,7 +388,6 @@ int VirtualRouter::from_xml(const string& xml)
     rc += obj_template->from_xml_node(content[0]);
 
     ObjectXML::free_nodes(content);
-    content.clear();
 
     if (rc != 0)
     {
@@ -400,27 +402,31 @@ int VirtualRouter::from_xml(const string& xml)
 
 void VirtualRouter::release_network_leases()
 {
-    vector<VectorAttribute const *> nics;
+    vector<VectorAttribute *> nics;
 
-    int num_nics = get_template_attribute("NIC",nics);
+    obj_template->get("NIC", nics);
 
-    for (int i=0; i<num_nics; i++)
+    for (auto vatt : nics)
     {
-        release_network_leases(nics[i]);
+        int nic_id;
+
+        vatt->vector_value("NIC_ID", nic_id);
+
+        VirtualMachineNic nic(vatt, nic_id);
+
+        release_network_leases(&nic, nullptr);
     }
 }
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int VirtualRouter::release_network_leases(const VectorAttribute * nic)
+int VirtualRouter::release_network_leases(const VirtualMachineNic * nic,
+                                          const Template * remaining)
 {
     VirtualNetworkPool* vnpool = Nebula::instance().get_vnpool();
 
-    int     vnid;
-    int     ar_id;
-    string  mac;
-    string  error_msg;
+    int vnid;
 
     if (nic == nullptr)
     {
@@ -432,8 +438,6 @@ int VirtualRouter::release_network_leases(const VectorAttribute * nic)
         return -1;
     }
 
-    mac = nic->vector_value("VROUTER_MAC");
-
     auto vn = vnpool->get(vnid);
 
     if (vn == nullptr)
@@ -441,14 +445,19 @@ int VirtualRouter::release_network_leases(const VectorAttribute * nic)
         return -1;
     }
 
-    if (nic->vector_value("AR_ID", ar_id) == 0)
+    if (!nic->vector_value("VROUTER_MAC").empty())
     {
-        vn->free_addr(ar_id, PoolObjectSQL::VROUTER, oid, mac);
+        int ar_id;
+
+        if (nic->vector_value("AR_ID", ar_id) != 0)
+        {
+            ar_id = -1;
+        }
+
+        vn->free_addr(ar_id, PoolObjectSQL::VROUTER, oid, nic);
     }
-    else
-    {
-        vn->free_addr(PoolObjectSQL::VROUTER, oid, mac);
-    }
+
+    vn->remove_vrouter(oid, remaining);
 
     vnpool->update(vn.get());
 
@@ -462,16 +471,15 @@ Template * VirtualRouter::get_vm_template() const
     Template * tmpl = new Template();
 
     vector<const VectorAttribute  *> nics;
-    VectorAttribute * nic;
 
     int    keepalived_id;
     string st;
 
-    int num_nics = obj_template->get("NIC",nics);
+    obj_template->get("NIC", nics);
 
-    for (int i=0; i<num_nics; i++)
+    for (const auto vatt : nics)
     {
-        nic = nics[i]->clone();
+        VectorAttribute * nic = vatt->clone();
 
         prepare_nic_vm(nic);
 
@@ -501,8 +509,8 @@ Template * VirtualRouter::get_vm_template() const
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int VirtualRouter::replace_template(const string &tmpl_str,bool keep_restricted,
-		string& error)
+int VirtualRouter::replace_template(const string &tmpl_str, bool keep_restricted,
+                                    string& error)
 {
     auto       new_tmpl = get_new_template();
     string     new_str;
@@ -538,7 +546,7 @@ int VirtualRouter::replace_template(const string &tmpl_str,bool keep_restricted,
 /* -------------------------------------------------------------------------- */
 
 int VirtualRouter::append_template(const string& tmpl_str, bool keep_restricted,
-	   	string& error)
+                                   string& error)
 {
     auto       new_tmpl = get_new_template();
     string     new_str;
@@ -567,13 +575,11 @@ int VirtualRouter::append_template(const string& tmpl_str, bool keep_restricted,
 VectorAttribute * VirtualRouter::attach_nic(
         VirtualMachineTemplate * tmpl, string& error_str)
 {
-    VirtualNetworkPool *        vnpool;
     vector<VectorAttribute *>   nics;
 
-    int rc;
     int nic_id;
 
-    vnpool = Nebula::instance().get_vnpool();
+    VirtualNetworkPool* vnpool = Nebula::instance().get_vnpool();
 
     // -------------------------------------------------------------------------
     // Get the highest NIC_ID
@@ -615,8 +621,8 @@ VectorAttribute * VirtualRouter::attach_nic(
 
     VirtualMachineNic nic(nics[0], nic_id);
 
-    rc = vnpool->nic_attribute(PoolObjectSQL::VROUTER, &nic, nic_id, uid, oid,
-            error_str);
+    int rc = vnpool->nic_attribute(PoolObjectSQL::VROUTER, &nic, nic_id, uid, oid,
+                               error_str);
 
     if (rc == -1)
     {
@@ -646,9 +652,11 @@ int VirtualRouter::detach_nic(int nic_id)
         return -1;
     }
 
-    release_network_leases(nic);
+    VirtualMachineNic nic_obj(nic, nic_id);
 
     obj_template->remove(nic);
+
+    release_network_leases(&nic_obj, obj_template.get());
 
     // Update quotas
     tmpl.set(nic);
@@ -686,8 +694,10 @@ VectorAttribute* VirtualRouter::get_nic(int nic_id) const
 /* -------------------------------------------------------------------------- */
 
 void VirtualRouter::set_auth_request(int uid, AuthRequest& ar, Template *tmpl,
-                                    bool check_lock)
+                                     bool check_lock)
 {
+    VirtualMachineTemplate::remove_auto_nic_attrs(*tmpl, true);
+
     VirtualMachineNics tnics(tmpl);
 
     for (auto nic : tnics)

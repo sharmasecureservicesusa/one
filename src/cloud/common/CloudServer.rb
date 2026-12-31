@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -29,7 +29,7 @@ class CloudServer
         OpenNebula::Error::EAUTHORIZATION  => 403,
         OpenNebula::Error::ENO_EXISTS      => 404,
         OpenNebula::Error::EACTION         => 500,
-        OpenNebula::Error::EXML_RPC_API    => 500,
+        OpenNebula::Error::ERPC_API        => 500,
         OpenNebula::Error::EINTERNAL       => 500,
         OpenNebula::Error::ENOTDEFINED     => 500
     }

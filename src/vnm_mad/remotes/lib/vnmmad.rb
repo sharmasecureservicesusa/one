@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -14,8 +14,8 @@
 # limitations under the License.                                             #
 #--------------------------------------------------------------------------- #
 
-$: << File.dirname(__FILE__)
-$: << File.join(File.dirname(__FILE__), '..')
+$LOAD_PATH << File.dirname(__FILE__)
+$LOAD_PATH << File.join(File.dirname(__FILE__), '..')
 
 require 'rexml/document'
 require 'base64'
@@ -24,6 +24,7 @@ require 'yaml'
 require 'command'
 require 'vm'
 require 'nic'
+require 'vf'
 require 'address'
 require 'security_groups'
 require 'security_groups_iptables'
@@ -31,27 +32,33 @@ require 'vnm_driver'
 require 'sg_driver'
 require 'vlan'
 require 'no_vlan'
-require 'scripts_common'
+require 'tproxy'
 
-Dir[File.expand_path('vnmmad-load.d', File.dirname(__FILE__)) + "/*.rb"].each{ |f| require f }
+require 'CommandManager'
+require 'DriverLogger'
+
+Dir[File.expand_path('vnmmad-load.d', File.dirname(__FILE__)) + '/*.rb'].sort.each {|f| require f }
 
 include OpenNebula
 
 begin
-    NAME = File.join(File.dirname(__FILE__), "../etc/vnm/OpenNebulaNetwork.conf")
+    NAME = File.join(File.dirname(__FILE__), '../etc/vnm/OpenNebulaNetwork.conf')
     CONF = YAML.load_file(NAME)
-rescue
+rescue StandardError
     # Default configuration values
     CONF = {
-        :arp_cache_poisoning => true,
-        :vxlan_mc            => "239.0.0.0",
-        :vxlan_ttl           => "16",
-        :vxlan_mtu           => "1500",
-        :validate_vlan_id    => false,
-        :vlan_mtu            => "1500",
-        :ipset_maxelem       => "65536",
-        :keep_empty_bridge   => false,
-        :datastore_location  => '/var/lib/one/datastores'
+        :arp_cache_poisoning  => true,
+        :vxlan_mc             => '239.0.0.0',
+        :vxlan_ttl            => '16',
+        :vxlan_mtu            => '1500',
+        :validate_vlan_id     => false,
+        :vlan_mtu             => '1500',
+        :ipset_maxelem        => '65536',
+        :keep_empty_bridge    => false,
+        :datastore_location   => '/var/lib/one/datastores',
+        :tproxy_debug_level   => 2, # 0 = ERROR, 1 = WARNING, 2 = INFO, 3 = DEBUG
+        :tproxy_process_owner => 'oneadmin',
+        :tproxy               => []
     }
 end
 

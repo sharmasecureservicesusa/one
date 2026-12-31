@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -26,26 +26,45 @@ class LibVirtDriver : public VirtualMachineManagerDriver
 public:
 
     LibVirtDriver(const std::string& mad_location,
-                  const std::map<std::string, std::string> &attrs,
+                  const std::map<std::string, std::string, std::less<>> &attrs,
                   const std::string& emu)
         : VirtualMachineManagerDriver(mad_location, attrs), emulator(emu)
     {}
 
-    ~LibVirtDriver() = default;
-
     int validate_raw(const std::string& raw_section,
                      std::string& error) const override;
 
+    /**
+     *  Validates driver specific attributes in VM Template
+     *    @param tmpl Virtual Machine Template
+     *    @param error description on error
+     *    @return 0 on success
+     */
+    int validate_template(const VirtualMachine* vm, int hid, int cluster_id,
+                          std::string& error) const override;
+
+    using VirtualMachineManagerDriver::get_default;
+
 private:
-    static const float  CGROUP_BASE_CPU_SHARES;
+    std::string pci_switch_layout(const VirtualMachine& vm, const Host * host,
+                                  const Cluster * cluster, HostShareCapacity& sr,
+                                  std::ostream& xml) const;
 
-    static const int    CEPH_DEFAULT_PORT;
+    static constexpr int CEPH_DEFAULT_PORT = 6789;
 
-    static const int    GLUSTER_DEFAULT_PORT;
+    static constexpr int GLUSTER_DEFAULT_PORT = 24007;
 
-    static const int    ISCSI_DEFAULT_PORT;
+    static constexpr int ISCSI_DEFAULT_PORT = 3260;
 
-    static const char * XML_DOMAIN_RNG_PATH;
+    static constexpr int Q35_ROOT_DEFAULT_PORTS = 16;
+
+    static constexpr auto XML_DOMAIN_RNG_PATH = "/schemas/libvirt/domain.rng";
+
+    static constexpr uint32_t POLICY_DEBUG_DISALLOWED = (1u << 0);
+
+    static constexpr uint32_t POLICY_KEY_SHARING_DISALLOWED = (1u << 1);
+
+    static constexpr uint32_t POLICY_SEV_ES_REQUIRED = (1u << 2);
 
     int deployment_description(const VirtualMachine * vm,
                                const std::string& fn) const override

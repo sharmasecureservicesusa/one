@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -31,6 +31,9 @@ SYNOPSIS
 
   IMPORTANT: Requires working Docker or Podman (with podman-docker wrapper)!
 
+  IMPORTANT: Requires following vars to be exported: RHEL_USER, RHEL_PASSWORD and RHEL_POOL_ID
+  IMPORTANT: Requires following vars to be exported: SUSE_REGCODE and SUSE_EMAIL (for SLE targets)
+
 EXAMPLES
   $(basename "$0")                       - updates all distributions
   $(basename "$0") CentOS8 Ubuntu2004    - updates only specified ones
@@ -58,7 +61,9 @@ for DIR in $DIRS; do
 
     # guess container image and tag
     DOCKER_IMAGE=${TARGET%%[0-9]*}
+    [[ -e "$DIR/IMAGE" ]] && DOCKER_IMAGE=$(cat "$DIR/IMAGE")
     DOCKER_TAG=${TARGET##${DOCKER_IMAGE}}
+    [[ -e "$DIR/TAG" ]] && DOCKER_TAG=$(cat "$DIR/TAG")
 
     case "${DOCKER_IMAGE}" in
         ubuntu)
@@ -68,7 +73,7 @@ for DIR in $DIRS; do
 
     echo "--- Platform ${TARGET} (${DOCKER_IMAGE}:${DOCKER_TAG})"
 
-    cat - <<EOF | docker run --rm -it -v "${GIT_DIR}:/git:z" "${DOCKER_IMAGE}:${DOCKER_TAG}" bash -c "eval $(cat -)"
+    docker run --rm -v "${GIT_DIR}:/git:z" -i "${DOCKER_IMAGE}:${DOCKER_TAG}" bash -s <<EOF
 set -xe -o pipefail
 
 export LC_ALL=C
@@ -76,23 +81,86 @@ export LC_ALL=C
 # install/remove essential packages
 if command -v dpkg >/dev/null; then
     apt-get update -qq
-    apt-get install -y ruby >/dev/null
+    apt-get install -y ruby libffi-dev >/dev/null
     dpkg -r ruby-bundler
 
-elif command -v rpm >/dev/null; then
-    if command -v dnf >/dev/null; then
-        dnf -q -y install 'dnf-command(config-manager)'
-        dnf config-manager --set-enabled powertools || /bin/true
+elif command -v zypper >/dev/null; then
+    # SLE images come without SUSEConnect, the build dependencies
+    # (e.g. libvirt-devel) are only in the registered modules
+    if grep -qs '^ID="sles"' /etc/os-release; then
+        if [ -z "${SUSE_REGCODE}" ]; then
+            echo 'ERROR: SLE target requires exported SUSE_REGCODE' >&2
+            exit 1
+        fi
+
+        zypper -n install suseconnect-ng
+        SUSEConnect -r ${SUSE_REGCODE} ${SUSE_EMAIL:+-e ${SUSE_EMAIL}}
     fi
 
-    yum -q -y install rubygems findutils
+    zypper -n refresh
+
+    # container images lag behind the repositories, new packages (e.g.
+    # libldap) don't link against the outdated installed ones (libopenssl3)
+    zypper -n update
+
+    # SLE 15 default Ruby is 2.5, OpenNebula runs there with ruby3.4,
+    # which comes only with the versioned binaries
+    if grep -qs '^VERSION_ID="15' /etc/os-release; then
+        zypper -n install ruby3.4 findutils openssl libffi-devel
+        ln -s /usr/bin/ruby.ruby3.4 /usr/local/bin/ruby
+        ln -s /usr/bin/gem.ruby3.4 /usr/local/bin/gem
+    else
+        zypper -n install ruby rubygems findutils openssl libffi-devel
+    fi
+    rpm -e --nodeps rubygem-bundler ||:
+
+    # ruby package ships default bundler executables, which would
+    # conflict with the ones from the bundler gem installed below
+    rm -f /usr/bin/bundle.ruby[0-9]* /usr/bin/bundler.ruby[0-9]*
+
+elif command -v rpm >/dev/null; then
+    if grep -m1 '^Red Hat' /etc/redhat-release; then
+      export SMDEV_CONTAINER_OFF=1
+      # TEMP: RHEL servers reset the connection after successfull register
+      subscription-manager register --username ${RHEL_USER} \
+                                    --password ${RHEL_PASSWORD} \
+                                    --force --auto-attach ||:
+      subscription-manager attach --pool=${RHEL_POOL_ID}
+      subscription-manager repos --enable codeready-builder-for-rhel-8-x86_64-rpms ||:
+      subscription-manager repos --enable codeready-builder-for-rhel-9-x86_64-rpms ||:
+    fi
+
+    if command -v dnf >/dev/null; then
+        dnf -q -y --nogpgcheck upgrade almalinux-release ||:
+        dnf -q -y install 'dnf-command(config-manager)'
+        dnf config-manager --set-enabled powertools ||:
+        dnf config-manager --set-enabled crb        ||: # alma9
+
+        # EL9 default Ruby is 3.0, OpenNebula runs there with
+        # the ruby:3.3 module stream
+        if grep -qs '^VERSION_ID="9' /etc/os-release; then
+            dnf -q -y module enable ruby:3.3
+        fi
+    fi
+
+    yum -q -y install rubygems findutils openssl libffi-devel
     yum -q -y remove  rubygem-bundler
 fi
 
-# install Bundler 1.x
+# install Bundler
 find /usr -name 'bundler*.gemspec' -delete
-export PATH=\$PATH:/usr/local/bin
-gem install bundler -v '<2' --no-document --quiet
+export PATH=\$PATH:/usr/local/bin:\$(ruby -e 'puts Gem.bindir')
+
+# use latest compatible bundler
+gem install bundler --no-document --quiet 2>/dev/null || \
+gem install bundler --no-document --quiet --version '2.3.27' 2>/dev/null || \
+gem install bundler --no-document --quiet --version '<2'
+
+# SUSE update-alternatives creates bundler.ruby* instead of bundler
+if ! command -v bundler >/dev/null; then
+    ln -sf \$(ls /usr/bin/bundler.ruby* 2>/dev/null | head -1) /usr/bin/bundler ||:
+    ln -sf \$(ls /usr/bin/bundle.ruby* 2>/dev/null | head -1) /usr/bin/bundle ||:
+fi
 
 # install OpenNebula
 mkdir -p /run/lock
@@ -106,13 +174,15 @@ fi
 /usr/share/one/install_gems
 
 VERSION=\$(tail -1 /usr/share/one/Gemfile.lock | sed -e 's/\s*//')
-if ! [[ "\$VERSION" =~ ^1\. ]]; then
-    echo "ERROR: Generated with wrong Bundler version \$VERSION" >&2
-    exit 1
-fi
+echo "Generated with Bundler version \$VERSION"
 
 mkdir -p /git/share/install_gems/${DIR}/
 \\cp -f /usr/share/one/Gemfile.lock /git/share/install_gems/${DIR}/
+
+# unsubscribe
+subscription-manager remove --all ||:
+SUSEConnect -d ||:
+
 exit 0
 EOF
 

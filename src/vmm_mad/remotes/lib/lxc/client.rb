@@ -1,7 +1,7 @@
 #!/usr/bin/ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -17,6 +17,8 @@
 #--------------------------------------------------------------------------- #
 
 require 'command'
+require 'shellwords'
+require 'tmpdir'
 
 # LXC Cli Client. Runs LXC commands listed in COMMANDS and returns their
 # output in convenient data structures
@@ -24,16 +26,23 @@ class LXCClient
 
     # LXC CLI Commands
     COMMANDS = {
-        :attach     => 'sudo lxc-attach',
-        :config     => 'sudo lxc-config',
-        :console    => 'sudo lxc-console',
-        :create     => 'sudo lxc-create',
-        :destroy    => 'sudo lxc-destroy',
-        :info       => 'sudo lxc-info',
-        :ls         => 'sudo lxc-ls',
-        :start      => 'sudo lxc-start',
-        :stop       => 'sudo lxc-stop'
+        :attach     => 'lxc-attach',
+        :config     => 'lxc-config',
+        :console    => 'lxc-console',
+        :create     => 'lxc-create',
+        :destroy    => 'lxc-destroy',
+        :info       => 'lxc-info',
+        :device     => 'lxc-device',
+        :freeze     => 'lxc-freeze',
+        :unfreeze   => 'lxc-unfreeze',
+        :ls         => 'lxc-ls',
+        :start      => 'lxc-start',
+        :stop       => 'lxc-stop'
     }
+
+    COMMANDS.each_value do |value|
+        value.prepend 'sudo '
+    end
 
     # Returns LXC version
     def version
@@ -47,24 +56,45 @@ class LXCClient
 
     def start(name, options = {})
         cmd = append_options("#{COMMANDS[:start]} -n '#{name}'", options)
-        Command.execute_rc_log(cmd)
+        Command.container_cmd(name, cmd)
     end
 
     def stop(name, options = {})
         cmd = append_options("#{COMMANDS[:stop]} -n '#{name}'", options)
-        Command.execute_rc_log(cmd)
+        Command.container_cmd(name, cmd)
     end
 
     def create(name, options = {})
         options[:template] ||= 'none' # Template is mandatory
 
         cmd = append_options("#{COMMANDS[:create]} -n '#{name}'", options)
-        Command.execute_rc_log(cmd)
+        Command.container_cmd(name, cmd)
+    end
+
+    # Ask the installed LXC parser to read the config without starting a container.
+    def validate_config(config)
+        status, stdout, stderr = parse_config(config)
+        return false unless validate_apparmor(config, status, stderr)
+        return true if status == 0
+
+        output = stderr.empty? ? stdout : stderr
+        STDERR.puts "LXC configuration validation failed: #{output}"
+        false
     end
 
     def destroy(name, options = {})
         cmd = append_options("#{COMMANDS[:destroy]} -n '#{name}'", options)
-        Command.execute_rc_log(cmd)
+        Command.container_cmd(name, cmd)
+    end
+
+    def freeze(name, options = {})
+        cmd = append_options("#{COMMANDS[:freeze]} -n '#{name}'", options)
+        Command.container_cmd(name, cmd)
+    end
+
+    def unfreeze(name, options = {})
+        cmd = append_options("#{COMMANDS[:unfreeze]} -n '#{name}'", options)
+        Command.container_cmd(name, cmd)
     end
 
     #-----------------------------------------------------------------------
@@ -103,7 +133,79 @@ class LXCClient
         stdout.split
     end
 
+    #-----------------------------------------------------------------------
+    # Command Injection
+    #-----------------------------------------------------------------------
+
+    def attach(name, cmd, options = {}, detach = false)
+        cmd = append_options("#{COMMANDS[:attach]} -n #{name} -- #{cmd}", options)
+
+        if detach
+            Command.execute_detach(cmd)
+        else
+            Command.container_cmd(name, cmd)
+        end
+    end
+
+    def bash(name, cmd, options = {})
+        cmd = "/bin/bash -c \"#{cmd}\""
+        cmd = append_options("#{COMMANDS[:attach]} -n #{name} -- #{cmd}", options)
+        Command.execute_log(cmd)
+    end
+
+    #-----------------------------------------------------------------------
+    # Device Management
+    #-----------------------------------------------------------------------
+
+    def attach_device(name, device_host, device_guest = nil, options = {})
+        devices = '' + device_host
+        devices << " #{device_guest}" if device_guest
+
+        cmd = append_options("#{COMMANDS[:device]} -n #{name} add #{devices}", options)
+        Command.container_cmd(name, cmd)
+    end
+
+    def detach_device(name, device_guest, device_host = nil, options = {})
+        devices = ''
+        devices << device_guest
+        devices << " #{device_host}" if device_host
+
+        cmd = append_options("#{COMMANDS[:device]} -n #{name} del #{devices}", options)
+        Command.container_cmd(name, cmd)
+    end
+
     private
+
+    def parse_config(config)
+        Dir.mktmpdir('one-lxc-config-') do |path|
+            probe = File.join(path, 'probe')
+            Dir.mkdir(probe)
+            File.write(File.join(probe, 'config'), config)
+
+            cmd = "#{COMMANDS[:info]} -P #{Shellwords.escape(path)} -n probe -sH"
+            Command.execute(cmd, false)
+        end
+    end
+
+    def validate_apparmor(config, status, stderr)
+        if status == 0
+            # Older LXC builds can accept AppArmor settings without applying them.
+            setting = config[/^[ \t]*(lxc\.apparmor\.\w+)[ \t]*=/, 1]
+            return true unless setting && File.directory?('/sys/module') &&
+                               !File.directory?('/sys/module/apparmor')
+
+            reason = "This host's kernel lacks AppArmor support."
+        elsif stderr.include?('Built without AppArmor support')
+            setting = stderr[/\b(lxc\.apparmor\.\w+)\s*=/, 1] || 'lxc.apparmor.profile'
+            reason = "This host's LXC build lacks AppArmor support."
+        else
+            return true
+        end
+
+        STDERR.puts "#{reason} Remove #{setting} from the VM template RAW section or the " \
+                    'included LXC profile, or deploy on a host with AppArmor-enabled LXC.'
+        false
+    end
 
     # append options to cmd string
     # options name should match an existing comand option.

@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -14,35 +14,78 @@
 # limitations under the License.                                             #
 #--------------------------------------------------------------------------- #
 
+require 'load_opennebula_paths'
+require_relative 'xmlparser'
+require_relative '../../DriverLogger'
+
 # This class parses and wraps the information in the Driver action data
 class OpenNebulaVM
 
-    # rubocop:disable Naming/PredicateName
     # rubocop:disable Naming/AccessorMethodName
 
-    attr_reader :vm_id, :vm_name, :sysds_path
+    attr_reader :vm_id, :vm_name, :sysds_path, :rootfs_id
 
-    CGROUP_DEFAULT_SHARES = 1024
+    # share values default for cgroup versions
+    DEFAULT_SHARES = {
+        1 => {
+            :base => 1024,
+            :min  => 2,
+            :max  => 262144
+        },
+        2 => {
+            :base => 100,
+            :min  => 1,
+            :max  => 10000
+        }
+    }
+
+    CGROUP_NAMES ={
+        'cgroup' => {
+            :cpu        => 'shares',
+            :cores      => 'cpus',
+            :nodes      => 'mems',
+            :memory_max => 'limit_in_bytes',
+            :memory_low => 'soft_limit_in_bytes',
+            :swap       => 'memsw.limit_in_bytes',
+            :oom        => 'oom_control'
+        },
+        'cgroup2' => {
+            :cpu        => 'weight',
+            :cores      => 'cpus',
+            :nodes      => 'mems',
+            :memory_max => 'max',
+            :memory_low => 'low',
+            :swap       => 'swap.max',
+            :oom        => 'oom.group'
+
+        }
+    }
+
+    PCI_FS = '/sys/bus/pci/devices'
 
     #---------------------------------------------------------------------------
     # Class Constructor
     #---------------------------------------------------------------------------
     def initialize(xml, mad_conf)
         @xml = XMLElement.new_s(xml)
-        @xml = @xml.element('//VM')
+
+        if @xml.element('//VMM_DRIVER_ACTION_DATA')
+            @xml = @xml.element('//VMM_DRIVER_ACTION_DATA/VM')
+        else
+            @xml = @xml.element('//VM')
+        end
 
         @vm_id   = Integer(@xml['//TEMPLATE/VMID'])
         @vm_name = @xml['//DEPLOY_ID']
         @vm_name = "one-#{@vm_id}" if @vm_name.empty?
 
-        if mad_conf[:datastore_location]
-            sysds_id    = @xml['//HISTORY_RECORDS/HISTORY/DS_ID']
-            @sysds_path = "#{mad_conf[:datastore_location]}/#{sysds_id}"
-        end
+        @sysds_id   = @xml['//HISTORY_RECORDS/HISTORY/DS_ID']
+        dslocation  = mad_conf[:datastore_location] || '/var/lib/one/datastores'
+        @sysds_path = "#{dslocation}/#{@sysds_id}"
 
         return if wild?
 
-        # Sets the DISK ID of the root filesystem
+        # Sets the DISK ID of the root filesystem (LXC)
         disk = @xml.element('//TEMPLATE/DISK')
 
         return unless disk
@@ -57,7 +100,73 @@ class OpenNebulaVM
     #---------------------------------------------------------------------------
 
     def has_context?
-        !@xml['//TEMPLATE/CONTEXT/DISK_ID'].empty?
+        !context_id.empty?
+    end
+
+    def context_id
+        @xml['//TEMPLATE/CONTEXT/DISK_ID']
+    end
+
+    # @return true if the VM includes a PCI device being attached
+    def pci_attach?
+        @xml.exist? "TEMPLATE/PCI[ATTACH='YES']"
+    end
+
+    def hotplug_pci
+        @xml.element("//TEMPLATE/PCI[ATTACH='YES']")
+    end
+
+    def pci_devices
+        @xml.elements('//TEMPLATE/PCI')
+    end
+
+    def pci_nics
+        nics = []
+
+        pci_devices.each {|device| nics << device if device['TYPE'] == 'NIC' }
+
+        nics
+    end
+
+    # Return the interface name by its PCI address
+    # Example 00:14.3 -> /sys/devices/pci0000:00/0000:00:14.3/net/wlan0
+    #                 return wlan0/nil
+    def nic_name_by_address(address)
+        fs_address = address.clone
+        fs_address[fs_address.rindex(':')] = '.'
+
+        path = "#{PCI_FS}/#{fs_address}"
+
+        if !File.directory?(path)
+            OpenNebula::DriverLogger.log_error "PCI #{address} does not exist"
+            return
+        end
+
+        path = "#{PCI_FS}/#{fs_address}/net"
+
+        if !File.directory?(path)
+            OpenNebula::DriverLogger.log_error "PCI #{address} is not a net device"
+            return
+        end
+
+        networks = Dir.children(path)
+
+        return networks[0]
+    end
+
+    # Detects disk being hotplugged
+    def hotplug_disk_id
+        disk = disks.select {|d| d['ATTACH'].casecmp('YES').zero? }
+
+        disk.first['DISK_ID']
+    end
+
+    # Returns cgroup version
+    def get_cgroup_version
+        return 1 unless `mount | grep "type cgroup ("`.empty?
+        return 2 unless `mount | grep "type cgroup2 ("`.empty?
+
+        0
     end
 
     def wild?
@@ -73,12 +182,64 @@ class OpenNebulaVM
         Float(@xml['//TEMPLATE/CPU'])
     end
 
-    def get_nics
+    def nics
         @xml.elements('//TEMPLATE/NIC')
     end
 
-    def get_disks
+    def nic_by_id(id)
+        @xml.element("//TEMPLATE/NIC[NIC_ID=\"#{id}\"]")
+    end
+
+    def nic_by_mac(address)
+        @xml.element("//TEMPLATE/NIC[MAC=\"#{address}\"]")
+    end
+
+    def nic_name(id)
+        nic(id)['TARGET']
+    end
+
+    def disk(id)
+        @xml.element("//TEMPLATE/DISK[DISK_ID=\"#{id}\"]")
+    end
+
+    def disks
         @xml.elements('//TEMPLATE/DISK')
+    end
+
+    def context
+        @xml.element('//TEMPLATE/CONTEXT')
+    end
+
+    def numa_nodes
+        @xml.elements('//TEMPLATE/NUMA_NODE')
+    end
+
+    def dpdk_interface?(mac = nil)
+        xpath = if mac
+                    "TEMPLATE/NIC[MAC='#{mac}']"
+                else
+                    "TEMPLATE/NIC[ATTACH='YES']"
+                end
+
+        @xml["#{xpath}/BRIDGE_TYPE"] == 'openvswitch_dpdk'
+    end
+
+    def dummy_interface?(mac = nil)
+        xpath = if mac
+                    "TEMPLATE/NIC[MAC='#{mac}']"
+                else
+                    "TEMPLATE/NIC[ATTACH='YES']"
+                end
+
+        @xml["#{xpath}/NETWORK_MODE"].to_s.casecmp('dummy').zero?
+    end
+
+    def swap_limitable?
+        if File.exist?('/sys/fs/cgroup/memory/memory.memsw.limit_in_bytes')
+            return true
+        end
+
+        OpenNebula::DriverLogger.log_warning('swap limiting via cgroups not supported')
     end
 
     def location
@@ -109,7 +270,7 @@ class OpenNebulaVM
         rc, _o, e = Command.execute_once(server, true)
 
         unless [nil, 0].include?(rc)
-            OpenNebula.log_error("#{__method__}: #{e}\nFailed to start vnc")
+            OpenNebula::DriverLogger.log_error("#{__method__}: #{e}\nFailed to start vnc")
             return
         end
 
@@ -136,20 +297,30 @@ class OpenNebulaVM
     # tasks in a cgroup where cpu.shares is set to 100. The value specified in
     # the cpu.shares file must be 2 or higher.
     # (https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/6/html/resource_management_guide/sec-cpu)
-    def cpu_shares
+    def cpu_shares(version = 1)
         cpu = get_cpu
 
-        return CGROUP_DEFAULT_SHARES if cpu.nil? || cpu == ''
+        b_shares = DEFAULT_SHARES[version][:base]
 
-        shares_val = (cpu * CGROUP_DEFAULT_SHARES).round
+        min_shares = DEFAULT_SHARES[version][:min]
+        max_shares = DEFAULT_SHARES[version][:max]
 
-        # The value specified in the cpu.shares file must be 2 or higher.
-        shares_val = 2 if shares_val < 2
+        return b_shares if cpu.nil? || cpu == ''
+
+        shares_val = (cpu * b_shares).round
+
+        # Keep shares in range
+        shares_val = min_shares if shares_val < min_shares
+        shares_val = max_shares if shares_val > max_shares
 
         shares_val
     end
 
-    # Return the value for memmory.limit_in_bytes cgroup based on the value of
+    def get_memory
+        @xml['//TEMPLATE/MEMORY']
+    end
+
+    # Return the value for memory.limit_in_bytes cgroup based on the value of
     # MEMORY.
     #
     # memory.limit_in_bytes
@@ -158,10 +329,15 @@ class OpenNebulaVM
     # is possible to use suffixes to represent larger units - k or K for
     # kilobytes, m or M for megabytes, and g or G for gigabytes.
     # (https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/6/html/resource_management_guide/sec-memory)
-    def memmory_limit_in_bytes
-        default_units = 'M' # MEMORY units are in MB
+    def limits_memory
+        "#{get_memory}M"
+    end
 
-        "#{@xml['//TEMPLATE/MEMORY']}#{default_units}"
+    def limits_memory_swap(hypervisor_attr)
+        memory = get_memory.to_i
+        swap = @xml["//USER_TEMPLATE/#{hypervisor_attr}"].to_i
+
+        "#{swap + memory}M"
     end
 
     private
@@ -183,7 +359,6 @@ class OpenNebulaVM
         end
     end
 
-    # rubocop:enable Naming/PredicateName
     # rubocop:enable Naming/AccessorMethodName
 
 end

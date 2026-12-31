@@ -4,13 +4,16 @@ module OneDBFsck
         templates_fix = @fixes_template = {}
 
         @db[:template_pool].each do |row|
-            doc = nokogiri_doc(row[:body], 'template_pool')
-
+            doc  = nokogiri_doc(row[:body], 'template_pool')
             boot = doc.root.at_xpath("TEMPLATE/OS/BOOT")
+            uid  = doc.root.at_xpath('UID').content
 
-            uid = doc.root.at_xpath('UID').content
+            check_ugid(doc)
+
+            error_perm = fix_permissions('VMTEMPLATE', row[:oid], doc)
 
             if boot.nil? || boot.text.downcase.match(/fd|hd|cdrom|network/).nil?
+                templates_fix[row[:oid]] = doc.root.to_s if error_perm
                 next
             end
 
@@ -61,11 +64,13 @@ module OneDBFsck
                 else
                     log_error("VM Template #{row[:oid]} OS/BOOT contains deprecated format \"#{boot.content}\", but it can't be parsed to be fixed automatically", false)
                     error = true
-
                 end
             end
 
             if error
+                # Unrepairable error detected
+                templates_fix[row[:oid]] = doc.root.to_s if error_perm
+
                 next
             end
 

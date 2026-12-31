@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -26,14 +26,9 @@ else
     GEMS_LOCATION     = ONE_LOCATION + '/share/gems'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 $LOAD_PATH << RUBY_LIB_LOCATION + '/cli'
@@ -57,7 +52,8 @@ CommandParser::CmdParser.new(ARGV) do
             rescue StandardError => e
                 STDERR.puts e.message
 
-                if e.message != OpenNebula::Client::NO_ONE_AUTH_ERROR
+                if e.message != OpenNebula::Client::NO_ONE_AUTH_ERROR &&
+                   e.message != OpenNebula::Client::GRPC_NOT_SUPPORTED
                     STDERR.puts e.backtrace
                 end
 
@@ -262,6 +258,7 @@ CommandParser::CmdParser.new(ARGV) do
           oneuser create my_user --ssh --key /tmp/id_rsa
           oneuser create my_user --ssh -r /tmp/public_key
           oneuser create my_user --x509 --cert /tmp/my_cert.pem
+          oneuser create my_user --driver ldap
     EOT
 
     command :create, create_desc, :username, [:password, nil],
@@ -278,6 +275,11 @@ CommandParser::CmdParser.new(ARGV) do
         end
 
         driver = options[:driver] || OpenNebula::User::CORE_AUTH
+
+        if !OpenNebula::User.pass_can_change?(driver) && !pass.empty?
+            STDERR.puts "Password cannot be set for authentication driver #{driver}"
+            next -1
+        end
 
         gids = options[:group] || []
 
@@ -432,7 +434,7 @@ CommandParser::CmdParser.new(ARGV) do
     command :key, key_desc, :options => [KEY] do
         require 'opennebula/ssh_auth'
 
-        options[:key] ||= ENV['HOME'] + '/.ssh/id_rsa'
+        options[:key] ||= Dir.home + '/.ssh/id_rsa'
 
         begin
             sshauth = SshAuth.new(:private_key => options[:key])
@@ -511,11 +513,14 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     chauth_desc = <<-EOT.unindent
-        Changes the User's auth driver and its password (optional)
+        Changes the User's auth driver and, optionally, its password.
+        A new password is required if the destination driver requires one.
+        LDAP and SAML do not accept a password.
+
         Examples:
-          oneuser chauth my_user core
           oneuser chauth my_user core new_password
           oneuser chauth my_user core -r /tmp/mypass
+          oneuser chauth my_user ldap
           oneuser chauth my_user --ssh --key /home/oneadmin/.ssh/id_rsa
           oneuser chauth my_user --ssh -r /tmp/public_key
           oneuser chauth my_user --x509 --cert /tmp/my_cert.pem
@@ -550,7 +555,7 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     list_desc = <<-EOT.unindent
-        Lists Users in the pool
+        Lists Users in the pool. #{OneUserHelper.list_layout_help}
     EOT
 
     command :list, list_desc, :options => list_options do
@@ -562,7 +567,7 @@ CommandParser::CmdParser.new(ARGV) do
     EOT
 
     command :show, show_desc, [:userid, nil],
-            :options => OpenNebulaHelper::FORMAT do
+            :options => [OpenNebulaHelper::FORMAT, OpenNebulaHelper::DECRYPT] do
         user = args[0] || OpenNebula::User::SELF
         helper.show_resource(user, options)
     end
@@ -592,7 +597,7 @@ CommandParser::CmdParser.new(ARGV) do
 
     command :passwdsearch, passwdsearch_desc, :driver, :password,
             :options => [CLIHelper::CSV_OPT, OpenNebulaHelper::XML] do
-        options[:list] = %w[ID NAME AUTH PASSWORD]
+        options[:list] = ['ID', 'NAME', 'AUTH', 'PASSWORD']
         options[:filter] = ["AUTH=#{args[0]}", "PASSWORD=#{args[1]}"]
 
         helper.list_pool(options)
@@ -609,7 +614,7 @@ CommandParser::CmdParser.new(ARGV) do
         Example, request a valid token for a generic driver (e.g. core auth, LDAP...):
           oneuser token-create my_user --time 3600
 
-        Example, request a group spefici token (new resources will be created in that
+        Example, request a group specific token (new resources will be created in that
         group and only resources that belong to that group will be listed):
           oneuser token-create my_user --group <id|group>
 
@@ -697,7 +702,7 @@ CommandParser::CmdParser.new(ARGV) do
 
         tokens = helper.find_token(user, token_hint, group, false)
 
-        if tokens.length.zero?
+        if tokens.empty?
             exit_with_code 1, 'No valid tokens found.'
         end
 
@@ -758,7 +763,7 @@ CommandParser::CmdParser.new(ARGV) do
                 1,
                 "More than one token starting with '#{token_hint}' found."
             )
-        elsif token.count.zero?
+        elsif token.none?
             exit_with_code 1, 'No tokens found.'
         end
 
@@ -776,13 +781,11 @@ CommandParser::CmdParser.new(ARGV) do
         auth_string = "#{user['NAME']}:#{token}"
         auth_file   = helper.auth_file(auth_string)
 
-        # rubocop:disable Lint/SuppressedException
         begin
             File.unlink(auth_file)
             puts "Removing #{auth_file}"
         rescue Errno::ENOENT
         end
-        # rubocop:enable Lint/SuppressedException
 
         0
     end

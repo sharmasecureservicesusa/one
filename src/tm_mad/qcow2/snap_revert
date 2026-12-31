@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -21,14 +21,11 @@
 SRC=$1
 SNAP_ID=$2
 VMID=$3
-DSID=$4
 
 if [ -z "${ONE_LOCATION}" ]; then
     TMCOMMON=/var/lib/one/remotes/tm/tm_common.sh
-    DATASTORES=/var/lib/one/datastores
 else
     TMCOMMON=$ONE_LOCATION/var/remotes/tm/tm_common.sh
-    DATASTORES=$ONE_LOCATION/var/datastores
 fi
 
 DRIVER_PATH=$(dirname $0)
@@ -51,14 +48,15 @@ unset i j XPATH_ELEMENTS
 while IFS= read -r -d '' element; do
     XPATH_ELEMENTS[i++]="$element"
 done < <(onevm show -x $VMID| $XPATH \
-                    /VM/TEMPLATE/DISK[DISK_ID=$DISK_ID]/SOURCE \
-                    /VM/TEMPLATE/DISK[DISK_ID=$DISK_ID]/CLONE)
+                    /VM/TEMPLATE/DISK\[DISK_ID=$DISK_ID\]/SOURCE \
+                    /VM/TEMPLATE/DISK\[DISK_ID=$DISK_ID\]/CLONE \
+                    /VM/TEMPLATE/DISK\[DISK_ID=$DISK_ID\]/FORMAT)
 
 DISK_SRC="${XPATH_ELEMENTS[j++]}"
 CLONE="${XPATH_ELEMENTS[j++]}"
+FORMAT="${XPATH_ELEMENTS[j++]}"
 
 SYSTEM_DS_PATH=$(dirname ${SRC_PATH})
-IMAGE_DS_PATH=$(dirname ${DISK_SRC})
 
 DISK_PATH="${SYSTEM_DS_PATH}/disk.${DISK_ID}"
 
@@ -71,15 +69,34 @@ else
 fi
 
 SNAP_PATH="${SNAP_DIR}/${SNAP_ID}"
-SNAP_PATH_SHORT="${SNAP_DIR_SHORT}/${SNAP_ID}"
 
-SNAP_CMD=$(cat <<EOF
-set -e -o pipefail
+if [ "$FORMAT" = "qcow2" ]; then
+    SNAP_CMD=$(cat <<EOF
+        set -e -o pipefail
 
-cd "${SNAP_DIR}"
-qemu-img create -f qcow2 -o backing_fmt=qcow2 -b "${SNAP_PATH_SHORT}" "\$(readlink -f ${DISK_PATH})"
+        if [ -f "${SNAP_PATH}.current" ]; then
+            CURRENT_PATH=\$(cat "${SNAP_PATH}.current")
+            CURRENT_ID="\${CURRENT_PATH##*/}"
+
+            SNAP_PATH_SHORT="${SNAP_DIR_SHORT}/\${CURRENT_ID}"
+        else
+            SNAP_PATH_SHORT="${SNAP_DIR_SHORT}/${SNAP_ID}"
+        fi
+
+        cd "${SNAP_DIR}"
+        qemu-img create -f qcow2 -o backing_fmt=qcow2 \
+            -b "\${SNAP_PATH_SHORT}" "\$(readlink -f ${DISK_PATH})"
 EOF
 )
+else
+    SNAP_CMD=$(cat <<EOF
+        set -e -o pipefail
+
+        rm "${DISK_PATH}"
+        cp "${SNAP_PATH}" "${DISK_PATH}"
+EOF
+)
+fi
 
 ssh_exec_and_log "${SRC_HOST}" "${SNAP_CMD}" \
                  "Error reverting snapshot to ${SNAP_PATH}"

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -19,11 +19,11 @@
 #include "VirtualMachine.h"
 #include "SqliteDB.h"
 #include "MySqlDB.h"
-#include "PostgreSqlDB.h"
 #include "Client.h"
 #include "LogDB.h"
 #include "SystemDB.h"
 
+#include "BackupJobPool.h"
 #include "ClusterPool.h"
 #include "DatastorePool.h"
 #include "DocumentPool.h"
@@ -33,6 +33,8 @@
 #include "ImagePool.h"
 #include "MarketPlacePool.h"
 #include "MarketPlaceAppPool.h"
+#include "PlanPool.h"
+#include "ScheduledActionPool.h"
 #include "SecurityGroupPool.h"
 #include "UserPool.h"
 #include "VdcPool.h"
@@ -42,6 +44,7 @@
 #include "VMGroupPool.h"
 #include "VMTemplatePool.h"
 #include "VNTemplatePool.h"
+#include "GroupVlans.h"
 #include "ZonePool.h"
 
 #include "AclManager.h"
@@ -55,8 +58,15 @@
 #include "IPAMManager.h"
 #include "LifeCycleManager.h"
 #include "MarketPlaceManager.h"
+#include "PlanManager.h"
 #include "RaftManager.h"
-#include "RequestManager.h"
+#include "RequestManagerXRPC.h"
+#ifdef GRPC
+#include "RequestManagerGRPC.h"
+#endif
+#include "RequestLogger.h"
+#include "ScheduledActionManager.h"
+#include "SchedulerManager.h"
 #include "TransferManager.h"
 #include "VirtualMachineManager.h"
 
@@ -84,6 +94,75 @@ using namespace std;
 
 Nebula::~Nebula()
 {
+    // -----------------------------------------------------------
+    // Stop the managers & free resources
+    // -----------------------------------------------------------
+
+    if (rm_xrpc) rm_xrpc->finalize();
+
+#ifdef GRPC
+    if (rm_grpc) rm_grpc->finalize();
+#endif
+
+    if (raftm) raftm->finalize();
+
+    if (!cache)
+    {
+        if (planm) planm->finalize();
+
+        if (sm) sm->finalize();
+
+        if (sam) sam->finalize();
+
+        if (vmm) vmm->finalize();
+        if (lcm) lcm->finalize();
+
+        if (tm) tm->finalize();
+        if (dm) dm->finalize();
+
+        if (im) im->finalize();
+        if (hm) hm->finalize();
+
+        if (imagem) imagem->finalize();
+        if (marketm) marketm->finalize();
+
+        if (ipamm) ipamm->finalize();
+
+        //sleep to wait drivers???
+        if (vmm) vmm->join_thread();
+        if (lcm) lcm->join_thread();
+        if (tm) tm->join_thread();
+        if (dm) dm->join_thread();
+
+        if (hm) hm->join_thread();
+        if (ipamm) ipamm->join_thread();
+    }
+
+    if (aclm) aclm->finalize();
+
+    if (authm)
+    {
+        authm->finalize();
+
+        authm->join_thread();
+    }
+
+    if (is_federation_slave() && aclm)
+    {
+        aclm->join_thread();
+    }
+
+
+    //XML Library
+    xmlCleanupParser();
+
+    ssl_util::SSLMutex::finalize();
+
+    if (NebulaLog::initialized())
+    {
+        NebulaLog::log("ONE", Log::INFO, "All modules finalized, exiting.\n");
+    }
+
     delete vmpool;
     delete vnpool;
     delete hpool;
@@ -106,7 +185,7 @@ Nebula::~Nebula()
     delete im;
     delete tm;
     delete dm;
-    delete rm;
+    delete rm_xrpc;
     delete hm;
     delete hl;
     delete authm;
@@ -116,12 +195,18 @@ Nebula::~Nebula()
     delete ipamm;
     delete raftm;
     delete frm;
-    delete nebula_configuration;
+    delete sam;
+    delete sm;
+    delete planm;
     delete logdb;
     delete fed_logdb;
     delete system_db;
+    delete pki;
     delete vntpool;
     delete hkpool;
+    delete bjpool;
+    delete sapool;
+    delete plpool;
 };
 
 /* -------------------------------------------------------------------------- */
@@ -133,7 +218,6 @@ void Nebula::start(bool bootstrap_only)
     int      fd;
     sigset_t mask;
     int      signal;
-    string   scripts_remote_dir;
     SqlDB *  db_backend;
     bool     solo;
 
@@ -143,7 +227,8 @@ void Nebula::start(bool bootstrap_only)
     // Configuration
     // -----------------------------------------------------------
 
-    nebula_configuration = new OpenNebulaTemplate(etc_location, var_location);
+    config = make_unique<OpenNebulaTemplate>(etc_location, var_location);
+    nebula_configuration = static_cast<OpenNebulaTemplate*>(config.get());
 
     rc = nebula_configuration->load_configuration();
 
@@ -160,8 +245,6 @@ void Nebula::start(bool bootstrap_only)
         config_file << *nebula_configuration << endl;
         config_file.close();
     }
-
-    nebula_configuration->get("SCRIPTS_REMOTE_DIR", scripts_remote_dir);
 
     // -----------------------------------------------------------
     // Get Hostname
@@ -180,16 +263,16 @@ void Nebula::start(bool bootstrap_only)
 
         if ( rc != 0 )
         {
-            throw runtime_error("Error getting hostname" +
-                    std::string(strerror(rc)));
+            throw runtime_error("Error getting hostname: " +
+                                std::string(strerror(rc)));
         }
 
         rc = getaddrinfo(hn, nullptr, &hints, &addrs);
 
         if ( rc != 0 )
         {
-            throw runtime_error("Error getting hostname: " +
-                    std::string(gai_strerror(rc)));
+            throw runtime_error("Unable to resolve hostname '" + std::string(hn) + "': " +
+                                std::string(gai_strerror(rc)));
         }
 
         if ( addrs != nullptr && addrs->ai_canonname != nullptr )
@@ -223,7 +306,7 @@ void Nebula::start(bool bootstrap_only)
             NebulaLog::init_log_system(log_system,
                                        clevel,
                                        log_fname.c_str(),
-                                       ios_base::trunc,
+                                       ios_base::app,
                                        "oned");
         }
         else
@@ -238,12 +321,12 @@ void Nebula::start(bool bootstrap_only)
         os << *nebula_configuration;
         os << "----------------------------------------";
 
-        NebulaLog::log("ONE",Log::INFO,os);
+        NebulaLog::log("ONE", Log::INFO, os);
 
         os.str("");
-        os << "Log level:" << clevel << " [0=ERROR,1=WARNING,2=INFO,3=DEBUG]";
+        os << "Log level:" << clevel << " [0=ERROR,1=WARNING,2=INFO,3=DEBUG,4=DDEBUG,5=DDDEBUG]";
 
-        NebulaLog::log("ONE",Log::INFO,os);
+        NebulaLog::log("ONE", Log::INFO, os);
 
         os.str("");
         os << "Support for xmlrpc-c > 1.31: ";
@@ -254,7 +337,7 @@ void Nebula::start(bool bootstrap_only)
         os << "yes";
 #endif
 
-        NebulaLog::log("ONE",Log::INFO,os);
+        NebulaLog::log("ONE", Log::INFO, os);
     }
     catch(runtime_error&)
     {
@@ -284,18 +367,16 @@ void Nebula::start(bool bootstrap_only)
     // -----------------------------------------------------------
     const VectorAttribute * vatt = nebula_configuration->get("FEDERATION");
 
-    federation_enabled = false;
-    federation_master  = false;
-    cache              = false;
-    zone_id            = 0;
-    server_id          = -1;
-    master_oned        = vatt->vector_value("MASTER_ONED");
-    string mode        = vatt->vector_value("MODE");
-
-    one_util::toupper(mode);
+    string mode = "STANDALONE";
 
     if (vatt != 0)
     {
+        master_oned_xmlrpc = vatt->vector_value("MASTER_ONED");
+        master_oned_grpc = vatt->vector_value("MASTER_ONED_GRPC");
+        mode = vatt->vector_value("MODE");
+
+        one_util::toupper(mode);
+
         if (mode == "STANDALONE")
         {
             federation_enabled = false;
@@ -318,9 +399,9 @@ void Nebula::start(bool bootstrap_only)
 
             cache = false;
 
-            if ( master_oned.empty() )
+            if ( master_oned_xmlrpc.empty() && master_oned_grpc.empty() )
             {
-                throw runtime_error("MASTER_ONED endpoint is missing.");
+                throw runtime_error("MASTER_ONED and MASTER_ONED_GRPC endpoints are missing.");
             }
         }
         else if (mode == "CACHE")
@@ -330,15 +411,15 @@ void Nebula::start(bool bootstrap_only)
 
             cache = true;
 
-            if ( master_oned.empty() )
+            if ( master_oned_xmlrpc.empty() && master_oned_grpc.empty() )
             {
-                throw runtime_error("MASTER_ONED is missing.");
+                throw runtime_error("MASTER_ONED and MASTER_ONED_GRPC endpoints are missing.");
             }
         }
         else
         {
             throw runtime_error(
-                "FEDERATION MODE must be one of STANDALONE, MASTER, SLAVE or CACHE.");
+                    "FEDERATION MODE must be one of STANDALONE, MASTER, SLAVE or CACHE.");
         }
 
         if (federation_enabled)
@@ -348,7 +429,7 @@ void Nebula::start(bool bootstrap_only)
             if (rc != 0)
             {
                 throw runtime_error("FEDERATION ZONE_ID must be set for "
-                    "federated instances.");
+                                    "federated instances.");
             }
         }
 
@@ -419,16 +500,11 @@ void Nebula::start(bool bootstrap_only)
         else if ( db_backend_type == "mysql" )
         {
             db_backend = new MySqlDB(server, port, user, passwd, db_name,
-                    encoding, connections, compare_binary);
-        }
-        else if ( db_backend_type == "postgresql" )
-        {
-            db_backend = new PostgreSqlDB(server, port, user, passwd, db_name,
-                    connections);
+                                     encoding, connections, compare_binary);
         }
         else
         {
-            throw runtime_error("DB BACKEND must be one of sqlite, mysql or postgresql.");
+            throw runtime_error("DB BACKEND must be sqlite or mysql.");
         }
 
         // ---------------------------------------------------------------------
@@ -437,12 +513,12 @@ void Nebula::start(bool bootstrap_only)
         bool local_bootstrap;
         bool shared_bootstrap;
 
-        NebulaLog::log("ONE",Log::INFO,"Checking database version.");
+        NebulaLog::log("ONE", Log::INFO, "Checking database version.");
 
         SystemDB sysdb(db_backend);
 
         rc = sysdb.check_db_version(is_federation_slave(), local_bootstrap,
-                shared_bootstrap);
+                                    shared_bootstrap);
 
         if ( rc == -1 )
         {
@@ -452,7 +528,7 @@ void Nebula::start(bool bootstrap_only)
         if ((local_bootstrap || shared_bootstrap) && (mode != "STANDALONE"))
         {
             throw runtime_error("Database has to be bootstraped to start"
-                    " oned in FEDERATION");
+                                " oned in FEDERATION");
         }
 
         // ---------------------------------------------------------------------
@@ -473,6 +549,8 @@ void Nebula::start(bool bootstrap_only)
             }
             if ( LogDB::bootstrap(db_backend) != 0 )
             {
+                delete db_backend;
+
                 throw runtime_error("Error bootstrapping database.");
             }
         }
@@ -491,6 +569,8 @@ void Nebula::start(bool bootstrap_only)
 
         system_db = new SystemDB(logdb);
 
+        pki = new PKI(logdb);
+
         // ---------------------------------------------------------------------
         // DB Bootstraping
         // ---------------------------------------------------------------------
@@ -499,13 +579,13 @@ void Nebula::start(bool bootstrap_only)
         if ( (local_bootstrap || shared_bootstrap) && !solo )
         {
             throw runtime_error("Database has to be bootstraped to start"
-                    " oned in HA");
+                                " oned in HA");
         }
 
         if (local_bootstrap)
         {
-            NebulaLog::log("ONE",Log::INFO,
-                    "Bootstrapping OpenNebula database, stage 1.");
+            NebulaLog::log("ONE", Log::INFO,
+                           "Bootstrapping OpenNebula database, stage 1.");
 
             rc += VirtualMachinePool::bootstrap(logdb);
             rc += HostPool::bootstrap(logdb);
@@ -517,12 +597,17 @@ void Nebula::start(bool bootstrap_only)
             rc += DocumentPool::bootstrap(logdb);
             rc += UserQuotas::bootstrap(logdb);
             rc += GroupQuotas::bootstrap(logdb);
+            rc += GroupVlans::bootstrap(logdb);
             rc += SecurityGroupPool::bootstrap(logdb);
             rc += VirtualRouterPool::bootstrap(logdb);
             rc += VMGroupPool::bootstrap(logdb);
             rc += VNTemplatePool::bootstrap(logdb);
             rc += HookPool::bootstrap(logdb);
             rc += HookLog::bootstrap(logdb);
+            rc += BackupJobPool::bootstrap(logdb);
+            rc += ScheduledActionPool::bootstrap(logdb);
+            rc += PlanPool::bootstrap(logdb);
+            rc += PKI::bootstrap(logdb);
 
             // Create the system tables only if bootstrap went well
             if (rc == 0)
@@ -537,8 +622,8 @@ void Nebula::start(bool bootstrap_only)
 
         if (shared_bootstrap)
         {
-            NebulaLog::log("ONE",Log::INFO,
-                    "Bootstrapping OpenNebula database, stage 2.");
+            NebulaLog::log("ONE", Log::INFO,
+                           "Bootstrapping OpenNebula database, stage 2.");
 
             rc += GroupPool::bootstrap(logdb);
             rc += UserPool::bootstrap(logdb);
@@ -560,8 +645,10 @@ void Nebula::start(bool bootstrap_only)
             throw runtime_error("Error bootstrapping database.");
         }
     }
-    catch (exception&)
+    catch (exception& e)
     {
+        NebulaLog::log("ONE", Log::ERROR, e.what());
+
         throw;
     }
 
@@ -571,7 +658,7 @@ void Nebula::start(bool bootstrap_only)
         xmlCleanupParser();
 
         NebulaLog::log("ONE", Log::INFO,
-                "Database bootstrap finalized, exiting.\n");
+                       "Database bootstrap finalized, exiting.\n");
         return;
     }
 
@@ -582,9 +669,9 @@ void Nebula::start(bool bootstrap_only)
     {
         fd = open("/dev/null", O_RDWR);
 
-        dup2(fd,0);
-        dup2(fd,1);
-        dup2(fd,2);
+        dup2(fd, 0);
+        dup2(fd, 1);
+        dup2(fd, 2);
 
         close(fd);
 
@@ -610,6 +697,28 @@ void Nebula::start(bool bootstrap_only)
     ssl_util::SSLMutex::initialize();
 
     // -----------------------------------------------------------
+    // Generic Quotas
+    // -----------------------------------------------------------
+    {
+        vector<const SingleAttribute *> qouta_vm_attrs;
+
+        nebula_configuration->get("QUOTA_VM_ATTRIBUTE", qouta_vm_attrs);
+
+        for (const auto* quota : qouta_vm_attrs)
+        {
+            if (QuotaVirtualMachine::add_metric_generic(quota->value()) != 0)
+            {
+                NebulaLog::warn("ONE",
+                                "Duplicated QUOTA_VM_ATTRIBUTE detected: " + quota->value());
+
+                continue;
+            }
+
+            nebula_configuration->add("VM_RESTRICTED_ATTR", quota->value());
+        }
+    }
+
+    // -----------------------------------------------------------
     //Managers
     // -----------------------------------------------------------
 
@@ -625,10 +734,12 @@ void Nebula::start(bool bootstrap_only)
     try
     {
         aclm = new AclManager(db_ptr, zone_id, is_federation_slave(),
-                timer_period);
+                              timer_period);
     }
-    catch (bad_alloc&)
+    catch (bad_alloc& e)
     {
+        NebulaLog::log("ONE", Log::ERROR, e.what());
+
         throw;
     }
 
@@ -636,7 +747,7 @@ void Nebula::start(bool bootstrap_only)
 
     if ( rc != 0 )
     {
-       throw runtime_error("Could not start the ACL Manager");
+        throw runtime_error("Could not start the ACL Manager");
     }
 
     try
@@ -648,6 +759,8 @@ void Nebula::start(bool bootstrap_only)
         nebula_configuration->get("CLUSTER_ENCRYPTED_ATTR", cluster_encrypted_attrs);
 
         vnc_conf = nebula_configuration->get("VNC_PORTS");
+
+        plpool = new PlanPool(logdb);
 
         clpool = new ClusterPool(logdb, vnc_conf, cluster_encrypted_attrs);
 
@@ -668,7 +781,7 @@ void Nebula::start(bool bootstrap_only)
 
         nebula_configuration->get("VM_ENCRYPTED_ATTR", vm_encrypted_attrs);
 
-        nebula_configuration->get("VM_SUBMIT_ON_HOLD",vm_submit_on_hold);
+        nebula_configuration->get("VM_SUBMIT_ON_HOLD", vm_submit_on_hold);
 
         default_cost = nebula_configuration->get("DEFAULT_COST");
 
@@ -690,7 +803,7 @@ void Nebula::start(bool bootstrap_only)
         nebula_configuration->get("SHOWBACK_ONLY_RUNNING", showback_only_running);
 
         vmpool = new VirtualMachinePool(logdb, vm_restricted_attrs, vm_encrypted_attrs,
-                vm_submit_on_hold, cpu_cost, mem_cost, disk_cost, showback_only_running);
+                                        vm_submit_on_hold, cpu_cost, mem_cost, disk_cost, showback_only_running);
 
         /* ---------------------------- Host Pool --------------------------- */
         vector<const SingleAttribute *> host_encrypted_attrs;
@@ -703,8 +816,10 @@ void Nebula::start(bool bootstrap_only)
         vrouterpool = new VirtualRouterPool(logdb);
 
         /* -------------------- VirtualNetwork Pool ------------------------- */
-        int     size;
+        unsigned long int size;
         string  mac_prefix;
+        bool    mac_global_space;
+        bool    reuse_address;
 
         vector<const SingleAttribute *> inherit_vnet_attrs;
         vector<const SingleAttribute *> vnet_restricted_attrs;
@@ -714,6 +829,10 @@ void Nebula::start(bool bootstrap_only)
         const VectorAttribute * vxlan_id;
 
         nebula_configuration->get("MAC_PREFIX", mac_prefix);
+
+        nebula_configuration->get("MAC_GLOBAL_SPACE", mac_global_space);
+
+        nebula_configuration->get("REUSE_ADDRESS", reuse_address);
 
         nebula_configuration->get("NETWORK_SIZE", size);
 
@@ -727,13 +846,15 @@ void Nebula::start(bool bootstrap_only)
 
         vxlan_id = nebula_configuration->get("VXLAN_IDS");
 
-        vnpool = new VirtualNetworkPool(logdb, mac_prefix, size,
-                vnet_restricted_attrs, vnet_encrypted_attrs, inherit_vnet_attrs,
-                vlan_id, vxlan_id);
+        vnpool = new VirtualNetworkPool(logdb, mac_prefix, mac_global_space,
+                                        reuse_address, size,
+                                        vnet_restricted_attrs, vnet_encrypted_attrs,
+                                        inherit_vnet_attrs, vlan_id, vxlan_id);
 
         /* ----------------------- Group/User Pool -------------------------- */
         vector<const SingleAttribute *> user_restricted;
         vector<const SingleAttribute *> group_restricted;
+        vector<const SingleAttribute *> user_encrypted;
 
         time_t  expiration_time;
 
@@ -743,14 +864,14 @@ void Nebula::start(bool bootstrap_only)
 
         nebula_configuration->get("SESSION_EXPIRATION_TIME", expiration_time);
         nebula_configuration->get("USER_RESTRICTED_ATTR", user_restricted);
+        nebula_configuration->get("USER_ENCRYPTED_ATTR", user_encrypted);
 
         upool = new UserPool(db_ptr, expiration_time, is_federation_slave(),
-                user_restricted);
+                             user_restricted, user_encrypted);
 
         /* -------------------- Image/Datastore Pool ------------------------ */
-        string  image_type;
-        string  device_prefix;
-        string  cd_dev_prefix;
+        string image_type;
+        string device_prefix;
 
         vector<const SingleAttribute *> img_restricted_attrs;
 
@@ -762,7 +883,6 @@ void Nebula::start(bool bootstrap_only)
 
         nebula_configuration->get("DEFAULT_IMAGE_TYPE", image_type);
         nebula_configuration->get("DEFAULT_DEVICE_PREFIX", device_prefix);
-        nebula_configuration->get("DEFAULT_CDROM_DEVICE_PREFIX", cd_dev_prefix);
 
         nebula_configuration->get("IMAGE_RESTRICTED_ATTR", img_restricted_attrs);
 
@@ -772,8 +892,8 @@ void Nebula::start(bool bootstrap_only)
         nebula_configuration->get("DATASTORE_ENCRYPTED_ATTR", ds_encrypted_attrs);
         nebula_configuration->get("IMAGE_ENCRYPTED_ATTR", img_encrypted_attrs);
 
-        ipool = new ImagePool(logdb, image_type, device_prefix, cd_dev_prefix,
-            img_restricted_attrs, img_encrypted_attrs, img_inherit_attrs);
+        ipool = new ImagePool(logdb, image_type, device_prefix,
+                              img_restricted_attrs, img_encrypted_attrs, img_inherit_attrs);
 
         dspool = new DatastorePool(logdb, ds_inherit_attrs, ds_encrypted_attrs);
 
@@ -798,13 +918,19 @@ void Nebula::start(bool bootstrap_only)
 
         hkpool = new HookPool(logdb);
 
+        bjpool = new BackupJobPool(logdb);
+
+        sapool = new ScheduledActionPool(logdb);
+
         default_user_quota.select();
         default_group_quota.select();
 
         update_zone_state();
     }
-    catch (exception&)
+    catch (exception& e)
     {
+        NebulaLog::log("ONE", Log::ERROR, e.what());
+
         throw runtime_error("Error Initializing OpenNebula pools");
     }
 
@@ -819,7 +945,7 @@ void Nebula::start(bool bootstrap_only)
 
         get_configuration_attribute("TIMEOUT", timeout);
 
-        Client::initialize("", get_master_oned(), msg_size, timeout);
+        Client::initialize("", get_master_oned_xmlrpc(), get_master_oned_grpc(),  msg_size, timeout);
     }
 
     // ---- Hook Manager and log----
@@ -843,7 +969,7 @@ void Nebula::start(bool bootstrap_only)
 
         if ( rc != 0 )
         {
-           throw runtime_error("Could not start the Hook Manager");
+            throw runtime_error("Could not start the Hook Manager");
         }
     }
 
@@ -857,10 +983,12 @@ void Nebula::start(bool bootstrap_only)
     try
     {
         raftm = new RaftManager(server_id, raft_leader_hook, raft_follower_hook,
-                log_purge, bcast_ms, election_ms, xmlrpc_ms, remotes_location);
+                                log_purge, bcast_ms, election_ms, xmlrpc_ms, remotes_location);
     }
-    catch (bad_alloc&)
+    catch (bad_alloc& e)
     {
+        NebulaLog::log("ONE", Log::ERROR, e.what());
+
         throw;
     }
 
@@ -871,8 +999,10 @@ void Nebula::start(bool bootstrap_only)
         {
             frm = new FedReplicaManager(logdb);
         }
-        catch (bad_alloc&)
+        catch (bad_alloc& e)
         {
+            NebulaLog::log("ONE", Log::ERROR, e.what());
+
             throw;
         }
 
@@ -881,6 +1011,12 @@ void Nebula::start(bool bootstrap_only)
             // Replica threads are started on master in solo mode.
             // HA start/stop the replica threads on leader/follower states
             frm->start_replica_threads();
+        }
+
+        if ( solo )
+        {
+            // In HA the CA is created by the leader (RaftManager::leader)
+            pki->init_default();
         }
     }
 
@@ -913,8 +1049,10 @@ void Nebula::start(bool bootstrap_only)
         {
             lcm = new LifeCycleManager();
         }
-        catch (bad_alloc&)
+        catch (bad_alloc& e)
         {
+            NebulaLog::log("ONE", Log::ERROR, e.what());
+
             throw;
         }
 
@@ -970,8 +1108,10 @@ void Nebula::start(bool bootstrap_only)
         {
             dm = new DispatchManager();
         }
-        catch (bad_alloc&)
+        catch (bad_alloc& e)
         {
+            NebulaLog::log("ONE", Log::ERROR, e.what());
+
             throw;
         }
 
@@ -979,7 +1119,7 @@ void Nebula::start(bool bootstrap_only)
 
         if ( rc != 0 )
         {
-           throw runtime_error("Could not start the Dispatch Manager");
+            throw runtime_error("Could not start the Dispatch Manager");
         }
     }
 
@@ -1011,9 +1151,9 @@ void Nebula::start(bool bootstrap_only)
         }
     }
 
-    // ---- Image Manager ----
     if (!cache)
     {
+        // ---- Image Manager ----
         vector<const VectorAttribute *> image_mads;
 
         nebula_configuration->get("DATASTORE_MAD", image_mads);
@@ -1037,7 +1177,7 @@ void Nebula::start(bool bootstrap_only)
 
         if ( rc != 0 )
         {
-           throw runtime_error("Could not start the Image Manager");
+            throw runtime_error("Could not start the Image Manager");
         }
     }
 
@@ -1060,7 +1200,7 @@ void Nebula::start(bool bootstrap_only)
 
         if ( rc != 0 )
         {
-           throw runtime_error("Could not start the Marketplace Manager");
+            throw runtime_error("Could not start the Marketplace Manager");
         }
     }
 
@@ -1082,8 +1222,71 @@ void Nebula::start(bool bootstrap_only)
 
         if ( rc != 0 )
         {
-           throw runtime_error("Could not start the IPAM Manager");
+            throw runtime_error("Could not start the IPAM Manager");
         }
+    }
+
+    // ---- Scheduled Action Manager ----
+    if (!cache)
+    {
+        int max_backups;
+        int max_backups_host;
+        nebula_configuration->get("MAX_BACKUPS", max_backups);
+        nebula_configuration->get("MAX_BACKUPS_HOST", max_backups_host);
+
+        // todo Read settings from Scheduler config file
+        sam = new ScheduledActionManager(timer_period, max_backups, max_backups_host);
+    }
+
+    // ---- Scheduler Manager ----
+    if (!cache)
+    {
+        time_t wnd_time;
+        unsigned int wnd_length;
+        time_t retry;
+
+        nebula_configuration->get("SCHED_MAX_WND_TIME", wnd_time);
+        nebula_configuration->get("SCHED_MAX_WND_LENGTH", wnd_length);
+        nebula_configuration->get("SCHED_RETRY_TIME", retry);
+
+        sm = new SchedulerManager(wnd_time, wnd_length, retry, mad_location);
+
+        vector<const VectorAttribute *> sched_mads;
+        nebula_configuration->get("SCHED_MAD", sched_mads);
+
+        if (sm->load_drivers(sched_mads) != 0)
+        {
+            goto error_mad;
+        }
+
+        rc = sm->start();
+
+        if ( rc != 0 )
+        {
+            throw runtime_error("Could not start the Scheduler Manager");
+        }
+    }
+
+    // ---- Plan Manager ----
+    if (!cache)
+    {
+
+        int max_actions_per_host;
+        int max_actions_per_cluster;
+        int live_rescheds;
+        int cold_migrate_mode;
+        int timeout;
+        int drs_interval;
+
+        nebula_configuration->get("MAX_ACTIONS_PER_HOST", max_actions_per_host);
+        nebula_configuration->get("MAX_ACTIONS_PER_CLUSTER", max_actions_per_cluster);
+        nebula_configuration->get("LIVE_RESCHEDS", live_rescheds);
+        nebula_configuration->get("COLD_MIGRATE_MODE", cold_migrate_mode);
+        nebula_configuration->get("ACTION_TIMEOUT", timeout);
+        nebula_configuration->get("DRS_INTERVAL", drs_interval);
+
+        planm = new PlanManager(timer_period, max_actions_per_host, max_actions_per_cluster,
+                                live_rescheds, cold_migrate_mode, timeout, drs_interval);
     }
 
     // -----------------------------------------------------------
@@ -1105,6 +1308,7 @@ void Nebula::start(bool bootstrap_only)
         int  timeout;
         bool rpc_log;
         string log_call_format;
+        unsigned int log_result_length;
         string rpc_filename = "";
         int  message_size;
         string rm_listen_address = "0.0.0.0";
@@ -1118,6 +1322,7 @@ void Nebula::start(bool bootstrap_only)
         nebula_configuration->get("TIMEOUT", timeout);
         nebula_configuration->get("RPC_LOG", rpc_log);
         nebula_configuration->get("LOG_CALL_FORMAT", log_call_format);
+        nebula_configuration->get("LOG_RESULT_LENGTH", log_result_length);
         nebula_configuration->get("MESSAGE_SIZE", message_size);
 
         if (rpc_log)
@@ -1125,13 +1330,33 @@ void Nebula::start(bool bootstrap_only)
             rpc_filename = log_location + "one_xmlrpc.log";
         }
 
-        rm = new RequestManager(rm_port, max_conn, max_conn_backlog,
-            keepalive_timeout, keepalive_max_conn, timeout, rpc_filename,
-            log_call_format, rm_listen_address, message_size);
+        RequestLogger::set_call_log_format(log_call_format);
+        RequestLogger::set_result_log_limit(log_result_length);
+
+        rm_xrpc = new RequestManagerXRPC(rm_port,
+                                         max_conn,
+                                         max_conn_backlog,
+                                         keepalive_timeout,
+                                         keepalive_max_conn,
+                                         timeout,
+                                         rpc_filename,
+                                         rm_listen_address,
+                                         message_size);
+#ifdef GRPC
+        string grpc_port;
+        string grpc_listen_address = "0.0.0.0";
+
+        nebula_configuration->get("GRPC_LISTEN_ADDRESS", grpc_listen_address);
+        nebula_configuration->get("GRPC_PORT", grpc_port);
+
+        rm_grpc = new RequestManagerGRPC(grpc_listen_address,
+                                         grpc_port);
+#endif
     }
-    catch (bad_alloc&)
+    catch (bad_alloc& e)
     {
-        NebulaLog::log("ONE", Log::ERROR, "Error starting RM");
+        NebulaLog::log("ONE", Log::ERROR, string("Error starting RM: ") + e.what());
+
         throw;
     }
 
@@ -1144,28 +1369,31 @@ void Nebula::start(bool bootstrap_only)
         lcm->init_managers();
 
         marketm->init_managers();
-    }
 
-    // ---- Start the Request Manager & Information Manager----
-    // This modules recevie request from users / monitor and need to be
-    // started in last place when all systems are up
+        // ---- Start the Request Manager & Information Manager----
+        // This modules recevie request from users / monitor and need to be
+        // started in last place when all systems are up
 
-    if (!cache)
-    {
         if ( im->start() != 0 )
         {
             throw runtime_error("Could not start the Information Manager");
         }
     }
 
-    if ( rm->start() != 0 )
+    if ( rm_xrpc->start() != 0 )
     {
-       throw runtime_error("Could not start the Request Manager");
+        throw runtime_error("Could not start the Request Manager (XML-RPC)");
     }
+
+#ifdef GRPC
+    if ( rm_grpc->start() != 0 )
+    {
+        throw runtime_error("Could not start the Request Manager (GRPC)");
+    }
+#endif
 
 #ifdef SYSTEMD
     // ---- Notify service manager ----
-
     sd_notify(0, "READY=1");
 #endif
 
@@ -1178,59 +1406,6 @@ void Nebula::start(bool bootstrap_only)
     sigaddset(&mask, SIGTERM);
 
     sigwait(&mask, &signal);
-
-    // -----------------------------------------------------------
-    // Stop the managers & free resources
-    // -----------------------------------------------------------
-
-    rm->finalize();
-
-    raftm->finalize();
-
-    if (!cache)
-    {
-        vmm->finalize();
-        lcm->finalize();
-
-        tm->finalize();
-        dm->finalize();
-
-        im->finalize();
-        hm->finalize();
-
-        imagem->finalize();
-        marketm->finalize();
-
-        ipamm->finalize();
-
-        //sleep to wait drivers???
-        vmm->join_thread();
-        lcm->join_thread();
-        tm->join_thread();
-        dm->join_thread();
-
-        hm->join_thread();
-        ipamm->join_thread();
-    }
-
-    aclm->finalize();
-
-    authm->finalize();
-
-    authm->join_thread();
-
-    if (is_federation_slave())
-    {
-        aclm->join_thread();
-    }
-
-
-    //XML Library
-    xmlCleanupParser();
-
-    ssl_util::SSLMutex::finalize();
-
-    NebulaLog::log("ONE", Log::INFO, "All modules finalized, exiting.\n");
 
     return;
 
@@ -1252,52 +1427,9 @@ void Nebula::update_zone_state()
     else
     {
         NebulaLog::warn("ONE", "Unable to find zone id: "
-            + to_string(get_zone_id()));
+                        + to_string(get_zone_id()));
     }
 }
-
-/* -------------------------------------------------------------------------- */
-/* -------------------------------------------------------------------------- */
-
-Log::MessageType Nebula::get_debug_level() const
-{
-    Log::MessageType clevel = Log::ERROR;
-    int              log_level_int;
-
-    const VectorAttribute * log = nebula_configuration->get("LOG");
-
-    if ( log != 0 )
-    {
-        string value = log->vector_value("DEBUG_LEVEL");
-
-        log_level_int = atoi(value.c_str());
-
-        if ( Log::ERROR <= log_level_int && log_level_int <= Log::DDDEBUG )
-        {
-            clevel = static_cast<Log::MessageType>(log_level_int);
-        }
-    }
-
-    return clevel;
-}
-
-/* -------------------------------------------------------------------------- */
-/* -------------------------------------------------------------------------- */
-
-NebulaLog::LogType Nebula::get_log_system() const
-{
-    NebulaLog::LogType log_system = NebulaLog::UNDEFINED;
-
-    const VectorAttribute * log = nebula_configuration->get("LOG");
-
-    if ( log != 0 )
-    {
-        string value = log->vector_value("SYSTEM");
-        log_system   = NebulaLog::str_to_type(value);
-    }
-
-    return log_system;
-};
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
@@ -1313,8 +1445,16 @@ void Nebula::get_ds_location(string& dsloc) const
 string Nebula::get_vm_log_filename(int oid) const
 {
     ostringstream oss;
+    bool use_vms_location = false;
 
-    if (nebula_location == "/")
+    const VectorAttribute * log = nebula_configuration->get("LOG");
+
+    if ( log != 0 )
+    {
+        log->vector_value("USE_VMS_LOCATION", use_vms_location);
+    }
+
+    if (nebula_location == "/" && ! use_vms_location)
     {
         oss << log_location << oid << ".log";
     }
@@ -1330,25 +1470,19 @@ string Nebula::get_vm_log_filename(int oid) const
 /* -------------------------------------------------------------------------- */
 
 int Nebula::get_conf_attribute(
-    const std::string& key,
-    const std::string& name,
-    const VectorAttribute* &value) const
+        const std::string& key,
+        const std::string& name,
+        const VectorAttribute* &value) const
 {
     std::vector<const VectorAttribute*> values;
-    std::string template_name;
-    std::string name_upper = name;
-
-    one_util::toupper(name_upper);
 
     nebula_configuration->get(key, values);
 
     for (auto vattr : values)
     {
-        template_name = vattr->vector_value("NAME");
+        const string& template_name = vattr->vector_value("NAME");
 
-        one_util::toupper(template_name);
-
-        if ( template_name == name_upper )
+        if ( one_util::icasecmp(name, template_name) )
         {
             value = vattr;
             return 0;
@@ -1358,4 +1492,3 @@ int Nebula::get_conf_attribute(
     value = nullptr;
     return -1;
 };
-

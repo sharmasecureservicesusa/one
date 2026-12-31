@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -39,10 +39,11 @@ public:
     virtual bool check(Template* tmpl, Quotas& default_quotas, std::string& error) = 0;
 
     /**
-     *  Decrement usage counters when deallocating image
+     *  Decrement usage counters
      *    @param tmpl template for the resource
      */
     virtual void del(Template* tmpl) = 0;
+
     /**
      *  Set the quotas. If the quota previously exists its limit is updated.
      *    @param quota_str the quota template in ASCII or XML formats
@@ -65,20 +66,20 @@ public:
     /**
      * Returns the name that identifies the quota in a template
      */
-     virtual const char * get_quota_name() const = 0;
+    virtual const char * get_quota_name() const = 0;
 
-     /**
-      *  Gets a quota identified by its ID.
-      *    @param id of the quota
-      *    @param va The quota, if it is found
-      *    @return 0 on success, -1 if not found
-      */
-     virtual int get_quota(const std::string& id, VectorAttribute **va) = 0;
+    /**
+     *  Gets a quota identified by its ID.
+     *    @param id of the quota
+     *    @param va The quota, if it is found
+     *    @return 0 on success, -1 if not found
+     */
+    virtual int get_quota(const std::string& id, VectorAttribute **va) = 0;
 
 protected:
-    QuotaInterface(){};
+    QuotaInterface() {};
 
-    virtual ~QuotaInterface(){};
+    virtual ~QuotaInterface() {};
 };
 
 /**
@@ -88,40 +89,40 @@ protected:
  */
 class QuotaDecorator : public QuotaInterface
 {
-    virtual bool check(Template* tmpl, Quotas& default_quotas, std::string& error)
+    bool check(Template* tmpl, Quotas& default_quotas, std::string& error) override
     {
         return quota->check(tmpl, default_quotas, error);
     }
 
-    virtual void del(Template* tmpl)
+    void del(Template* tmpl) override
     {
         return quota->del(tmpl);
     }
 
-    virtual int set(std::vector<VectorAttribute*> * quotas, std::string& error)
+    int set(std::vector<VectorAttribute*> * quotas, std::string& error) override
     {
         return quota->set(quotas, error);
     }
 
-    virtual bool update(Template * tmpl, Quotas& default_quotas, std::string& error)
+    bool update(Template * tmpl, Quotas& default_quotas, std::string& error) override
     {
         return quota->update(tmpl, default_quotas, error);
     }
 
-    virtual const char * get_quota_name() const
+    const char * get_quota_name() const override
     {
         return quota->get_quota_name();
     }
 
-    virtual int get_quota(const std::string& id, VectorAttribute **va)
+    int get_quota(const std::string& id, VectorAttribute **va) override
     {
         return quota->get_quota(id, va);
     }
 
 protected:
-    QuotaDecorator(QuotaInterface * _quota):quota(_quota){};
+    QuotaDecorator(QuotaInterface * _quota):quota(_quota) {};
 
-    virtual ~QuotaDecorator(){};
+    ~QuotaDecorator() override = default;
 
     QuotaInterface * quota;
 };
@@ -142,7 +143,7 @@ public:
      *
      *    @return 0 on success -1 otherwise
      */
-    int set(std::vector<VectorAttribute*> * quotas, std::string& error);
+    int set(std::vector<VectorAttribute*> * quotas, std::string& error) override;
 
     /**
      *  Check if a resource update in usage counters will exceed the
@@ -152,7 +153,7 @@ public:
      *    @param error string
      *    @return true if the operation can be performed
      */
-    virtual bool update(Template * tmpl, Quotas& default_quotas, std::string& error)
+    bool update(Template * tmpl, Quotas& default_quotas, std::string& error) override
     {
         error = "Update operation for quotas not supported.";
         return false;
@@ -161,48 +162,46 @@ public:
     /**
      * Returns the name that identifies the quota in a template
      */
-     const char * get_quota_name() const
-     {
+    const char * get_quota_name() const override
+    {
         return template_name;
-     }
+    }
 
-     /**
-      *  Gets a quota identified by its ID.
-      *    @param id of the quota
-      *    @param va The quota, if it is found
-      *    @return 0 on success, -1 if not found
-      */
-     virtual int get_quota(const std::string& id, VectorAttribute **va)
-     {
-         std::map<std::string, Attribute *>::iterator it;
-         return get_quota(id, va, it);
-     }
+    /**
+     *  Gets a quota identified by its ID.
+     *    @param id of the quota
+     *    @param va The quota, if it is found
+     *    @return 0 on success, -1 if not found
+     */
+    int get_quota(const std::string& id, VectorAttribute **va) override
+    {
+        std::map<std::string, Attribute *>::iterator it;
+        return get_quota(id, va, it);
+    }
 
-     /**
-      * Value for limit default
-      */
-     static const int         DEFAULT;
-     static const std::string DEFAULT_STR;
+    /**
+     * Value for limit default
+     */
+    static const int         DEFAULT;
+    static const std::string DEFAULT_STR;
 
-     /**
-      * Value for "unlimited" limit
-      */
-     static const int UNLIMITED;
+    /**
+     * Value for "unlimited" limit
+     */
+    static const int UNLIMITED;
 
 protected:
 
     Quota(const char *  quota_name,
           const char *  _template_name,
-          const char ** _metrics,
-          int           _num_metrics,
+          const std::vector<std::string>& _metrics,
           bool          _is_default)
         : Template(false, '=', quota_name),
           template_name(_template_name),
           metrics(_metrics),
-          num_metrics(_num_metrics),
-          is_default(_is_default){};
+          is_default(_is_default) {};
 
-    virtual ~Quota(){};
+    ~Quota() override = default;
 
     /**
      *  Generic Quota Names
@@ -224,12 +223,7 @@ protected:
     /**
      *  The name of the quota metrics
      */
-    const char ** metrics;
-
-    /**
-     *  Length
-     */
-    int num_metrics;
+    const std::vector<std::string>& metrics;
 
     /**
      * Whether or not this is a default quota. Default quotas do not have usage,
@@ -252,6 +246,14 @@ protected:
                      std::string& error);
 
     /**
+     *  Add usage for a given quota without checking the limits
+     *    @param qid id that identifies the quota, to be used by get_quota
+     *    @param usage_req usage for each metric
+     */
+    void add_quota(const std::string& qid,
+                   std::map<std::string, float>& usage_req);
+
+    /**
      *  Reduce usage from a given quota based on the current consumption
      *    @param qid id that identifies the quota, to be used by get_quota
      *    @param usage_req usage for each metric
@@ -269,8 +271,8 @@ protected:
      *    @return 0 on success, -1 if not found
      */
     virtual int get_default_quota(const std::string& id,
-                                Quotas& default_quotas,
-                                VectorAttribute **va) = 0;
+                                  Quotas& default_quotas,
+                                  VectorAttribute **va) = 0;
 
     /**
      * Gets a quota identified by its ID.
@@ -293,7 +295,6 @@ protected:
      */
     void cleanup_quota(const std::string& qid);
 
-private:
     /**
      *  Creates an empty quota based on the given attribute. The attribute va
      *  contains the limits for the quota.
@@ -301,7 +302,7 @@ private:
      *
      *    @return a new attribute representing the quota, 0 on error
      */
-    VectorAttribute * new_quota(VectorAttribute* va);
+    VectorAttribute * new_quota(const VectorAttribute* va);
 
     /**
      *  Adds a new quota, it also updates an internal index for fast accessing
@@ -310,7 +311,7 @@ private:
      */
     void add(VectorAttribute * nq)
     {
-       attributes.insert(make_pair(nq->name(), nq));
+        attributes.insert(make_pair(nq->name(), nq));
     }
 
     /**
@@ -319,9 +320,9 @@ private:
      *    @param va_name name of the quota in the vector attribute
      *    @param num value to add to the current quota;
      */
-    void add_to_quota(VectorAttribute * attr,
-                      const std::string& va_name,
-                      float num);
+    static void add_to_quota(VectorAttribute * attr,
+                             const std::string& va_name,
+                             float num);
 
     /**
      *  Sets new limit values for the quota
@@ -331,8 +332,9 @@ private:
      *    @return 0 on success or -1 if wrong limits
      */
     int update_limits(VectorAttribute* quota,
-            const VectorAttribute* va);
+                      const VectorAttribute* va);
 
+private:
     /**
      *  Extract the limits for the defined quota metrics from a given attribute
      *    @param va the attribute with the limits

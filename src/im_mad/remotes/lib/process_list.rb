@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -79,8 +79,14 @@ module ProcessList
         cpu = {}
 
         pids.each do |pid|
-            cpu[pid] = (proc_jiffies(pid) - cpu_ini[pid]) / cpu_j
-            cpu[pid] = (cpu[pid] * multiplier).round(2)
+            j_end = proc_jiffies(pid)
+
+            if cpu_j > 0 && j_end >= cpu_ini[pid]
+                cpu[pid] = (j_end - cpu_ini[pid]) / cpu_j
+                cpu[pid] = (cpu[pid] * multiplier).round(2)
+            else
+                cpu[pid] = 0.0
+            end
         end
 
         cpu

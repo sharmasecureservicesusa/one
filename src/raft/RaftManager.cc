@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -44,7 +44,7 @@ static void set_timeout(long long ms, struct timespec& timeout)
     timeout.tv_nsec = d.rem * 1000000;
 }
 
-static unsigned int get_zone_servers(std::map<int, std::string>& _s);
+static unsigned int get_zone_servers(map<int, pair<string, string>>& _s);
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
@@ -53,21 +53,21 @@ static unsigned int get_zone_servers(std::map<int, std::string>& _s);
 /* -------------------------------------------------------------------------- */
 
 RaftManager::RaftManager(int id, const VectorAttribute * leader_hook_mad,
-        const VectorAttribute * follower_hook_mad, time_t log_purge,
-        long long bcast, long long elect, time_t xmlrpc,
-        const string& remotes_location)
+                         const VectorAttribute * follower_hook_mad, time_t log_purge,
+                         long long bcast, long long elect, time_t rpc_timeout,
+                         const string& remotes_location)
     : server_id(id)
     , term(0)
     , num_servers(0)
     , reconciling(false)
     , timer_thread()
-    , purge_thread(log_purge, [this](){purge_action();})
-    , commit(0)
+    , purge_thread(log_purge, [this]() {purge_action();})
+, commit(0)
 {
     Nebula& nd    = Nebula::instance();
     LogDB * logdb = nd.get_logdb();
 
-    std::string raft_xml, cmd, arg;
+    std::string raft_xml;
 
     // -------------------------------------------------------------------------
     // Initialize Raft variables:
@@ -123,7 +123,7 @@ RaftManager::RaftManager(int id, const VectorAttribute * leader_hook_mad,
     // -------------------------------------------------------------------------
 
     purge_period_ms   = log_purge * 1000;
-    xmlrpc_timeout_ms = xmlrpc;
+    rpc_timeout_ms = rpc_timeout;
 
     set_timeout(bcast, broadcast_timeout);
     set_timeout(elect, election_timeout);
@@ -138,8 +138,8 @@ RaftManager::RaftManager(int id, const VectorAttribute * leader_hook_mad,
 
     if ( leader_hook_mad != 0 )
     {
-        cmd = leader_hook_mad->vector_value("COMMAND");
-        arg = leader_hook_mad->vector_value("ARGUMENTS");
+        const string& cmd = leader_hook_mad->vector_value("COMMAND");
+        const string& arg = leader_hook_mad->vector_value("ARGUMENTS");
 
         if ( cmd.empty() )
         {
@@ -153,14 +153,14 @@ RaftManager::RaftManager(int id, const VectorAttribute * leader_hook_mad,
         else
         {
             leader_hook = make_unique<ExecuteHook>("RAFT_LEADER_HOOK",
-                            cmd, arg, remotes_location);
+                                                   cmd, arg, remotes_location);
         }
     }
 
     if ( follower_hook_mad != 0 )
     {
-        cmd = follower_hook_mad->vector_value("COMMAND");
-        arg = follower_hook_mad->vector_value("ARGUMENTS");
+        const string& cmd = follower_hook_mad->vector_value("COMMAND");
+        const string& arg = follower_hook_mad->vector_value("ARGUMENTS");
 
         if ( cmd.empty() )
         {
@@ -174,7 +174,7 @@ RaftManager::RaftManager(int id, const VectorAttribute * leader_hook_mad,
         else
         {
             follower_hook = make_unique<ExecuteHook>("RAFT_FOLLOWER_HOOK",
-                                cmd, arg, remotes_location);
+                                                     cmd, arg, remotes_location);
         }
     }
 
@@ -184,7 +184,7 @@ RaftManager::RaftManager(int id, const VectorAttribute * leader_hook_mad,
     }
 
     // timer_thread has short period, start it at the end of the constructor
-    timer_thread.start(timer_period_ms / 1000.0, [this](){timer_action();});
+    timer_thread.start(timer_period_ms / 1000.0, [this]() {timer_action();});
 }
 
 /* -------------------------------------------------------------------------- */
@@ -207,7 +207,7 @@ void RaftManager::finalize()
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-static unsigned int get_zone_servers(std::map<int, std::string>& _serv)
+static unsigned int get_zone_servers(map<int, pair<string, string>>& _serv)
 {
     Nebula& nd       = Nebula::instance();
     ZonePool * zpool = nd.get_zonepool();
@@ -217,11 +217,35 @@ static unsigned int get_zone_servers(std::map<int, std::string>& _serv)
     return zpool->get_zone_servers(zone_id, _serv);
 }
 
-int RaftManager::get_leader_endpoint(std::string& endpoint)
+int RaftManager::get_leader_endpoint(string& endpoint, bool grpc)
 {
     int rc;
 
-    std::lock_guard<mutex> lock(raft_mutex);
+    std::unique_lock<mutex> lock(raft_mutex);
+
+    if ( state == FOLLOWER && leader_id != -1 && servers.find(leader_id) == servers.end() )
+    {
+        int _leader_id     = leader_id;
+        unsigned int _term = term;
+
+        map<int, pair<string, string>> _servers;
+
+        // Catch-up can apply the leader's server entry after follower() refreshed
+        // the cache. Read the zone without holding raft_mutex (zone -> raft order).
+        lock.unlock();
+        unsigned int _num_servers = get_zone_servers(_servers);
+        lock.lock();
+
+        // Members may change while raft_mutex is released, cppcheck doesn't see it
+        // cppcheck-suppress knownConditionTrueFalse
+        if ( state == FOLLOWER && term == _term && leader_id == _leader_id &&
+             servers.find(leader_id) == servers.end() &&
+             _servers.find(leader_id) != _servers.end() )
+        {
+            servers     = std::move(_servers);
+            num_servers = _num_servers;
+        }
+    }
 
     if ( leader_id == -1 )
     {
@@ -237,7 +261,17 @@ int RaftManager::get_leader_endpoint(std::string& endpoint)
         }
         else
         {
-            endpoint = it->second;
+            // Prefer gRPC, fallback to xml-rpc
+            if ( grpc )
+            {
+                endpoint = it->second.second;
+            }
+
+            if ( endpoint.empty() )
+            {
+                endpoint = it->second.first;
+            }
+
             rc = 0;
         }
     }
@@ -248,7 +282,9 @@ int RaftManager::get_leader_endpoint(std::string& endpoint)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-void RaftManager::add_server(int follower_id, const std::string& endpoint)
+void RaftManager::add_server(int follower_id,
+                             const std::string& endpoint_xrpc,
+                             const std::string& endpoint_grpc)
 {
     std::ostringstream oss;
 
@@ -268,7 +304,7 @@ void RaftManager::add_server(int follower_id, const std::string& endpoint)
 
     num_servers++;
 
-    servers.insert(std::make_pair(follower_id, endpoint));
+    servers.insert(std::make_pair(follower_id, std::make_pair(endpoint_xrpc, endpoint_grpc)));
 
     next.insert(std::make_pair(follower_id, log_index + 1));
 
@@ -289,7 +325,6 @@ void RaftManager::add_server(int follower_id, const std::string& endpoint)
 void RaftManager::delete_server(int follower_id)
 {
     std::ostringstream oss;
-    std::map<int, std::string> _servers;
 
     std::lock_guard<mutex> lock(raft_mutex);
 
@@ -334,15 +369,12 @@ void RaftManager::leader()
 
     uint64_t index, _applied, _next_index;
 
-    std::map<int, std::string> _servers;
-
     std::ostringstream oss;
 
     logdb->setup_index(_applied, index);
 
     {
         std::lock_guard<mutex> lock(raft_mutex);
-
 
         if ( state != CANDIDATE )
         {
@@ -414,11 +446,15 @@ void RaftManager::leader()
         frm->start_replica_threads();
     }
 
-    if ( _applied < index )
+    // The zone CA is created by the first leader. It is a replicated write:
+    // it waits for the followers, and for the log to be applied so a CA in
+    // a pending record is seen.
+    std::thread t([this, reconcile = _applied < index, _next_index]
     {
-        std::thread t([this, _next_index] {
-            Nebula& nd = Nebula::instance();
+        Nebula& nd = Nebula::instance();
 
+        if ( reconcile )
+        {
             LogDB * logdb    = nd.get_logdb();
 
             NebulaLog::log("RCM", Log::INFO, "Replicating log to followers");
@@ -430,10 +466,12 @@ void RaftManager::leader()
             std::lock_guard<mutex> lock(raft_mutex);
 
             reconciling = false;
-        });
+        }
 
-        t.detach();
-    }
+        nd.get_pki()->init_default();
+    });
+
+    t.detach();
 
     NebulaLog::log("RCM", Log::INFO, "oned is now the leader of the zone");
 }
@@ -452,6 +490,14 @@ void RaftManager::follower(unsigned int _term)
 
     std::string raft_state_xml;
 
+    std::map<int, std::pair<std::string, std::string>> _servers;
+
+    // Refresh the zone servers (as candidates do). A follower only learns
+    // about servers added after it started when it runs for leader, so a
+    // server added later could become the leader without this follower being
+    // able to resolve its endpoint ("Cannot process request, no leader found")
+    unsigned int _num_servers = get_zone_servers(_servers);
+
     logdb->setup_index(lapplied, lindex);
 
     {
@@ -464,6 +510,9 @@ void RaftManager::follower(unsigned int _term)
 
         replica_manager.stop_replica_threads();
         heartbeat_manager.stop_replica_threads();
+
+        servers     = _servers;
+        num_servers = _num_servers;
 
         state = FOLLOWER;
 
@@ -587,7 +636,7 @@ void RaftManager::replicate_success(int follower_id)
     }
 
     if (db_lindex > replicated_index && state == LEADER &&
-            requests.is_replicable(replicated_index + 1))
+        requests.is_replicable(replicated_index + 1))
     {
         replica_manager.replicate(follower_id);
     }
@@ -707,8 +756,11 @@ void RaftManager::timer_action()
         time_t sec  = last_heartbeat.tv_sec + broadcast_timeout.tv_sec;
         long   nsec = last_heartbeat.tv_nsec + broadcast_timeout.tv_nsec;
 
+        sec  += nsec / 1000000000;
+        nsec %= 1000000000;
+
         if ((sec < the_time.tv_sec) || (sec == the_time.tv_sec &&
-                nsec <= the_time.tv_nsec))
+                                        nsec <= the_time.tv_nsec))
         {
             heartbeat_manager.replicate();
 
@@ -720,11 +772,14 @@ void RaftManager::timer_action()
         time_t sec  = last_heartbeat.tv_sec + election_timeout.tv_sec;
         long   nsec = last_heartbeat.tv_nsec + election_timeout.tv_nsec;
 
+        sec  += nsec / 1000000000;
+        nsec %= 1000000000;
+
         if ((sec < the_time.tv_sec) || (sec == the_time.tv_sec &&
-                nsec <= the_time.tv_nsec))
+                                        nsec <= the_time.tv_nsec))
         {
             NebulaLog::log("RRM", Log::ERROR, "Failed to get heartbeat from "
-                "leader. Starting election proccess");
+                           "leader. Starting election proccess");
 
             state = CANDIDATE;
 
@@ -746,7 +801,6 @@ void RaftManager::timer_action()
 void RaftManager::purge_action()
 {
     static int mark_tics  = 0;
-    ostringstream oss;
 
     Nebula& nd = Nebula::instance();
 
@@ -760,7 +814,7 @@ void RaftManager::purge_action()
     // Thread heartbeat
     if ( (mark_tics * purge_period_ms) >= 600000 )
     {
-        NebulaLog::log("RCM",Log::INFO,"--Mark--");
+        NebulaLog::log("RCM", Log::INFO, "--Mark--");
         mark_tics = 0;
     }
 
@@ -774,7 +828,7 @@ void RaftManager::purge_action()
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
-/* XML-RPC interface to talk to followers                                     */
+/* RPC interface to talk to followers                                         */
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
@@ -784,7 +838,7 @@ void RaftManager::request_vote()
     uint64_t lindex;
     int _server_id;
 
-    std::map<int, std::string> _servers;
+    map<int, pair<string, string>> _servers;
 
     std::ostringstream oss;
 
@@ -855,7 +909,7 @@ void RaftManager::request_vote()
                 continue;
             }
 
-            rc = xmlrpc_request_vote(id, lindex, lterm, success, fterm, error);
+            rc = rpc_request_vote(id, lindex, lterm, success, fterm, error);
 
             if ( rc == -1 )
             {
@@ -881,7 +935,7 @@ void RaftManager::request_vote()
                     return;
                 }
             }
-            else if ( success == true )
+            else // success == true
             {
                 granted_votes++;
 
@@ -928,7 +982,7 @@ void RaftManager::request_vote()
         logdb->update_raft_state(raft_state_name, raft_state_xml);
 
         ms = one_util::random<float>(0, 1) * (election_timeout.tv_sec * 1000
-            + election_timeout.tv_nsec / 1000000);
+                                              + election_timeout.tv_nsec / 1000000);
 
         oss.str("");
 
@@ -945,19 +999,14 @@ void RaftManager::request_vote()
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int RaftManager::xmlrpc_replicate_log(int follower_id, LogDBRecord * lr,
-        bool& success, unsigned int& fterm, std::string& error)
+int RaftManager::rpc_replicate_log(int follower_id, LogDBRecord * lr,
+                                   bool& success, unsigned int& fterm, std::string& error)
 {
     int _server_id;
     uint64_t _commit;
     unsigned int _term;
-    std::string xmlrpc_secret;
-
-    static const std::string replica_method = "one.zone.replicate";
 
     std::string follower_edp;
-
-    int xml_rc = 0;
 
     {
         std::lock_guard<mutex> lock(raft_mutex);
@@ -971,59 +1020,28 @@ int RaftManager::xmlrpc_replicate_log(int follower_id, LogDBRecord * lr,
             return -1;
         }
 
-        follower_edp = it->second;
+        const auto& [xrpc, grpc] = it->second;
+
+        follower_edp = grpc.empty() ? xrpc : grpc;
 
         _commit    = commit;
         _term      = term;
         _server_id = server_id;
     }
 
-    // -------------------------------------------------------------------------
-    // Get parameters to call append entries on follower
-    // -------------------------------------------------------------------------
-    xmlrpc_c::value result;
-    xmlrpc_c::paramList replica_params;
+    Client::replicate_params params;
+    params.leader_id     = _server_id;
+    params.leader_commit = _commit;
+    params.leader_term   = _term;
+    params.index         = lr->index;
+    params.term          = lr->term;
+    params.prev_index    = lr->prev_index;
+    params.prev_term     = lr->prev_term;
+    params.fed_index     = lr->fed_index;
 
-    if ( Client::read_oneauth(xmlrpc_secret, error) == -1 )
-    {
-        return -1;
-    }
+    int rc = Client::replicate(follower_edp, params, lr->sql, rpc_timeout_ms, success, fterm, error);
 
-    replica_params.add(xmlrpc_c::value_string(xmlrpc_secret));
-    replica_params.add(xmlrpc_c::value_int(_server_id));
-    replica_params.add(xmlrpc_c::value_i8(_commit));
-    replica_params.add(xmlrpc_c::value_int(_term));
-    replica_params.add(xmlrpc_c::value_i8(lr->index));
-    replica_params.add(xmlrpc_c::value_int(lr->term));
-    replica_params.add(xmlrpc_c::value_i8(lr->prev_index));
-    replica_params.add(xmlrpc_c::value_int(lr->prev_term));
-    replica_params.add(xmlrpc_c::value_i8(lr->fed_index));
-    replica_params.add(xmlrpc_c::value_string(lr->sql));
-
-    // -------------------------------------------------------------------------
-    // Do the XML-RPC call
-    // -------------------------------------------------------------------------
-    xml_rc = Client::call(follower_edp, replica_method, replica_params,
-            xmlrpc_timeout_ms, &result, error);
-
-    if ( xml_rc == 0 )
-    {
-        vector<xmlrpc_c::value> values;
-
-        values  = xmlrpc_c::value_array(result).vectorValueValue();
-        success = xmlrpc_c::value_boolean(values[0]);
-
-        if ( success ) //values[2] = error code (string)
-        {
-            fterm = xmlrpc_c::value_int(values[1]);
-        }
-        else
-        {
-            error = xmlrpc_c::value_string(values[1]);
-            fterm = xmlrpc_c::value_int(values[3]);
-        }
-    }
-    else
+    if ( rc != 0 )
     {
         std::ostringstream ess;
 
@@ -1033,25 +1051,20 @@ int RaftManager::xmlrpc_replicate_log(int follower_id, LogDBRecord * lr,
         error = ess.str();
     }
 
-    return xml_rc;
+    return rc;
 }
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int RaftManager::xmlrpc_request_vote(int follower_id, uint64_t lindex,
-        unsigned int lterm, bool& success, unsigned int& fterm,
-        std::string& error)
+int RaftManager::rpc_request_vote(int follower_id, uint64_t lindex, unsigned int lterm,
+                                  bool& success, unsigned int& fterm,
+                                  std::string& error)
 {
     int _server_id;
     unsigned int _term;
-    std::string xmlrpc_secret;
-
-    static const std::string replica_method = "one.zone.voterequest";
 
     std::string follower_edp;
-
-    int xml_rc = 0;
 
     {
         std::lock_guard<mutex> lock(raft_mutex);
@@ -1065,53 +1078,18 @@ int RaftManager::xmlrpc_request_vote(int follower_id, uint64_t lindex,
             return -1;
         }
 
-        follower_edp = it->second;
+        const auto& [xrpc, grpc] = it->second;
+
+        follower_edp = grpc.empty() ? xrpc : grpc;
 
         _term      = term;
         _server_id = server_id;
     }
 
-    // -------------------------------------------------------------------------
-    // Get parameters to call append entries on follower
-    // -------------------------------------------------------------------------
-    xmlrpc_c::value result;
-    xmlrpc_c::paramList replica_params;
+    int rc = Client::vote_request(follower_edp, _term, _server_id, lindex, lterm,
+                                  rpc_timeout_ms, success, fterm, error);
 
-    if ( Client::read_oneauth(xmlrpc_secret, error) == -1 )
-    {
-        return -1;
-    }
-
-    replica_params.add(xmlrpc_c::value_string(xmlrpc_secret));
-    replica_params.add(xmlrpc_c::value_int(_term));
-    replica_params.add(xmlrpc_c::value_int(_server_id));
-    replica_params.add(xmlrpc_c::value_i8(lindex));
-    replica_params.add(xmlrpc_c::value_int(lterm));
-
-    // -------------------------------------------------------------------------
-    // Do the XML-RPC call
-    // -------------------------------------------------------------------------
-    xml_rc = Client::call(follower_edp, replica_method, replica_params,
-        xmlrpc_timeout_ms, &result, error);
-
-    if ( xml_rc == 0 )
-    {
-        vector<xmlrpc_c::value> values;
-
-        values  = xmlrpc_c::value_array(result).vectorValueValue();
-        success = xmlrpc_c::value_boolean(values[0]);
-
-        if ( success ) //values[2] = error code (string)
-        {
-            fterm = xmlrpc_c::value_int(values[1]);
-        }
-        else
-        {
-            error = xmlrpc_c::value_string(values[1]);
-            fterm = xmlrpc_c::value_int(values[3]);
-        }
-    }
-    else
+    if ( rc != 0 )
     {
         std::ostringstream ess;
 
@@ -1121,7 +1099,7 @@ int RaftManager::xmlrpc_request_vote(int follower_id, uint64_t lindex,
         error = ess.str();
     }
 
-    return xml_rc;
+    return rc;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1137,6 +1115,8 @@ std::string& RaftManager::to_xml(std::string& raft_xml)
     std::ostringstream oss;
 
     logdb->get_last_record_index(lindex, lterm);
+
+    uint64_t findex = nd.is_federation_enabled() ? logdb->last_federated() : UINT64_MAX;
 
     std::lock_guard<mutex> lock(raft_mutex);
 
@@ -1160,7 +1140,7 @@ std::string& RaftManager::to_xml(std::string& raft_xml)
 
     if ( nd.is_federation_enabled() )
     {
-        oss << "<FEDLOG_INDEX>" << logdb->last_federated() << "</FEDLOG_INDEX>";
+        oss << "<FEDLOG_INDEX>" << findex << "</FEDLOG_INDEX>";
     }
     else
     {

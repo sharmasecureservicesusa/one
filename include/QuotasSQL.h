@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -63,7 +63,7 @@ public:
      *    @param db pointer to the db
      *    @return 0 on success
      */
-    int drop(SqlDB * db);
+    int drop(SqlDB * db) override;
 
 protected:
 
@@ -71,11 +71,11 @@ protected:
               const char * net_xpath,
               const char * img_xpath,
               const char * vm_xpath):
-                Quotas(ds_xpath, net_xpath, img_xpath, vm_xpath, false),
-                ObjectSQL(),
-                oid(-1){};
+        Quotas(ds_xpath, net_xpath, img_xpath, vm_xpath, false),
+        ObjectSQL(),
+        oid(-1) {};
 
-    virtual ~QuotasSQL(){};
+    ~QuotasSQL() override = default;
 
     virtual const char * table() const = 0;
 
@@ -96,14 +96,14 @@ private:
      *    @param db pointer to the db
      *    @return 0 on success
      */
-    int select(SqlDB * db);
+    int select(SqlDB * db) override;
 
     /**
      *  Writes the Quotas in the database.
      *    @param db pointer to the db
      *    @return 0 on success
      */
-    int insert(SqlDB *db, std::string& error_str)
+    int insert(SqlDB *db, std::string& error_str) override
     {
         return insert_replace(db, false, error_str);
     };
@@ -113,7 +113,7 @@ private:
      *    @param db pointer to the db
      *    @return 0 on success
      */
-    int update(SqlDB *db)
+    int update(SqlDB *db) override
     {
         std::string error_str;
         return insert_replace(db, true, error_str);
@@ -153,12 +153,10 @@ class GroupQuotas : public QuotasSQL
 {
 public:
     GroupQuotas():QuotasSQL(
-            "/QUOTAS/DATASTORE_QUOTA",
-            "/QUOTAS/NETWORK_QUOTA",
-            "/QUOTAS/IMAGE_QUOTA",
-            "/QUOTAS/VM_QUOTA"){};
-
-    virtual ~GroupQuotas(){};
+                "/QUOTAS/DATASTORE_QUOTA",
+                "/QUOTAS/NETWORK_QUOTA",
+                "/QUOTAS/IMAGE_QUOTA",
+                "/QUOTAS/VM_QUOTA") {};
 
     /**
      *  Bootstraps the database table for group quotas
@@ -173,17 +171,17 @@ public:
 
 protected:
 
-    const char * table() const
+    const char * table() const override
     {
         return one_db::group_quotas_db_table;
     };
 
-    const char * table_names() const
+    const char * table_names() const override
     {
         return one_db::group_quotas_db_names;
     };
 
-    const char * table_oid_column() const
+    const char * table_oid_column() const override
     {
         return one_db::group_quotas_db_oid_column;
     };
@@ -201,10 +199,10 @@ class UserQuotas : public QuotasSQL
 {
 public:
     UserQuotas():QuotasSQL(
-            "/QUOTAS/DATASTORE_QUOTA",
-            "/QUOTAS/NETWORK_QUOTA",
-            "/QUOTAS/IMAGE_QUOTA",
-            "/QUOTAS/VM_QUOTA"){};
+                "/QUOTAS/DATASTORE_QUOTA",
+                "/QUOTAS/NETWORK_QUOTA",
+                "/QUOTAS/IMAGE_QUOTA",
+                "/QUOTAS/VM_QUOTA") {};
 
     /**
      *  Bootstraps the database table for user quotas
@@ -219,17 +217,17 @@ public:
 
 protected:
 
-    const char * table() const
+    const char * table() const override
     {
         return one_db::user_quotas_db_table;
     };
 
-    const char * table_names() const
+    const char * table_names() const override
     {
         return one_db::user_quotas_db_names;
     };
 
-    const char * table_oid_column() const
+    const char * table_oid_column() const override
     {
         return one_db::user_quotas_db_oid_column;
     };

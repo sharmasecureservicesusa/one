@@ -1,40 +1,42 @@
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
-/*                                                                            */
-/* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
-/* not use this file except in compliance with the License. You may obtain    */
-/* a copy of the License at                                                   */
-/*                                                                            */
-/* http://www.apache.org/licenses/LICENSE-2.0                                 */
-/*                                                                            */
-/* Unless required by applicable law or agreed to in writing, software        */
-/* distributed under the License is distributed on an "AS IS" BASIS,          */
-/* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.   */
-/* See the License for the specific language governing permissions and        */
-/* limitations under the License.                                             */
-/* -------------------------------------------------------------------------- */
+/* ------------------------------------------------------------------------- *
+ * Copyright 2002-2026, OpenNebula Project, OpenNebula Systems               *
+ *                                                                           *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may   *
+ * not use this file except in compliance with the License. You may obtain   *
+ * a copy of the License at                                                  *
+ *                                                                           *
+ * http://www.apache.org/licenses/LICENSE-2.0                                *
+ *                                                                           *
+ * Unless required by applicable law or agreed to in writing, software       *
+ * distributed under the License is distributed on an "AS IS" BASIS,         *
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  *
+ * See the License for the specific language governing permissions and       *
+ * limitations under the License.                                            *
+ * ------------------------------------------------------------------------- */
 
 const {
   from: { resource, postBody, query },
-  httpMethod: { GET, POST, PUT, DELETE }
-} = require('../defaults');
+  httpMethod: { GET, POST, PUT, DELETE },
+} = require('../defaults')
 
-const IMAGE_ALLOCATE = 'image.allocate';
-const IMAGE_CLONE = 'image.clone';
-const IMAGE_DELETE = 'image.delete';
-const IMAGE_ENABLE = 'image.enable';
-const IMAGE_PERSISTENT = 'image.persistent';
-const IMAGE_CHTYPE = 'image.chtype';
-const IMAGE_UPDATE = 'image.update';
-const IMAGE_CHMOD = 'image.chmod';
-const IMAGE_CHOWN = 'image.chown';
-const IMAGE_RENAME = 'image.rename';
-const IMAGE_SNAPDEL = 'image.snapshotdelete';
-const IMAGE_SNAPREV = 'image.snapshotrevert';
-const IMAGE_SNAPFLAT = 'image.snapshotflatten';
-const IMAGE_INFO = 'image.info';
-const IMAGE_LOCK = 'image.lock';
-const IMAGE_UNLOCK = 'image.unlock';
-const IMAGE_POOL_INFO = 'imagepool.info';
+const IMAGE_ALLOCATE = 'image.allocate'
+const IMAGE_CLONE = 'image.clone'
+const IMAGE_DELETE = 'image.delete'
+const IMAGE_ENABLE = 'image.enable'
+const IMAGE_PERSISTENT = 'image.persistent'
+const IMAGE_CHTYPE = 'image.chtype'
+const IMAGE_UPDATE = 'image.update'
+const IMAGE_CHMOD = 'image.chmod'
+const IMAGE_CHOWN = 'image.chown'
+const IMAGE_RENAME = 'image.rename'
+const IMAGE_SNAPDEL = 'image.snapshotdelete'
+const IMAGE_SNAPREV = 'image.snapshotrevert'
+const IMAGE_SNAPFLAT = 'image.snapshotflatten'
+const IMAGE_INFO = 'image.info'
+const IMAGE_LOCK = 'image.lock'
+const IMAGE_UNLOCK = 'image.unlock'
+const IMAGE_RESTORE = 'image.restore'
+const IMAGE_POOL_INFO = 'imagepool.info'
 
 const Actions = {
   IMAGE_ALLOCATE,
@@ -53,8 +55,9 @@ const Actions = {
   IMAGE_INFO,
   IMAGE_LOCK,
   IMAGE_UNLOCK,
-  IMAGE_POOL_INFO
-};
+  IMAGE_RESTORE,
+  IMAGE_POOL_INFO,
+}
 
 module.exports = {
   Actions,
@@ -65,17 +68,17 @@ module.exports = {
       params: {
         template: {
           from: postBody,
-          default: ''
+          default: '',
         },
         datastore: {
           from: postBody,
-          default: 0
+          default: 0,
         },
         capacity: {
           from: postBody,
-          default: false
-        }
-      }
+          default: false,
+        },
+      },
     },
     [IMAGE_CLONE]: {
       // inspected
@@ -83,17 +86,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         name: {
           from: postBody,
-          default: ''
+          default: '',
         },
         datastore: {
           from: postBody,
-          default: -1
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [IMAGE_DELETE]: {
       // inspected
@@ -101,9 +104,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
-        }
-      }
+          default: -1,
+        },
+        force: {
+          from: postBody,
+          default: false,
+        },
+      },
     },
     [IMAGE_ENABLE]: {
       // inspected
@@ -111,13 +118,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         enable: {
           from: postBody,
-          default: true
-        }
-      }
+          default: true,
+        },
+      },
     },
     [IMAGE_PERSISTENT]: {
       // inspected
@@ -125,13 +132,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         persistent: {
           from: postBody,
-          default: true
-        }
-      }
+          default: true,
+        },
+      },
     },
     [IMAGE_CHTYPE]: {
       // inspected
@@ -139,13 +146,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         type: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [IMAGE_UPDATE]: {
       // inspected
@@ -153,17 +160,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         template: {
           from: postBody,
-          default: ''
+          default: '',
         },
         replace: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [IMAGE_CHMOD]: {
       // inspected
@@ -171,45 +178,45 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
-        user_use: {
+        ownerUse: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        user_manage: {
+        ownerManage: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        user_admin: {
+        ownerAdmin: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        group_use: {
+        groupUse: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        group_manage: {
+        groupManage: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        group_admin: {
+        groupAdmin: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        other_use: {
+        otherUse: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        other_manage: {
+        otherManage: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        other_admin: {
+        otherAdmin: {
           from: postBody,
-          default: -1
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [IMAGE_CHOWN]: {
       // inspected
@@ -217,17 +224,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         user: {
           from: postBody,
-          default: -1
+          default: -1,
         },
         group: {
           from: postBody,
-          default: -1
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [IMAGE_RENAME]: {
       // inspected
@@ -235,13 +242,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         name: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [IMAGE_SNAPDEL]: {
       // inspected
@@ -249,13 +256,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         snapshot: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [IMAGE_SNAPREV]: {
       // inspected
@@ -263,13 +270,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         snapshot: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [IMAGE_SNAPFLAT]: {
       // inspected
@@ -277,13 +284,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         snapshot: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [IMAGE_INFO]: {
       // inspected
@@ -291,13 +298,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         decrypt: {
           from: query,
-          default: false
-        }
-      }
+          default: false,
+        },
+      },
     },
     [IMAGE_LOCK]: {
       // inspected
@@ -305,13 +312,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         lock: {
           from: postBody,
-          default: 4
-        }
-      }
+          default: 4,
+        },
+      },
     },
     [IMAGE_UNLOCK]: {
       // inspected
@@ -319,9 +326,27 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
-        }
-      }
+          default: -1,
+        },
+      },
+    },
+    [IMAGE_RESTORE]: {
+      // inspected
+      httpMethod: POST,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        datastore: {
+          from: postBody,
+          default: -1,
+        },
+        options: {
+          from: postBody,
+          default: '',
+        },
+      },
     },
     [IMAGE_POOL_INFO]: {
       // inspected
@@ -329,17 +354,21 @@ module.exports = {
       params: {
         filter: {
           from: query,
-          default: -1
+          default: -2,
         },
         start: {
           from: query,
-          default: -1
+          default: -1,
         },
         end: {
           from: query,
-          default: -1
-        }
-      }
-    }
-  }
-};
+          default: -1,
+        },
+        zone: {
+          from: query,
+          default: 0,
+        },
+      },
+    },
+  },
+}

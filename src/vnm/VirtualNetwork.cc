@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -15,22 +15,124 @@
 /* -------------------------------------------------------------------------- */
 
 #include "VirtualMachineNic.h"
+#include "VirtualMachineTemplate.h"
 #include "VirtualNetwork.h"
 #include "VirtualNetworkPool.h"
 #include "VirtualNetworkTemplate.h"
 #include "AddressRange.h"
 #include "PoolObjectAuth.h"
+#include "LifeCycleManager.h"
 
 #include "NebulaLog.h"
-
-#include "AuthManager.h"
-#include "ClusterPool.h"
-
 #include "NebulaUtil.h"
-
 #include "Nebula.h"
 
+#include <arpa/inet.h>
+#include <algorithm>
+#include <regex>
+
 using namespace std;
+
+namespace
+{
+const set<string> MIRROR_ATTRIBUTES = {
+    "MIRROR_ID",
+    "NAME",
+    "PORTS",
+    "VLANS",
+    "DIRECTION",
+    "TYPE",
+    "DESCRIPTION",
+    "OUTPUT_VLAN",
+    "REMOTE_IP",
+    "LOCAL_IP",
+    "ERSPAN_TYPE",
+    "ERSPAN_KEY",
+    "ERSPAN_INDEX",
+    "ERSPAN_HWID"
+};
+
+int parse_mirror_list(const string& value, int minimum, int maximum,
+                      set<int>& result, string& error)
+{
+    result.clear();
+
+    if (value.empty())
+    {
+        return 0;
+    }
+
+    for (const auto& raw : one_util::split(value, ',', false))
+    {
+        const string item = one_util::trim(raw);
+        int number;
+
+        if (!one_util::str_cast(item, number) ||
+            number < minimum || number > maximum)
+        {
+            error = "Invalid list member '" + item + "'";
+            return -1;
+        }
+
+        result.insert(number);
+    }
+
+    return 0;
+}
+
+int parse_mirror_ports(const string& value, set<pair<int, int>>& result,
+                       string& error)
+{
+    result.clear();
+
+    if (value.empty())
+    {
+        return 0;
+    }
+
+    for (const auto& raw : one_util::split(value, ',', false))
+    {
+        int vm_id;
+        int nic_id;
+
+        const string item    = one_util::trim(raw);
+        const auto separator = item.find(':');
+
+        if (separator == string::npos ||
+            !one_util::str_cast(item.substr(0, separator), vm_id) ||
+            !one_util::str_cast(item.substr(separator + 1), nic_id) ||
+            vm_id < 0 || nic_id < 0)
+        {
+            error = "Invalid mirror port '" + item + "', expected VM_ID:NIC_ID";
+            return -1;
+        }
+
+        result.emplace(vm_id, nic_id);
+    }
+
+    return 0;
+}
+
+string join_mirror_ports(const set<pair<int, int>>& ports)
+{
+    ostringstream oss;
+    const char * separator = "";
+
+    for (const auto& port : ports)
+    {
+        oss << separator << port.first << ':' << port.second;
+        separator = ",";
+    }
+
+    return oss.str();
+}
+
+bool valid_ipv4(const string& address)
+{
+    in_addr parsed;
+    return inet_pton(AF_INET, address.c_str(), &parsed) == 1;
+}
+}
 
 /* ************************************************************************** */
 /* Virtual Network :: Constructor/Destructor                                  */
@@ -42,19 +144,28 @@ VirtualNetwork::VirtualNetwork(int                      _uid,
                                const string&            _gname,
                                int                      _umask,
                                int                      _pvid,
+                               int                      _template_id,
                                const set<int>           &_cluster_ids,
                                unique_ptr<VirtualNetworkTemplate> _vn_template):
-            PoolObjectSQL(-1,NET,"",_uid,_gid,_uname,_gname,one_db::vn_table),
-            Clusterable(_cluster_ids),
-            bridge(""),
-            vlan_id_automatic(false),
-            outer_vlan_id_automatic(false),
-            parent_vid(_pvid),
-            vrouters("VROUTERS")
+    PoolObjectSQL(-1, NET, "", _uid, _gid, _uname, _gname, one_db::vn_table),
+    Clusterable(_cluster_ids),
+    state(LOCK_CREATE),
+    prev_state(INIT),
+    bridge(""),
+    vlan_id_automatic(false),
+    outer_vlan_id_automatic(false),
+    parent_vid(_pvid),
+    template_id(_template_id),
+    ar_pool(-1),
+    vrouters("VROUTERS"),
+    updated("UPDATED_VMS"),
+    outdated("OUTDATED_VMS"),
+    updating("UPDATING_VMS"),
+    error("ERROR_VMS")
 {
     if (_vn_template)
     {
-        obj_template = move(_vn_template);
+        obj_template = std::move(_vn_template);
     }
     else
     {
@@ -62,6 +173,12 @@ VirtualNetwork::VirtualNetwork(int                      _uid,
     }
 
     set_umask(_umask);
+
+    //-------------------- Init search xpath routes ---------------------------
+    ObjectXML::paths = {
+        "/VNET/TEMPLATE/",
+        "/VNET/"
+    };
 };
 
 /* -------------------------------------------------------------------------- */
@@ -82,15 +199,15 @@ void VirtualNetwork::get_permissions(PoolObjectAuth& auths)
 /* -------------------------------------------------------------------------- */
 
 void VirtualNetwork::parse_vlan_id(const char * id_name, const char * auto_name,
-        string& id, bool& auto_id)
+                                   string& id, bool& auto_id)
 {
-    string vis;
+    int int_id;
 
-    if ( PoolObjectSQL::get_template_attribute(id_name, vis) && !vis.empty() )
+    if ( PoolObjectSQL::get_template_attribute(id_name, int_id))
     {
-        erase_template_attribute(id_name, id);
+        id = to_string(int_id);
 
-        add_template_attribute(id_name, id);
+        replace_template_attribute(id_name, id);
 
         remove_template_attribute(auto_name);
 
@@ -102,6 +219,67 @@ void VirtualNetwork::parse_vlan_id(const char * id_name, const char * auto_name,
     }
 }
 
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+void VirtualNetwork::check_vlan_consistency() const
+{
+    int vlan;
+    string trunks;
+
+    if (!one_util::str_cast(vlan_id, vlan) ||
+        !obj_template->get("VLAN_TAGGED_ID", trunks))
+    {
+        return;
+    }
+
+    bool includes_vlan = false;
+
+    for (const auto& trunk : one_util::split(trunks, ','))
+    {
+        auto range = one_util::split(trunk, '-', false);
+
+        int first;
+        int last;
+
+        if (!one_util::str_cast(one_util::trim(range[0]), first))
+        {
+            return;
+        }
+
+        if (range.size() == 1)
+        {
+            last = first;
+        }
+        else if (range.size() != 2 ||
+                 !one_util::str_cast(one_util::trim(range[1]), last))
+        {
+            return;
+        }
+
+        if (first > last)
+        {
+            swap(first, last);
+        }
+
+        if (vlan >= first && vlan <= last)
+        {
+            includes_vlan = true;
+        }
+    }
+
+    if (includes_vlan)
+    {
+        ostringstream oss;
+
+        oss << "Virtual Network " << oid << " has access VLAN_ID " << vlan_id
+            << " included in VLAN_TAGGED_ID. The access VLAN cannot also be "
+            << "a tagged trunk VLAN.";
+
+        NebulaLog::log("VNM", Log::WARNING, oss);
+    }
+}
+
 //-------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------
 /*
@@ -110,14 +288,12 @@ LIST OF MANDATORY ARGUMENTS FOR NETWORK DEFINITION
 +----------------+---------+--------+--------------------------+----------------+
 |    Driver      | PHYDEV  | BRIDGE |         VLAN_ID          |      OTHER     |
 +----------------+---------+--------+--------------------------+----------------+
-| vcenter        | no      | yes    | no                       | VCENTER_NET_REF|
 | dummy          | no      | yes    | no                       |                |
 | bridge         | no      | no     | no                       |                |
-| ebtables       | no      | no     | no                       |                |
 | fw             | no      | no     | no                       |                |
 | 802.1q         | yes     | no     | yes or AUTOMATIC         |                |
 | vxlan          | yes     | no     | yes or AUTOMATIC         |                |
-| ovswitch       | no      | no     | yes or AUTOMATIC         |                |
+| ovswitch       | no      | no     | no                       |                |
 | ovswitch_vxlan | yes     | no     | OUTER or AUTOMATIC_OUTER |                |
 +----------------+---------+--------+--------------------------+----------------+
 */
@@ -146,9 +322,7 @@ int VirtualNetwork::parse_phydev_vlans(const Template* tmpl, const string& vn_ma
             check_outer  = true;
 
         case VirtualNetwork::BRIDGE:
-        case VirtualNetwork::VCENTER:
         case VirtualNetwork::OVSWITCH:
-        case VirtualNetwork::EBTABLES:
         case VirtualNetwork::FW:
             break;
 
@@ -189,16 +363,13 @@ int VirtualNetwork::parse_phydev_vlans(const Template* tmpl, const string& vn_ma
 
 int VirtualNetwork::insert(SqlDB * db, string& error_str)
 {
-    vector<VectorAttribute *> ars;
-    ostringstream       ose;
-
-    string sg_str, vis;
+    string sg_str;
 
     string value;
     string name;
     string prefix;
 
-    int rc, num_ars;
+    int rc;
 
     ostringstream oss;
 
@@ -206,15 +377,9 @@ int VirtualNetwork::insert(SqlDB * db, string& error_str)
     // Set a name if the VN has not got one (and is created via template)
     // ------------------------------------------------------------------------
 
-    obj_template->get("TEMPLATE_ID", value);
     obj_template->erase("TEMPLATE_ID");
 
-    if (!value.empty())
-    {
-        obj_template->add("TEMPLATE_ID", value);
-    }
-
-    obj_template->get("NAME",name);
+    obj_template->get("NAME", name);
     obj_template->erase("NAME");
 
     obj_template->get("TEMPLATE_NAME", prefix);
@@ -234,7 +399,7 @@ int VirtualNetwork::insert(SqlDB * db, string& error_str)
 
     if ( !PoolObjectSQL::name_is_valid(name, error_str) )
     {
-        goto error_name;
+        goto error_common;
     }
 
     this->name = name;
@@ -264,12 +429,23 @@ int VirtualNetwork::insert(SqlDB * db, string& error_str)
 
     add_template_attribute("PHYDEV", phydev);
 
-    erase_template_attribute("BRIDGE",bridge);
+    erase_template_attribute("BRIDGE", bridge);
+
+    if (one_util::icasecmp(bridge, "switchdev"))
+    {
+        if (vn_mad != "ovswitch")
+        {
+            error_str = "BRIDGE=switchdev requires ovswitch";
+            goto error_common;
+        }
+
+        bridge = "switchdev";
+    }
 
     parse_vlan_id("VLAN_ID", "AUTOMATIC_VLAN_ID", vlan_id, vlan_id_automatic);
 
     parse_vlan_id("OUTER_VLAN_ID", "AUTOMATIC_OUTER_VLAN_ID", outer_vlan_id,
-            outer_vlan_id_automatic);
+                  outer_vlan_id_automatic);
 
     // -------------------------------------------------------------------------
     // Check consistency for PHYDEV, BRIDGE and VLAN_IDs based on the driver
@@ -283,9 +459,9 @@ int VirtualNetwork::insert(SqlDB * db, string& error_str)
         goto error_parse;
     }
 
-    erase_template_attribute("BRIDGE_TYPE", bridge_type);
+    erase_template_attribute("BRIDGE_TYPE", value);
 
-    rc = parse_bridge_type(vn_mad, error_str);
+    rc = parse_bridge_type(vn_mad, value, error_str);
 
     if (rc != 0)
     {
@@ -296,7 +472,7 @@ int VirtualNetwork::insert(SqlDB * db, string& error_str)
 
     if (bridge.empty() && bridge_type != "none")
     {
-        ostringstream oss;
+        oss.str("");
 
         oss << "onebr";
 
@@ -315,18 +491,13 @@ int VirtualNetwork::insert(SqlDB * db, string& error_str)
     add_template_attribute("BRIDGE", bridge);
 
     //--------------------------------------------------------------------------
-    // Get the Address Ranges
+    // Validate internal Address Ranges. All ranges are parsed and added after
+    // the vnet_create action completes.
     //--------------------------------------------------------------------------
 
-    num_ars = remove_template_attribute("AR", ars);
-    rc      = add_var(ars, error_str);
+    ar_pool.set_vnet_id(oid);
 
-    for (int i=0; i < num_ars; i++)
-    {
-        delete ars[i];
-    }
-
-    if ( rc != 0)
+    if (parse_ars(true, error_str) != 0)
     {
         goto error_ar;
     }
@@ -380,6 +551,8 @@ error_parse:
 error_db:
 error_ar:
 error_common:
+    ar_pool.release_mac_ids();
+
     NebulaLog::log("VNM", Log::ERROR, error_str);
     return -1;
 }
@@ -387,10 +560,12 @@ error_common:
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int VirtualNetwork::post_update_template(string& error)
+int VirtualNetwork::post_update_template(string& error, Template *_old_tmpl)
 {
-    string new_bridge;
+    string new_bridge, new_br_type, new_vn_mad;
     string sg_str;
+
+    remove_template_attribute("TEMPLATE_ID");
 
     /* ---------------------------------------------------------------------- */
     /* Update Configuration Attributes (class & template)                     */
@@ -398,11 +573,64 @@ int VirtualNetwork::post_update_template(string& error)
     /*  - PHYDEV                                                              */
     /*  - VLAN_ID                                                             */
     /*  - BRIDGE                                                              */
+    /*  - BRIDGE_TYPE                                                         */
     /*  - SECURITY_GROUPS                                                     */
     /* ---------------------------------------------------------------------- */
-    erase_template_attribute("VN_MAD", vn_mad);
+    erase_template_attribute("VN_MAD", new_vn_mad);
+
+    if (new_vn_mad.empty())
+    {
+        add_template_attribute("VN_MAD", vn_mad);
+        error = "No VN_MAD in template for Virtual Network.";
+
+        return -1;
+    }
+
+    erase_template_attribute("BRIDGE", new_bridge);
+
+    if (new_bridge.empty())
+    {
+        new_bridge = bridge;
+    }
+
+    if (one_util::icasecmp(new_bridge, "switchdev"))
+    {
+        if (new_vn_mad != "ovswitch")
+        {
+            add_template_attribute("VN_MAD", vn_mad);
+            error = "BRIDGE=switchdev requires ovswitch";
+
+            return -1;
+        }
+
+        new_bridge = "switchdev";
+    }
+
+    erase_template_attribute("BRIDGE_TYPE", new_br_type);
+
+    if (new_vn_mad != vn_mad)
+    {
+        if (new_br_type == bridge_type)
+        {
+           new_br_type = "";
+        }
+    }
+
+    auto rc = parse_bridge_type(new_vn_mad, new_br_type, error);
+
+    if (rc != 0)
+    {
+        add_template_attribute("VN_MAD", vn_mad);
+        add_template_attribute("BRIDGE_TYPE", bridge_type);
+
+        return rc;
+    }
+
+    vn_mad = new_vn_mad;
 
     add_template_attribute("VN_MAD", vn_mad);
+
+    add_template_attribute("BRIDGE_TYPE", bridge_type);
 
     erase_template_attribute("PHYDEV", phydev);
 
@@ -432,12 +660,7 @@ int VirtualNetwork::post_update_template(string& error)
         remove_template_attribute("OUTER_VLAN_ID");
     }
 
-    erase_template_attribute("BRIDGE",new_bridge);
-
-    if (!new_bridge.empty())
-    {
-        bridge = new_bridge;
-    }
+    bridge = new_bridge;
 
     add_template_attribute("BRIDGE", bridge);
 
@@ -447,7 +670,112 @@ int VirtualNetwork::post_update_template(string& error)
 
     one_util::split_unique(sg_str, ',', security_groups);
 
+    obj_template->replace("SECURITY_GROUPS", one_util::join(security_groups, ','));
+
+    check_vlan_consistency();
+
+    if (obj_template->get("VNET_UPDATE"))
+    {
+        commit(false);
+
+        if (state == VirtualNetwork::UPDATE_FAILURE)
+        {
+            set_state(VirtualNetwork::READY);
+        }
+
+        Nebula::instance().get_lcm()->trigger_updatevnet(get_oid());
+    }
+
     return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+void VirtualNetwork::set_updated_attributes(Template* new_tmpl, bool removed)
+{
+    static const set<string> UPDATE_ATTRIBUTES =
+    {
+        "PHYDEV",
+        "MTU",
+        "VLAN_ID",
+        "QINQ_TYPE",
+        "CVLANS",
+        "VLAN_TAGGED_ID",
+        "OUTER_VLAN_ID",
+        "INBOUND_AVG_BW",
+        "INBOUND_PEAK_BW",
+        "INBOUND_PEAK_KB",
+        "OUTBOUND_AVG_BW",
+        "OUTBOUND_PEAK_BW",
+        "OUTBOUND_PEAK_KB",
+        //SRIOV
+        "SPOOFCHK",
+        "TRUST"
+    };
+
+    // Adds list of updated values to "VNET_UPDATE" attribute in the
+    // form attribute_name=attribute_old_value
+    VectorAttribute* update_attr = new VectorAttribute("VNET_UPDATE");
+
+    // Preserve pending mirror reconciliation across generic template updates.
+    const auto pending = obj_template->get("VNET_UPDATE");
+
+    if (pending && pending->vector_value("MIRRORS") == "YES")
+    {
+        update_attr->replace("MIRRORS", "YES");
+    }
+
+    // Detect new and modified attributes
+    new_tmpl->each_attribute([&](const Attribute* att)
+    {
+        if ( att->type() == Attribute::SIMPLE )
+        {
+            const SingleAttribute* sa = static_cast<const SingleAttribute*>(att);
+
+            string old_value;
+
+            if ( UPDATE_ATTRIBUTES.count(sa->name()) == 1
+                 && (!obj_template->get(sa->name(), old_value)
+                     || sa->value() != old_value))
+            {
+                update_attr->replace(sa->name(), old_value);
+            }
+        }
+    });
+
+    if (removed)
+    {
+        // Detect removed attributes
+        obj_template->each_attribute([&](const Attribute* att)
+        {
+            if ( att->type() == Attribute::SIMPLE )
+            {
+                const SingleAttribute* sa = static_cast<const SingleAttribute*>(att);
+
+                string new_value;
+
+                if ( UPDATE_ATTRIBUTES.count(sa->name()) == 1
+                     && !new_tmpl->get(sa->name(), new_value)
+                     && !sa->value().empty())
+                {
+                    update_attr->replace(sa->name(), sa->value());
+                }
+            }
+        });
+    }
+
+    //Remove VNET_UPDATE from user input template
+    new_tmpl->erase("VNET_UPDATE");
+
+    if (!update_attr->empty())
+    {
+        new_tmpl->set(update_attr);
+    }
+    else
+    {
+        delete update_attr;
+    }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -564,7 +892,7 @@ string& VirtualNetwork::to_xml(string& xml) const
 /* -------------------------------------------------------------------------- */
 
 string& VirtualNetwork::to_xml_extended(string& xml, const vector<int>& vms,
-        const vector<int>& vnets, const vector<int>& vrs) const
+                                        const vector<int>& vnets, const vector<int>& vrs) const
 {
     return to_xml_extended(xml, true, vms, vnets, vrs);
 }
@@ -573,8 +901,8 @@ string& VirtualNetwork::to_xml_extended(string& xml, const vector<int>& vms,
 /* -------------------------------------------------------------------------- */
 
 string& VirtualNetwork::to_xml_extended(string& xml, bool extended_and_check,
-    const vector<int>& vms, const vector<int>& vnets,
-    const vector<int>& vrs) const
+                                        const vector<int>& vms, const vector<int>& vnets,
+                                        const vector<int>& vrs) const
 {
     ostringstream   os;
 
@@ -584,23 +912,26 @@ string& VirtualNetwork::to_xml_extended(string& xml, bool extended_and_check,
     string leases_xml;
     string perm_str;
     string lock_str;
+    string tmp_xml;
 
     int int_vlan_id_automatic = vlan_id_automatic ? 1 : 0;
     int int_outer_vlan_id_automatic = outer_vlan_id_automatic ? 1 : 0;
 
     os <<
-        "<VNET>" <<
-            "<ID>"     << oid      << "</ID>"    <<
-            "<UID>"    << uid      << "</UID>"   <<
-            "<GID>"    << gid      << "</GID>"   <<
-            "<UNAME>"  << uname    << "</UNAME>" <<
-            "<GNAME>"  << gname    << "</GNAME>" <<
-            "<NAME>"   << name     << "</NAME>"  <<
-            lock_db_to_xml(lock_str) <<
-            perms_to_xml(perm_str) <<
-            Clusterable::to_xml(clusters_xml)    <<
-            "<BRIDGE>" << one_util::escape_xml(bridge) << "</BRIDGE>"
-            "<BRIDGE_TYPE>" << one_util::escape_xml(bridge_type) << "</BRIDGE_TYPE>";
+       "<VNET>" <<
+       "<ID>"     << oid      << "</ID>"    <<
+       "<UID>"    << uid      << "</UID>"   <<
+       "<GID>"    << gid      << "</GID>"   <<
+       "<UNAME>"  << uname    << "</UNAME>" <<
+       "<GNAME>"  << gname    << "</GNAME>" <<
+       "<NAME>"   << name     << "</NAME>"  <<
+       lock_db_to_xml(lock_str) <<
+       perms_to_xml(perm_str) <<
+       Clusterable::to_xml(clusters_xml)    <<
+       "<BRIDGE>" << one_util::escape_xml(bridge) << "</BRIDGE>"
+       "<BRIDGE_TYPE>" << one_util::escape_xml(bridge_type) << "</BRIDGE_TYPE>"
+       "<STATE>" << one_util::escape_xml(state) << "</STATE>"
+       "<PREV_STATE>" << one_util::escape_xml(prev_state) << "</PREV_STATE>";
 
     if (parent_vid != -1)
     {
@@ -609,6 +940,15 @@ string& VirtualNetwork::to_xml_extended(string& xml, bool extended_and_check,
     else
     {
         os << "<PARENT_NETWORK_ID/>";
+    }
+
+    if (template_id != -1)
+    {
+        os << "<TEMPLATE_ID>" << template_id << "</TEMPLATE_ID>";
+    }
+    else
+    {
+        os << "<TEMPLATE_ID/>";
     }
 
     if (!vn_mad.empty())
@@ -674,6 +1014,11 @@ string& VirtualNetwork::to_xml_extended(string& xml, bool extended_and_check,
         os << "</VROUTERS>";
     }
 
+    os << updated.to_xml(tmp_xml);
+    os << outdated.to_xml(tmp_xml);
+    os << updating.to_xml(tmp_xml);
+    os << error.to_xml(tmp_xml);
+
     os << obj_template->to_xml(template_xml);
 
     os << ar_pool.to_xml(leases_xml, extended_and_check, vms, vnets, vrs);
@@ -694,6 +1039,7 @@ int VirtualNetwork::from_xml(const string &xml_str)
 
     int rc = 0;
 
+    int int_state;
     int int_vlan_id_automatic;
     int int_outer_vlan_id_automatic;
 
@@ -707,7 +1053,14 @@ int VirtualNetwork::from_xml(const string &xml_str)
     rc += xpath(uname,  "/VNET/UNAME", "not_found");
     rc += xpath(gname,  "/VNET/GNAME", "not_found");
     rc += xpath(name,   "/VNET/NAME",  "not_found");
-    rc += xpath(bridge, "/VNET/BRIDGE","not_found");
+    rc += xpath(bridge, "/VNET/BRIDGE", "not_found");
+    rc += xpath(int_state, "/VNET/STATE", 0);
+
+    state = static_cast<VirtualNetworkState>(int_state);
+
+    rc += xpath(int_state, "/VNET/PREV_STATE", 0);
+
+    prev_state = static_cast<VirtualNetworkState>(int_state);
 
     rc += lock_db_from_xml();
 
@@ -724,7 +1077,8 @@ int VirtualNetwork::from_xml(const string &xml_str)
     xpath(int_vlan_id_automatic, "/VNET/VLAN_ID_AUTOMATIC", 0);
     xpath(int_outer_vlan_id_automatic, "/VNET/OUTER_VLAN_ID_AUTOMATIC", 0);
 
-    xpath(parent_vid,"/VNET/PARENT_NETWORK_ID",-1);
+    xpath(parent_vid, "/VNET/PARENT_NETWORK_ID", -1);
+    xpath(template_id, "/VNET/TEMPLATE_ID", -1);
 
     vlan_id_automatic = int_vlan_id_automatic;
     outer_vlan_id_automatic = int_outer_vlan_id_automatic;
@@ -746,7 +1100,6 @@ int VirtualNetwork::from_xml(const string &xml_str)
     rc += obj_template->from_xml_node(content[0]);
 
     ObjectXML::free_nodes(content);
-    content.clear();
 
     //Security groups internal attribute (from /VNET/TEMPLATE/SECURITY_GROUPS)
     string sg_str;
@@ -756,6 +1109,8 @@ int VirtualNetwork::from_xml(const string &xml_str)
     one_util::split_unique(sg_str, ',', security_groups);
 
     // Address Range Pool
+    ar_pool.set_vnet_id(oid);
+
     ObjectXML::get_nodes("/VNET/AR_POOL", content);
 
     if (content.empty())
@@ -768,6 +1123,12 @@ int VirtualNetwork::from_xml(const string &xml_str)
 
     ObjectXML::free_nodes(content);
 
+    // todo Create a migrator, which add all VMs to updated
+    updated.from_xml(this, "/VNET/");
+    outdated.from_xml(this, "/VNET/");
+    updating.from_xml(this, "/VNET/");
+    error.from_xml(this, "/VNET/");
+
     if (rc != 0)
     {
         return -1;
@@ -779,10 +1140,124 @@ int VirtualNetwork::from_xml(const string &xml_str)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+int VirtualNetwork::nic_update(VirtualMachineNic *nic, int vm_id,
+                               unique_ptr<VectorAttribute>& update_attr) const
+{
+    //--------------------------------------------------------------------------
+    //  Set updated values from the Virtual Network to NIC
+    //--------------------------------------------------------------------------
+    // Attribute 'VNET_UPDATE' holds modified attributes with old values
+    //
+    // If the NIC->attribute->value == VNET_UPDATE->attribute->value
+    // the value in NIC was set from VNET, we need to updated it.
+    //
+    // Otherwise it was value was specified by NIC, we don't want to update
+    //--------------------------------------------------------------------------
+    int num_updated = 0;
+    int ar_id       = -1;
+
+    auto vnet_update = obj_template->get("VNET_UPDATE");
+
+    if (!vnet_update)
+    {
+        return 0;
+    }
+
+    update_attr = unique_ptr<VectorAttribute>(vnet_update->clone());
+
+    nic->vector_attribute()->vector_value("AR_ID", ar_id);
+
+    for (auto update : update_attr->value())
+    {
+        if (VirtualMachineTemplate::is_auto_nic_attr(update.first, false))
+        {
+            continue;
+        }
+
+        if (update.first == "MIRRORS")
+        {
+            mirror_set_nic(nic->vector_attribute(), vm_id);
+            ++num_updated;
+            continue;
+        }
+
+        string nic_value;
+
+        if (nic->vector_value(update.first, nic_value) < 0
+            || nic_value == update.second)
+        {
+            string new_value;
+
+            if (ar_pool.get_attribute(update.first, new_value, ar_id) == 0 ||
+                obj_template->get(update.first, new_value))
+            {
+                nic->replace(update.first, new_value);
+            }
+            else
+            {
+                nic->remove(update.first);
+            }
+
+            ++num_updated;
+        }
+    }
+
+    return num_updated;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+void VirtualNetwork::mirror_set_nic(VectorAttribute * nic, int vm_id) const
+{
+    nic->remove("MIRROR_IDS");
+
+    vector<const VectorAttribute *> mirrors;
+    obj_template->get("MIRROR", mirrors);
+
+    set<int> ids;
+    int nic_id = -1;
+
+    nic->vector_value("NIC_ID", nic_id);
+
+    for (const auto mirror : mirrors)
+    {
+        int mirror_id;
+
+        if (mirror->vector_value("MIRROR_ID", mirror_id) != 0)
+        {
+            continue;
+        }
+
+        set<pair<int, int>> ports;
+        string error_msg;
+
+        if (parse_mirror_ports(mirror->vector_value("PORTS"), ports, error_msg) != 0)
+        {
+            continue;
+        }
+
+        if (ports.count({vm_id, nic_id}) == 0)
+        {
+            continue;
+        }
+
+        ids.insert(mirror_id);
+    }
+
+    if (!ids.empty())
+    {
+        nic->replace("MIRROR_IDS", one_util::join(ids, ','));
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
 int VirtualNetwork::nic_attribute(
         VirtualMachineNic *     nic,
         int                     vid,
-        const vector<string>&   inherit_attrs)
+        const set<string>&      inherit_attrs)
 {
     string inherit_val;
     string target;
@@ -861,29 +1336,47 @@ int VirtualNetwork::nic_attribute(
         return -1;
     }
 
-    if (ip_ne == 1)
+    if (nic->is_floating_only())
+    {
+        // Floating-only NICs skip allocation, which normally applies the AR VLAN.
+        string ar_vlan;
+
+        if (nic->vector_value("AR_ID", ar_id) == 0 &&
+            ar_pool.get_attribute("VLAN_ID", ar_vlan, ar_id) == 0 && !ar_vlan.empty())
+        {
+            nic->replace("VLAN_ID", ar_vlan);
+        }
+
+        rc = AddressRange::allocate_random_addr(nic->vector_attribute());
+    }
+    else if (ip_ne == 1)
     {
         rc = allocate_by_ip(PoolObjectSQL::VM, vid, ip, nic->vector_attribute(),
-                inherit_attrs);
+                            inherit_attrs);
     }
     else if (ip6_ne == 1)
     {
         rc = allocate_by_ip6(PoolObjectSQL::VM, vid, ip6, nic->vector_attribute(),
-                inherit_attrs);
+                             inherit_attrs);
     }
     else if (mac_ne == 1)
     {
-        rc = allocate_by_mac(PoolObjectSQL::VM, vid,mac,nic->vector_attribute(),
-                inherit_attrs);
+        rc = allocate_by_mac(PoolObjectSQL::VM, vid, mac, nic->vector_attribute(),
+                             inherit_attrs);
     }
     else
     {
         rc = allocate_addr(PoolObjectSQL::VM, vid, nic->vector_attribute(),
-                inherit_attrs);
+                           inherit_attrs);
     }
 
     for (const auto& inherit : inherit_attrs)
     {
+        if (VirtualMachineTemplate::is_auto_nic_attr(inherit, false))
+        {
+            continue;
+        }
+
         if (auto va = PoolObjectSQL::get_template_attribute(inherit))
         {
             // Vector attribute, inherit all its values
@@ -891,6 +1384,11 @@ int VirtualNetwork::nic_attribute(
 
             for (const auto& val : values)
             {
+                if (VirtualMachineTemplate::is_auto_nic_attr(val.first, false))
+                {
+                    continue;
+                }
+
                 string current_val = nic->vector_value(val.first);
 
                 if (current_val.empty() && !val.second.empty())
@@ -928,7 +1426,11 @@ int VirtualNetwork::nic_attribute(
     }
 
     nic->replace("SECURITY_GROUPS",
-        one_util::join(nic_sgs.begin(), nic_sgs.end(), ','));
+                 one_util::join(nic_sgs.begin(), nic_sgs.end(), ','));
+
+    mirror_set_nic(nic->vector_attribute(), vid);
+
+    updated.add(vid);
 
     return rc;
 }
@@ -939,7 +1441,7 @@ int VirtualNetwork::nic_attribute(
 int VirtualNetwork::vrouter_nic_attribute(
         VirtualMachineNic *     nic,
         int                     vrid,
-        const vector<string>&   inherit_attrs)
+        const set<string>&      inherit_attrs)
 {
     int     rc = 0;
     bool    floating;
@@ -974,22 +1476,22 @@ int VirtualNetwork::vrouter_nic_attribute(
         if (ip_ne == 1)
         {
             rc = allocate_by_ip(PoolObjectSQL::VROUTER, vrid, ip,
-                    nic->vector_attribute(), inherit_attrs);
+                                nic->vector_attribute(), inherit_attrs);
         }
         else if (ip6_ne == 1)
         {
             rc = allocate_by_ip6(PoolObjectSQL::VROUTER, vrid, ip6,
-                    nic->vector_attribute(), inherit_attrs);
+                                 nic->vector_attribute(), inherit_attrs);
         }
         else if (mac_ne == 1)
         {
             rc = allocate_by_mac(PoolObjectSQL::VROUTER, vrid, mac,
-                    nic->vector_attribute(), inherit_attrs);
+                                 nic->vector_attribute(), inherit_attrs);
         }
         else
         {
             rc = allocate_addr(PoolObjectSQL::VROUTER, vrid,
-                    nic->vector_attribute(), inherit_attrs);
+                               nic->vector_attribute(), inherit_attrs);
         }
     }
 
@@ -1014,28 +1516,61 @@ void VirtualNetwork::process_security_rule(
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int VirtualNetwork::add_var(vector<VectorAttribute *> &var, string& error_msg)
+int VirtualNetwork::parse_ars(bool validate_only, string& error_msg)
 {
+    int rc = 0;
     string ipam_mad;
     PoolObjectSQL::get_template_attribute("IPAM_MAD", ipam_mad);
 
-    for (auto vattr : var)
-    {
-        VectorAttribute * ar = vattr->clone();
+    AddressRangePool validation_pool(oid);
+    AddressRangePool& target_pool = validate_only ? validation_pool : ar_pool;
 
-        if (!ipam_mad.empty() && ar->vector_value("IPAM_MAD").empty())
+    vector<VectorAttribute *> ars;
+    obj_template->get("AR", ars);
+
+    for (auto ar : ars)
+    {
+        string ar_ipam_mad = ar->vector_value("IPAM_MAD");
+
+        if (ar_ipam_mad.empty())
         {
-            ar->replace("IPAM_MAD", ipam_mad);
+            ar_ipam_mad = ipam_mad;
         }
 
-        if (ar_pool.from_vattr(ar, error_msg) != 0)
+        bool external_ipam = !ar_ipam_mad.empty() && ar_ipam_mad != "internal";
+
+        if (validate_only && external_ipam)
         {
-            delete ar;
-            return -1;
+            // Keep validation AR IDs aligned with the final ordered parse.
+            delete validation_pool.allocate_ar(ar_ipam_mad);
+            continue;
+        }
+
+        VectorAttribute * parsed_ar = ar->clone();
+
+        if (!ipam_mad.empty() && parsed_ar->vector_value("IPAM_MAD").empty())
+        {
+            parsed_ar->replace("IPAM_MAD", ipam_mad);
+        }
+
+        if (target_pool.from_vattr(parsed_ar, error_msg) != 0)
+        {
+            delete parsed_ar;
+            rc = -1;
+        }
+
+        if (!validate_only)
+        {
+            delete obj_template->remove(ar);
         }
     }
 
-    return 0;
+    if (validate_only)
+    {
+        validation_pool.release_mac_ids();
+    }
+
+    return rc;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1074,6 +1609,509 @@ int VirtualNetwork::add_ar(VirtualNetworkTemplate * ars_tmpl, string& error_msg)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+static int mirror_validate(VectorAttribute * mirror, string& error_msg)
+{
+    for (const auto& value : mirror->value())
+    {
+        if (MIRROR_ATTRIBUTES.count(value.first) == 0)
+        {
+            error_msg = "Unknown MIRROR attribute " + value.first;
+            return -1;
+        }
+    }
+
+    string name = one_util::trim(mirror->vector_value("NAME"));
+    string type = one_util::trim(mirror->vector_value("TYPE"));
+
+    string direction = one_util::trim(mirror->vector_value("DIRECTION"));
+
+    one_util::toupper(type);
+    one_util::toupper(direction);
+
+    if (name.empty())
+    {
+        error_msg = "MIRROR/NAME attribute is missing";
+        return -1;
+    }
+
+    if (type != "RSPAN" && type != "GRE" && type != "ERSPAN")
+    {
+        error_msg = "MIRROR/TYPE must be RSPAN, GRE or ERSPAN";
+        return -1;
+    }
+
+    if (direction.empty())
+    {
+        direction = "BOTH";
+    }
+    else if (direction != "IN" && direction != "OUT" && direction != "BOTH")
+    {
+        error_msg = "MIRROR/DIRECTION must be IN, OUT or BOTH";
+        return -1;
+    }
+
+    set<pair<int, int>> ports;
+    set<int> vlans;
+
+    if (parse_mirror_ports(one_util::trim(mirror->vector_value("PORTS")),
+                           ports, error_msg) != 0)
+    {
+        return -1;
+    }
+
+    if (parse_mirror_list(one_util::trim(mirror->vector_value("VLANS")),
+                          0, 4094, vlans, error_msg) != 0)
+    {
+        error_msg = "Invalid MIRROR/VLANS: " + error_msg;
+        return -1;
+    }
+
+    mirror->replace("NAME", name);
+    mirror->replace("TYPE", type);
+    mirror->replace("DIRECTION", direction);
+    mirror->replace("PORTS", join_mirror_ports(ports));
+    mirror->replace("VLANS", one_util::join(vlans, ','));
+
+    const string remote_ip = one_util::trim(mirror->vector_value("REMOTE_IP"));
+    const string local_ip  = one_util::trim(mirror->vector_value("LOCAL_IP"));
+
+    auto forbidden = [&](initializer_list<const char *> fields)
+    {
+        for (const auto field : fields)
+        {
+            if (!mirror->vector_value(field).empty())
+            {
+                error_msg = "MIRROR/" + string(field) + " is not valid for " + type;
+                return true;
+            }
+        }
+
+        return false;
+    };
+
+    if (type == "RSPAN")
+    {
+        int output_vlan;
+
+        if (mirror->vector_value("OUTPUT_VLAN", output_vlan) != 0 ||
+            output_vlan < 1 || output_vlan > 4094)
+        {
+            error_msg = "RSPAN requires OUTPUT_VLAN in the range 1-4094";
+            return -1;
+        }
+
+        mirror->replace("OUTPUT_VLAN", to_string(output_vlan));
+
+        if (forbidden({"REMOTE_IP",
+                       "LOCAL_IP",
+                       "ERSPAN_TYPE",
+                       "ERSPAN_KEY",
+                       "ERSPAN_INDEX",
+                       "ERSPAN_HWID"}))
+        {
+            return -1;
+        }
+    }
+    else if (type == "GRE")
+    {
+        if (!valid_ipv4(remote_ip))
+        {
+            error_msg = "GRE requires REMOTE_IP to be an IPv4 literal";
+            return -1;
+        }
+
+        if (forbidden({"OUTPUT_VLAN",
+                       "ERSPAN_TYPE",
+                       "ERSPAN_KEY",
+                       "ERSPAN_INDEX",
+                       "ERSPAN_HWID"}))
+        {
+            return -1;
+        }
+
+        mirror->replace("REMOTE_IP", remote_ip);
+    }
+    else //ERSPAN
+    {
+        string erspan_type = one_util::trim(mirror->vector_value("ERSPAN_TYPE"));
+        int key;
+
+        one_util::toupper(erspan_type);
+
+        if (!valid_ipv4(remote_ip))
+        {
+            error_msg = "ERSPAN requires REMOTE_IP to be an IPv4 literal";
+            return -1;
+        }
+
+        mirror->replace("REMOTE_IP", remote_ip);
+
+        if (erspan_type != "II" && erspan_type != "III")
+        {
+            error_msg = "MIRROR/ERSPAN_TYPE must be II or III";
+            return -1;
+        }
+
+        if (mirror->vector_value("ERSPAN_KEY", key) != 0 || key < 0 || key > 1023)
+        {
+            error_msg = "MIRROR/ERSPAN_KEY must be in the range 0-1023";
+            return -1;
+        }
+
+        mirror->replace("ERSPAN_TYPE", erspan_type);
+        mirror->replace("ERSPAN_KEY", to_string(key));
+
+        if (erspan_type == "II")
+        {
+            int index = 0;
+
+            if (!mirror->vector_value("ERSPAN_HWID").empty())
+            {
+                error_msg = "MIRROR/ERSPAN_HWID is not valid for ERSPAN type II";
+                return -1;
+            }
+
+            if (!mirror->vector_value("ERSPAN_INDEX").empty() &&
+                (mirror->vector_value("ERSPAN_INDEX", index) != 0 ||
+                 index < 0 || index > 1048575))
+            {
+                error_msg = "MIRROR/ERSPAN_INDEX must be in the range 0-1048575";
+                return -1;
+            }
+
+            mirror->replace("ERSPAN_INDEX", to_string(index));
+        }
+        else
+        {
+            int hwid = 0;
+
+            if (!mirror->vector_value("ERSPAN_INDEX").empty())
+            {
+                error_msg = "MIRROR/ERSPAN_INDEX is not valid for ERSPAN type III";
+                return -1;
+            }
+
+            if (!mirror->vector_value("ERSPAN_HWID").empty() &&
+                (mirror->vector_value("ERSPAN_HWID", hwid) != 0 ||
+                 hwid < 0 || hwid > 63))
+            {
+                error_msg = "MIRROR/ERSPAN_HWID must be in the range 0-63";
+                return -1;
+            }
+
+            mirror->replace("ERSPAN_HWID", to_string(hwid));
+        }
+
+        if (forbidden({"OUTPUT_VLAN"}))
+        {
+            return -1;
+        }
+    }
+
+    if (!local_ip.empty())
+    {
+        static const regex interface_name("^[A-Za-z0-9_.:-]{1,15}$");
+
+        if (local_ip.rfind("interface:", 0) == 0)
+        {
+            const string interface = local_ip.substr(10);
+
+            if (!regex_match(interface, interface_name))
+            {
+                error_msg = "MIRROR/LOCAL_IP contains an invalid interface reference";
+                return -1;
+            }
+        }
+        else if (!valid_ipv4(local_ip))
+        {
+            error_msg = "MIRROR/LOCAL_IP must be an IPv4 literal or interface reference";
+            return -1;
+        }
+
+        mirror->replace("LOCAL_IP", local_ip);
+    }
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+
+const VectorAttribute * VirtualNetwork::get_mirror(int mirror_id) const
+{
+    vector<const VectorAttribute *> mirrors;
+    obj_template->get("MIRROR", mirrors);
+
+    for (const auto mirror : mirrors)
+    {
+        int current_id;
+
+        if (mirror->vector_value("MIRROR_ID", current_id) == 0 &&
+            current_id == mirror_id)
+        {
+            return mirror;
+        }
+    }
+
+    return nullptr;
+}
+
+/* -------------------------------------------------------------------------- */
+
+static VectorAttribute * mirror_get(VirtualNetwork& vn, int mirror_id)
+{
+    return const_cast<VectorAttribute *>(vn.get_mirror(mirror_id));
+}
+
+/* -------------------------------------------------------------------------- */
+
+int VirtualNetwork::mirror_create(VirtualNetworkTemplate * mirror_tmpl,
+                                  int& mirror_id, string& error_msg)
+{
+    vector<VectorAttribute *> mirrors;
+
+    if (mirror_tmpl->get("MIRROR", mirrors) != 1)
+    {
+        error_msg = "Exactly one MIRROR vector is required";
+        return -1;
+    }
+
+    unique_ptr<VectorAttribute> mirror(mirrors[0]->clone());
+
+    vector<const VectorAttribute *> current;
+    obj_template->get("MIRROR", current);
+
+    mirror_id = 0;
+
+    for (const auto item : current)
+    {
+        int current_id;
+
+        if (item->vector_value("MIRROR_ID", current_id) == 0)
+        {
+            mirror_id = max(mirror_id, current_id + 1);
+        }
+    }
+
+    mirror->replace("MIRROR_ID", to_string(mirror_id));
+
+    if (mirror_validate(mirror.get(), error_msg) != 0)
+    {
+        return -1;
+    }
+
+    obj_template->set(mirror.release());
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+
+int VirtualNetwork::mirror_update(int mirror_id,
+                                  VirtualNetworkTemplate * mirror_tmpl,
+                                  int update_type, string& error_msg)
+{
+    vector<VectorAttribute *> requested;
+
+    if (update_type < 0 || update_type > 1)
+    {
+        error_msg = "Wrong update type";
+        return -1;
+    }
+
+    if (mirror_tmpl->get("MIRROR", requested) != 1)
+    {
+        error_msg = "Exactly one MIRROR vector is required";
+        return -1;
+    }
+
+    auto mirror = mirror_get(*this, mirror_id);
+
+    if (mirror == nullptr)
+    {
+        error_msg = "MIRROR_ID " + to_string(mirror_id) + " does not exist";
+        return -1;
+    }
+
+    requested[0]->remove("PORTS");
+
+    unique_ptr<VectorAttribute> replacement;
+
+    if (update_type == 0)
+    {
+        replacement.reset(requested[0]->clone());
+        replacement->replace("PORTS", mirror->vector_value("PORTS"));
+    }
+    else
+    {
+        replacement.reset(mirror->clone());
+        replacement->merge(requested[0], true);
+    }
+
+    replacement->replace("MIRROR_ID", to_string(mirror_id));
+
+    if (mirror_validate(replacement.get(), error_msg) != 0)
+    {
+        return -1;
+    }
+
+    delete obj_template->remove(mirror);
+
+    obj_template->set(replacement.release());
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+
+int VirtualNetwork::mirror_update_ports(int mirror_id, const string& value,
+                                        bool add, set<int>& affected_vms,
+                                        string& error_msg)
+{
+    set<pair<int, int>> requested;
+
+    affected_vms.clear();
+
+    if (value.empty() || parse_mirror_ports(value, requested, error_msg) != 0)
+    {
+        if (value.empty())
+        {
+            error_msg = "Mirror port list cannot be empty";
+        }
+
+        return -1;
+    }
+
+    auto mirror = mirror_get(*this, mirror_id);
+
+    if (mirror == nullptr)
+    {
+        error_msg = "MIRROR_ID " + to_string(mirror_id) + " does not exist";
+        return -1;
+    }
+
+    set<pair<int, int>> ports;
+
+    if (parse_mirror_ports(mirror->vector_value("PORTS"), ports, error_msg) != 0)
+    {
+        return -1;
+    }
+
+    if (add)
+    {
+        for (const auto& port : requested)
+        {
+            if (ports.insert(port).second)
+            {
+                affected_vms.insert(port.first);
+            }
+        }
+    }
+    else
+    {
+        for (const auto& port : requested)
+        {
+            if (ports.erase(port) == 0)
+            {
+                affected_vms.clear();
+
+                error_msg = "Mirror port " + to_string(port.first) + ':' +
+                            to_string(port.second) + " is not selected";
+                return -1;
+            }
+
+            affected_vms.insert(port.first);
+        }
+    }
+
+    mirror->replace("PORTS", join_mirror_ports(ports));
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+
+int VirtualNetwork::mirror_delete(int mirror_id, string& error_msg)
+{
+    auto mirror = mirror_get(*this, mirror_id);
+
+    if (mirror == nullptr)
+    {
+        error_msg = "MIRROR_ID " + to_string(mirror_id) + " does not exist";
+        return -1;
+    }
+
+    if (!mirror->vector_value("PORTS").empty())
+    {
+        error_msg = "Remove all mirror ports with mirror_delport before "
+                    "deleting the mirror";
+        return -1;
+    }
+
+    delete obj_template->remove(mirror);
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+
+void VirtualNetwork::mirror_release_port(int vm_id, int nic_id)
+{
+    vector<VectorAttribute *> mirrors;
+    obj_template->get("MIRROR", mirrors);
+
+    bool changed = false;
+
+    for (auto mirror : mirrors)
+    {
+        set<pair<int, int>> ports;
+        string error_msg;
+
+        if (parse_mirror_ports(mirror->vector_value("PORTS"), ports, error_msg) == 0 &&
+            ports.erase({vm_id, nic_id}) != 0)
+        {
+            mirror->replace("PORTS", join_mirror_ports(ports));
+            changed = true;
+        }
+    }
+
+    if (changed)
+    {
+        mirror_commit();
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+
+void VirtualNetwork::mirror_commit(const set<int>& vm_ids)
+{
+    auto update = obj_template->get("VNET_UPDATE");
+
+    if (update == nullptr)
+    {
+        update = new VectorAttribute("VNET_UPDATE");
+        obj_template->set(update);
+    }
+
+    update->replace("MIRRORS", "YES");
+
+    if (vm_ids.empty())
+    {
+        commit(false);
+    }
+    else
+    {
+        commit(vm_ids);
+    }
+
+    if (state == VirtualNetwork::UPDATE_FAILURE && error.size() == 0)
+    {
+        set_state(VirtualNetwork::READY);
+    }
+
+    Nebula::instance().get_lcm()->trigger_updatevnet(get_oid());
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
 int VirtualNetwork::update_ar(
         VirtualNetworkTemplate* ars_tmpl,
         bool                    keep_restricted,
@@ -1081,15 +2119,33 @@ int VirtualNetwork::update_ar(
 {
     vector<VectorAttribute *> tmp_ars;
 
-    if(ars_tmpl->get("AR", tmp_ars) == 0)
+    std::unique_ptr<VectorAttribute> update_attr = std::make_unique<VectorAttribute>("VNET_UPDATE");
+    std::set<int> update_ids;
+
+    if (ars_tmpl->get("AR", tmp_ars) == 0)
     {
         error_msg = "Wrong AR definition. AR vector attribute is missing.";
         return -1;
     }
 
-    keep_restricted = keep_restricted && is_reservation();
+    auto rc = ar_pool.update_ar(tmp_ars, keep_restricted, update_ids,
+                                update_attr, error_msg);
 
-    return ar_pool.update_ar(tmp_ars, keep_restricted, error_msg);
+    if (rc == 0 && !update_attr->empty())
+    {
+        obj_template->set(update_attr.release());
+
+        commit(update_ids);
+
+        if (state == VirtualNetwork::UPDATE_FAILURE)
+        {
+            set_state(VirtualNetwork::READY);
+        }
+
+        Nebula::instance().get_lcm()->trigger_updatevnet(get_oid());
+    }
+
+    return rc;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1126,9 +2182,9 @@ int VirtualNetwork::hold_leases(VirtualNetworkTemplate * leases_template,
 
     unsigned int ar_id;
 
-    string  ip  = lease->vector_value("IP");
-    string  ip6 = lease->vector_value("IP6");
-    string  mac = lease->vector_value("MAC");
+    const string& ip  = lease->vector_value("IP");
+    const string& ip6 = lease->vector_value("IP6");
+    const string& mac = lease->vector_value("MAC");
 
     int ip_ne  = ip.empty() ? 0 : 1;
     int ip6_ne = ip6.empty() ? 0 : 1;
@@ -1202,9 +2258,9 @@ int VirtualNetwork::free_leases(VirtualNetworkTemplate * leases_template,
 
     unsigned int ar_id;
 
-    string  ip  = lease->vector_value("IP");
-    string  ip6 = lease->vector_value("IP6");
-    string  mac = lease->vector_value("MAC");
+    const string& ip  = lease->vector_value("IP");
+    const string& ip6 = lease->vector_value("IP6");
+    const string& mac = lease->vector_value("MAC");
 
     int ip_ne  = ip.empty() ? 0 : 1;
     int ip6_ne = ip6.empty() ? 0 : 1;
@@ -1260,8 +2316,212 @@ int VirtualNetwork::free_leases(VirtualNetworkTemplate * leases_template,
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+void VirtualNetwork::free_addr(int arid, PoolObjectSQL::ObjectType ot, int oid,
+                               const VirtualMachineNic * nic)
+{
+    const bool vrouter = ot == PoolObjectSQL::VROUTER;
+
+    if (nic->is_shared())
+    {
+        auto ip = nic->vector_value(vrouter ? "VROUTER_IP" : "IP");
+
+        if (!ip.empty())
+        {
+            if (arid < 0)
+            {
+                ar_pool.free_addr_by_ip(ot, oid, ip);
+            }
+            else
+            {
+                ar_pool.free_addr_by_ip(arid, ot, oid, ip);
+            }
+        }
+        else
+        {
+            auto ip6 = nic->vector_value(vrouter ? "VROUTER_IP6" : "IP6");
+
+            if (vrouter && ip6.empty())
+            {
+                ip6 = nic->vector_value("IP6"); // Older routers stored the IPv6 lease here.
+            }
+
+            if (ip6.empty())
+            {
+                return;
+            }
+
+            if (arid < 0)
+            {
+                ar_pool.free_addr_by_ip6(ot, oid, ip6);
+            }
+            else
+            {
+                ar_pool.free_addr_by_ip6(arid, ot, oid, ip6);
+            }
+        }
+    }
+    else
+    {
+        const auto& mac = nic->vector_value(vrouter ? "VROUTER_MAC" : "MAC");
+
+        if (arid < 0)
+        {
+            ar_pool.free_addr(ot, oid, mac);
+        }
+        else
+        {
+            ar_pool.free_addr(arid, ot, oid, mac);
+        }
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+void VirtualNetwork::remove_vm(int vmid, const VirtualMachineNics * remaining)
+{
+    if (remaining && remaining->has_floating_only_nic(oid))
+    {
+        return;
+    }
+
+    if (!ar_pool.has_vm(vmid))
+    {
+        clear_update_vm(vmid);
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+void VirtualNetwork::remove_vrouter(int vrid, const Template * remaining)
+{
+    // Non-floating NICs also keep the router associated with the network.
+    if (remaining)
+    {
+        vector<const VectorAttribute *> nics;
+        remaining->get("NIC", nics);
+
+        for (const auto * nic : nics)
+        {
+            int vnid;
+
+            if (nic->vector_value("NETWORK_ID", vnid) == 0 && vnid == oid)
+            {
+                return;
+            }
+        }
+    }
+
+    vrouters.del(vrid);
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int VirtualNetwork::replace_template(const std::string& tmpl_str,
+                                     bool keep_restricted,
+                                     std::string& error)
+{
+    string ra;
+
+    unique_ptr<Template> new_tmpl = get_new_template();
+
+    if ( !obj_template )
+    {
+        // This code should be unreachable
+        error = "Trying to update uninitialized Virtual Network id="
+                + to_string(get_oid());
+        return -1;
+    }
+
+    if ( !new_tmpl )
+    {
+        error = "Cannot allocate a new template";
+        return -1;
+    }
+
+    if ( new_tmpl->parse_str_or_xml(tmpl_str, error) != 0 )
+    {
+        return -1;
+    }
+
+    if ( keep_restricted &&
+         new_tmpl->check_restricted(ra, obj_template.get(), false) )
+    {
+        error = "Tried to change restricted attribute: " + ra;
+
+        return -1;
+    }
+
+    set_updated_attributes(new_tmpl.get(), true);
+
+    obj_template = std::move(new_tmpl);
+
+    if (post_update_template(error, nullptr) == -1)
+    {
+        return -1;
+    }
+
+    encrypt();
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int VirtualNetwork::append_template(
+        const string& tmpl_str, bool keep_restricted, string& error)
+{
+    unique_ptr<Template> new_tmpl = get_new_template();
+    string rname;
+
+    if ( !obj_template )
+    {
+        // This code should be unreachable
+        error = "Trying to update uninitialized Virtual Network id="
+                + to_string(get_oid());
+        return -1;
+    }
+
+    if ( !new_tmpl )
+    {
+        error = "Cannot allocate a new template";
+        return -1;
+    }
+
+    if ( new_tmpl->parse_str_or_xml(tmpl_str, error) != 0 )
+    {
+        return -1;
+    }
+
+    set_updated_attributes(new_tmpl.get(), false);
+
+    if (keep_restricted &&
+        new_tmpl->check_restricted(rname, obj_template.get(), true))
+    {
+        error ="User Template includes a restricted attribute " + rname;
+        return -1;
+    }
+
+    obj_template->merge(new_tmpl.get());
+
+    if (post_update_template(error, nullptr) == -1)
+    {
+        return -1;
+    }
+
+    encrypt();
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
 void VirtualNetwork::get_template_attribute(const string& name,
-    string& value, int ar_id) const
+                                            string& value, int ar_id) const
 {
     ar_pool.get_attribute(name, value, ar_id);
 
@@ -1275,7 +2535,7 @@ void VirtualNetwork::get_template_attribute(const string& name,
 /* -------------------------------------------------------------------------- */
 
 int VirtualNetwork::get_template_attribute(const string& name, int& value,
-    int ar_id) const
+                                           int ar_id) const
 {
     int rc = ar_pool.get_attribute(name, value, ar_id);
 
@@ -1294,7 +2554,7 @@ int VirtualNetwork::get_template_attribute(const string& name, int& value,
 /* -------------------------------------------------------------------------- */
 
 int VirtualNetwork::reserve_addr(int rid, unsigned int rsize, AddressRange *rar,
-    string& error_str)
+                                 string& error_str)
 {
     if (ar_pool.reserve_addr(rid, rsize, rar) != 0)
     {
@@ -1310,7 +2570,7 @@ int VirtualNetwork::reserve_addr(int rid, unsigned int rsize, AddressRange *rar,
 /* -------------------------------------------------------------------------- */
 
 int VirtualNetwork::reserve_addr(int rid, unsigned int rsize, unsigned int ar_id,
-        AddressRange *rar, string& error_str)
+                                 AddressRange *rar, string& error_str)
 {
     if (ar_pool.reserve_addr(rid, rsize, ar_id, rar) != 0)
     {
@@ -1331,7 +2591,7 @@ int VirtualNetwork::reserve_addr(int rid, unsigned int rsize, unsigned int ar_id
 /* -------------------------------------------------------------------------- */
 
 int VirtualNetwork::reserve_addr_by_ip(int rid, unsigned int rsize,
-        unsigned int ar_id, const string& ip, AddressRange *rar, string& error_str)
+                                       unsigned int ar_id, const string& ip, AddressRange *rar, string& error_str)
 {
     if (ar_pool.reserve_addr_by_ip(rid, rsize, ar_id, ip, rar)!=0)
     {
@@ -1352,7 +2612,7 @@ int VirtualNetwork::reserve_addr_by_ip(int rid, unsigned int rsize,
 /* -------------------------------------------------------------------------- */
 
 int VirtualNetwork::reserve_addr_by_ip6(int rid, unsigned int rsize,
-        unsigned int ar_id, const string& ip, AddressRange *rar, string& error_str)
+                                        unsigned int ar_id, const string& ip, AddressRange *rar, string& error_str)
 {
     if (ar_pool.reserve_addr_by_ip6(rid, rsize, ar_id, ip, rar)!=0)
     {
@@ -1373,7 +2633,7 @@ int VirtualNetwork::reserve_addr_by_ip6(int rid, unsigned int rsize,
 /* -------------------------------------------------------------------------- */
 
 int VirtualNetwork::reserve_addr_by_mac(int rid, unsigned int rsize,
-        unsigned int ar_id, const string& mac, AddressRange *rar, string& error_str)
+                                        unsigned int ar_id, const string& mac, AddressRange *rar, string& error_str)
 {
     if (ar_pool.reserve_addr_by_mac(rid, rsize, ar_id, mac, rar)!=0)
     {
@@ -1414,10 +2674,15 @@ void VirtualNetwork::get_security_groups(set<int> & sgs)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int VirtualNetwork::parse_bridge_type(const string &vn_mad, string &error_str)
+int VirtualNetwork::parse_bridge_type(const string& vn_mad,
+                                      const string& user_br_type,
+                                      string& error_str)
 {
     const VectorAttribute* vatt;
-    std::string br_type;
+    std::vector<std::string> valid_br_types;
+
+    std::string br_types;
+    std::string req_br_type = one_util::trim(user_br_type);
 
     ostringstream oss;
 
@@ -1426,21 +2691,49 @@ int VirtualNetwork::parse_bridge_type(const string &vn_mad, string &error_str)
         goto error_conf;
     }
 
-    if ( vatt->vector_value("BRIDGE_TYPE", br_type) == -1)
+    if ( vatt->vector_value("BRIDGE_TYPE", br_types) == -1)
     {
         goto error;
     }
-    else
+
+    for (const auto& raw_type : one_util::split(br_types, ','))
     {
+        auto br_type = one_util::trim(raw_type);
+
         if (str_to_bridge_type(br_type) == UNDEFINED)
         {
             goto error;
         }
 
-        bridge_type = br_type;
+        valid_br_types.push_back(br_type);
     }
 
-    return 0;
+    if (valid_br_types.empty())
+    {
+        goto error;
+    }
+
+    if (req_br_type.empty())
+    {
+        bridge_type = valid_br_types.front();
+        return 0;
+    }
+
+    for (const auto& br_type : valid_br_types)
+    {
+        if (br_type == req_br_type)
+        {
+            bridge_type = br_type;
+            return 0;
+        }
+    }
+
+    oss << "Attribute BRIDGE_TYPE has wrong value \"" << req_br_type
+        << "\" for VN_MAD_CONF " << vn_mad << " in oned.conf";
+
+    error_str = oss.str();
+
+    return -1;
 
 error_conf:
     oss << "VN_MAD named \"" << vn_mad << "\" is not defined in oned.conf";
@@ -1477,4 +2770,56 @@ void VirtualNetwork::decrypt()
     ar_pool.decrypt(one_key);
 }
 
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
 
+void VirtualNetwork::commit(bool recover)
+{
+    if (!recover)
+    {
+        outdated << updated;
+        updated.clear();
+    }
+
+    outdated << updating << error;
+
+    updating.clear();
+    error.clear();
+}
+
+
+void VirtualNetwork::commit(const std::set<int>& vm_ids)
+{
+    outdated << vm_ids;
+
+    updated  -= vm_ids;
+    updating -= vm_ids;
+    error    -= vm_ids;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+void VirtualNetwork::clear_update_vm(int vm_id)
+{
+    if ( updated.del(vm_id) == 0 )
+    {
+        return;
+    }
+
+    if ( updating.del(vm_id) == 0 )
+    {
+        return;
+    }
+
+    if ( error.del(vm_id) == 0 )
+    {
+        if (error.size() == 0 && state == UPDATE_FAILURE)
+        {
+            set_state(READY);
+        }
+        return;
+    }
+
+    outdated.del(vm_id);
+}

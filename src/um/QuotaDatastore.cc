@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -22,9 +22,7 @@ using namespace std;
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-const char * QuotaDatastore::DS_METRICS[] = {"SIZE", "IMAGES"};
-
-const int QuotaDatastore::NUM_DS_METRICS  = 2;
+const std::vector<std::string> QuotaDatastore::DS_METRICS = {"SIZE", "IMAGES"};
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */

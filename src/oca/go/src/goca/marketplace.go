@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -17,6 +17,7 @@
 package goca
 
 import (
+	"context"
 	"encoding/xml"
 	"errors"
 
@@ -43,9 +44,14 @@ func (c *Controller) MarketPlace(id int) *MarketPlaceController {
 
 // ByName return MarketPlace ID from name
 func (c *MarketPlacesController) ByName(name string) (int, error) {
+	return c.ByNameContext(context.Background(), name)
+}
+
+// ByNameContext return MarketPlace ID from name
+func (c *MarketPlacesController) ByNameContext(ctx context.Context, name string) (int, error) {
 	var id int
 
-	marketPool, err := c.Info()
+	marketPool, err := c.InfoContext(ctx)
 	if err != nil {
 		return -1, err
 	}
@@ -72,13 +78,14 @@ func (c *MarketPlacesController) ByName(name string) (int, error) {
 // Info returns a marketplace pool. A connection to OpenNebula is
 // performed.
 func (mc *MarketPlacesController) Info(args ...int) (*marketplace.Pool, error) {
+	return mc.InfoContext(context.Background(), args...)
+}
 
-	fArgs, err := handleArgs(args)
-	if err != nil {
-		return nil, err
-	}
-
-	response, err := mc.c.Client.Call("one.marketpool.info", fArgs...)
+// InfoContext returns a marketplace pool. A connection to OpenNebula is
+// performed.
+// todo: Remove unused parameter args
+func (mc *MarketPlacesController) InfoContext(ctx context.Context, args ...int) (*marketplace.Pool, error) {
+	response, err := mc.c.Client.MarketPoolInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +101,12 @@ func (mc *MarketPlacesController) Info(args ...int) (*marketplace.Pool, error) {
 
 // Info retrieves information for the marketplace.
 func (mc *MarketPlaceController) Info(decrypt bool) (*marketplace.MarketPlace, error) {
-	response, err := mc.c.Client.Call("one.market.info", mc.ID, decrypt)
+	return mc.InfoContext(context.Background(), decrypt)
+}
+
+// InfoContext retrieves information for the marketplace.
+func (mc *MarketPlaceController) InfoContext(ctx context.Context, decrypt bool) (*marketplace.MarketPlace, error) {
+	response, err := mc.c.Client.MarketInfo(ctx, mc.ID, decrypt)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +121,14 @@ func (mc *MarketPlaceController) Info(decrypt bool) (*marketplace.MarketPlace, e
 // Create allocates a new marketplace. It returns the new marketplace ID.
 // * tpl: template of the marketplace
 func (mc *MarketPlacesController) Create(tpl string) (int, error) {
-	response, err := mc.c.Client.Call("one.market.allocate", tpl)
+	return mc.CreateContext(context.Background(), tpl)
+}
+
+// Create allocates a new marketplace. It returns the new marketplace ID.
+// * ctx: context for cancelation
+// * tpl: template of the marketplace
+func (mc *MarketPlacesController) CreateContext(ctx context.Context, tpl string) (int, error) {
+	response, err := mc.c.Client.MarketAllocate(ctx, tpl)
 	if err != nil {
 		return -1, err
 	}
@@ -119,24 +138,54 @@ func (mc *MarketPlacesController) Create(tpl string) (int, error) {
 
 // Delete deletes the given marketplace from the pool.
 func (mc *MarketPlaceController) Delete() error {
-	_, err := mc.c.Client.Call("one.market.delete", mc.ID)
+	return mc.DeleteContext(context.Background())
+}
+
+// DeleteContext deletes the given marketplace from the pool.
+func (mc *MarketPlaceController) DeleteContext(ctx context.Context) error {
+	_, err := mc.c.Client.MarketDelete(ctx, mc.ID)
+	return err
+}
+
+// Enable enables or disables a marketplace.
+// * enable: True for enabling, False for disabling
+func (mc *MarketPlaceController) Enable(enable bool) error {
+	return mc.EnableContext(context.Background(), enable)
+}
+
+// Enable enables or disables a marketplace.
+// * enable: True for enabling, False for disabling
+func (mc *MarketPlaceController) EnableContext(ctx context.Context, enable bool) error {
+	_, err := mc.c.Client.MarketEnable(ctx, mc.ID, enable)
 	return err
 }
 
 // Update adds marketplace content.
-// * tpl: The new marketplace contents. Syntax can be the usual attribute=value or XML.
-// * uType: Update type: Replace: Replace the whole template.
-//   Merge: Merge new template with the existing one.
+//   - tpl: The new marketplace contents. Syntax can be the usual attribute=value or XML.
+//   - uType: Update type: Replace: Replace the whole template.
+//     Merge: Merge new template with the existing one.
 func (mc *MarketPlaceController) Update(tpl string, uType parameters.UpdateType) error {
-	_, err := mc.c.Client.Call("one.market.update", mc.ID, tpl, uType)
+	return mc.UpdateContext(context.Background(), tpl, uType)
+}
+
+// Update adds marketplace content.
+//   - ctx: context for cancelation
+//   - tpl: The new marketplace contents. Syntax can be the usual attribute=value or XML.
+//   - uType: Update type: Replace: Replace the whole template.
+//     Merge: Merge new template with the existing one.
+func (mc *MarketPlaceController) UpdateContext(ctx context.Context, tpl string, uType parameters.UpdateType) error {
+	_, err := mc.c.Client.MarketUpdate(ctx, mc.ID, tpl, int(uType))
 	return err
 }
 
 // Chmod changes the permission bits of a marketplace
 func (mc *MarketPlaceController) Chmod(perm shared.Permissions) error {
-	args := append([]interface{}{mc.ID}, perm.ToArgs()...)
+	return mc.ChmodContext(context.Background(), perm)
+}
 
-	_, err := mc.c.Client.Call("one.market.chmod", args...)
+// ChmodContext changes the permission bits of a marketplace
+func (mc *MarketPlaceController) ChmodContext(ctx context.Context, perm shared.Permissions) error {
+	_, err := mc.c.Client.MarketChmod(ctx, mc.ID, perm)
 	return err
 }
 
@@ -144,13 +193,28 @@ func (mc *MarketPlaceController) Chmod(perm shared.Permissions) error {
 // * userID: The User ID of the new owner. If set to -1, it will not change.
 // * groupID: The Group ID of the new group. If set to -1, it will not change.
 func (mc *MarketPlaceController) Chown(userID, groupID int) error {
-	_, err := mc.c.Client.Call("one.market.chown", mc.ID, userID, groupID)
+	return mc.ChownContext(context.Background(), userID, groupID)
+}
+
+// ChownContext changes the ownership of a marketplace.
+// * ctx: context for cancelation
+// * userID: The User ID of the new owner. If set to -1, it will not change.
+// * groupID: The Group ID of the new group. If set to -1, it will not change.
+func (mc *MarketPlaceController) ChownContext(ctx context.Context, userID, groupID int) error {
+	_, err := mc.c.Client.MarketChown(ctx, mc.ID, userID, groupID)
 	return err
 }
 
 // Rename renames a marketplace.
 // * newName: The new name.
 func (mc *MarketPlaceController) Rename(newName string) error {
-	_, err := mc.c.Client.Call("one.market.rename", mc.ID, newName)
+	return mc.RenameContext(context.Background(), newName)
+}
+
+// RenameContext renames a marketplace.
+// * ctx: context for cancelation
+// * newName: The new name.
+func (mc *MarketPlaceController) RenameContext(ctx context.Context, newName string) error {
+	_, err := mc.c.Client.MarketRename(ctx, mc.ID, newName)
 	return err
 }

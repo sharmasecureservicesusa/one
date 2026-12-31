@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -16,7 +16,10 @@
 
 #include "DispatchManager.h"
 #include "NebulaLog.h"
+#include <algorithm>
+#include <fstream>
 
+#include "DatastorePool.h"
 #include "VirtualMachineManager.h"
 #include "TransferManager.h"
 #include "ImageManager.h"
@@ -27,7 +30,11 @@
 #include "ClusterPool.h"
 #include "HostPool.h"
 #include "VirtualMachinePool.h"
+#include "VirtualNetworkPool.h"
 #include "VirtualRouterPool.h"
+#include "SecurityGroupPool.h"
+#include "ScheduledActionPool.h"
+#include "SchedulerManager.h"
 
 using namespace std;
 
@@ -39,13 +46,6 @@ int DispatchManager::deploy(unique_ptr<VirtualMachine> vm,
 {
     ostringstream oss;
     int vid;
-    int uid;
-    int gid;
-
-    string error;
-
-    VirtualMachineTemplate quota_tmpl;
-    bool do_quotas = false;
 
     if ( vm == nullptr )
     {
@@ -55,27 +55,16 @@ int DispatchManager::deploy(unique_ptr<VirtualMachine> vm,
     vid = vm->get_oid();
 
     oss << "Deploying VM " << vid;
-    NebulaLog::log("DiM",Log::DEBUG,oss);
+    NebulaLog::log("DiM", Log::DEBUG, oss);
 
     if ( vm->get_state() == VirtualMachine::PENDING ||
          vm->get_state() == VirtualMachine::HOLD ||
          vm->get_state() == VirtualMachine::STOPPED ||
          vm->get_state() == VirtualMachine::UNDEPLOYED )
     {
-        do_quotas = vm->get_state() == VirtualMachine::STOPPED ||
-             vm->get_state() == VirtualMachine::UNDEPLOYED;
-
         vm->set_state(VirtualMachine::ACTIVE);
 
         vmpool->update(vm.get());
-
-        if ( do_quotas )
-        {
-            uid = vm->get_uid();
-            gid = vm->get_gid();
-
-            vm->get_quota_template(quota_tmpl, true);
-        }
 
         lcm->trigger_deploy(vid);
     }
@@ -84,20 +73,13 @@ int DispatchManager::deploy(unique_ptr<VirtualMachine> vm,
         goto error;
     }
 
-    vm.reset(); //force unlock of vm mutex
-
-    if ( do_quotas )
-    {
-        Quotas::vm_check(uid, gid, &quota_tmpl, error);
-    }
-
     return 0;
 
 error:
     oss.str("");
     oss << "Could not deploy VM " << vid
         << ", wrong state " << vm->state_str() << ".";
-    NebulaLog::log("DiM",Log::ERROR,oss);
+    NebulaLog::log("DiM", Log::ERROR, oss);
 
     return -1;
 }
@@ -105,83 +87,8 @@ error:
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int DispatchManager::import(unique_ptr<VirtualMachine> vm, const RequestAttributes& ra)
-{
-    ostringstream oss;
-    string import_state;
-
-    int uid;
-    int gid;
-
-    VirtualMachineTemplate quota_tmpl;
-    bool do_quotas = false;
-
-    string error;
-
-    if ( vm == nullptr )
-    {
-        return -1;
-    }
-
-    if ( vm->get_state() != VirtualMachine::PENDING &&
-         vm->get_state() != VirtualMachine::HOLD )
-    {
-        return -1;
-    }
-
-    time_t the_time = time(0);
-    HostShareCapacity sr;
-
-    vm->get_capacity(sr);
-
-    hpool->add_capacity(vm->get_hid(), sr);
-
-    import_state = vm->get_import_state();
-
-    if (import_state == "POWEROFF")
-    {
-        vm->set_state(VirtualMachine::POWEROFF);
-        vm->set_state(VirtualMachine::LCM_INIT);
-    }
-    else
-    {
-        vm->set_state(VirtualMachine::ACTIVE);
-        vm->set_state(VirtualMachine::RUNNING);
-
-        uid = vm->get_uid();
-        gid = vm->get_gid();
-
-        vm->get_quota_template(quota_tmpl, true);
-
-        do_quotas = true;
-    }
-
-    vm->set_stime(the_time);
-
-    vm->set_prolog_stime(the_time);
-    vm->set_prolog_etime(the_time);
-
-    vm->set_running_stime(the_time);
-
-    vmpool->update_history(vm.get());
-
-    vmpool->update(vm.get());
-
-    vm.reset(); //force unlock of vm mutex
-
-    if ( do_quotas )
-    {
-        Quotas::vm_check(uid, gid, &quota_tmpl, error);
-    }
-
-    return 0;
-}
-
-/* -------------------------------------------------------------------------- */
-/* -------------------------------------------------------------------------- */
-
 int DispatchManager::migrate(VirtualMachine * vm, int poff_migrate,
-        const RequestAttributes& ra)
+                             const RequestAttributes& ra)
 {
     ostringstream oss;
     int           vid;
@@ -194,15 +101,16 @@ int DispatchManager::migrate(VirtualMachine * vm, int poff_migrate,
     vid = vm->get_oid();
 
     oss << "Migrating VM " << vid;
-    NebulaLog::log("DiM",Log::DEBUG,oss);
+    NebulaLog::log("DiM", Log::DEBUG, oss);
 
     if ((vm->get_state()     == VirtualMachine::ACTIVE &&
          (vm->get_lcm_state() == VirtualMachine::RUNNING ||
           vm->get_lcm_state() == VirtualMachine::UNKNOWN )) ||
-         vm->get_state() == VirtualMachine::POWEROFF ||
-         vm->get_state() == VirtualMachine::SUSPENDED)
+        vm->get_state() == VirtualMachine::POWEROFF ||
+        vm->get_state() == VirtualMachine::SUSPENDED)
     {
-        switch (poff_migrate) {
+        switch (poff_migrate)
+        {
             case 0:
                 lcm->trigger_migrate(vid, ra);
                 break;
@@ -229,7 +137,7 @@ error:
     oss.str("");
     oss << "Could not migrate VM " << vid
         << ", wrong state " << vm->state_str() << ".";
-    NebulaLog::log("DiM",Log::ERROR,oss);
+    NebulaLog::log("DiM", Log::ERROR, oss);
 
     return -1;
 }
@@ -238,7 +146,7 @@ error:
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::live_migrate(VirtualMachine * vm,
-        const RequestAttributes& ra)
+                                  const RequestAttributes& ra)
 {
     ostringstream oss;
     int           vid;
@@ -251,7 +159,7 @@ int DispatchManager::live_migrate(VirtualMachine * vm,
     vid = vm->get_oid();
 
     oss << "Live-migrating VM " << vid;
-    NebulaLog::log("DiM",Log::DEBUG,oss);
+    NebulaLog::log("DiM", Log::DEBUG, oss);
 
     if (vm->get_state()     == VirtualMachine::ACTIVE &&
         vm->get_lcm_state() == VirtualMachine::RUNNING )
@@ -269,7 +177,7 @@ error:
     oss.str("");
     oss << "Could not live-migrate VM " << vid
         << ", wrong state " << vm->state_str() << ".";
-    NebulaLog::log("DiM",Log::ERROR,oss);
+    NebulaLog::log("DiM", Log::ERROR, oss);
 
     return -1;
 }
@@ -285,27 +193,11 @@ void DispatchManager::free_vm_resources(unique_ptr<VirtualMachine> vm,
     int vmid;
     int uid;
     int gid;
-    string deploy_id;
     int vrid = -1;
-    unsigned int port;
 
-    auto quota_tmpl = vm->clone_template();
+    VirtualMachineTemplate quota_tmpl;
 
-    if ( (vm->get_state() == VirtualMachine::ACTIVE) ||
-         (vm->get_state() == VirtualMachine::PENDING) ||
-         (vm->get_state() == VirtualMachine::HOLD) )
-    {
-        std::string memory, cpu;
-
-        quota_tmpl->get("MEMORY", memory);
-        quota_tmpl->get("CPU", cpu);
-
-        quota_tmpl->add("RUNNING_MEMORY", memory);
-        quota_tmpl->add("RUNNING_CPU", cpu);
-        quota_tmpl->add("RUNNING_VMS", 1);
-    }
-
-    quota_tmpl->add("VMS", 1);
+    vm->get_quota_template(quota_tmpl, true, vm->is_running_quota());
 
     vm->release_network_leases();
 
@@ -319,14 +211,30 @@ void DispatchManager::free_vm_resources(unique_ptr<VirtualMachine> vm,
 
     vm->set_exit_time(time(0));
 
-    VectorAttribute * graphics = vm->get_template_attribute("GRAPHICS");
-
-    if ( graphics != nullptr && graphics->vector_value("PORT", port) == 0
-            && vm->hasHistory())
+    if (vm->hasHistory())
     {
-        graphics->remove("PORT");
-        clpool->release_vnc_port(vm->get_cid(), port);
+        bool update_history = false;
+
+        if (vm->get_running_stime() != 0 && vm->get_running_etime() == 0)
+        {
+            update_history = true;
+            vm->set_running_etime(time(0));
+        }
+
+        if (vm->get_etime() == 0)
+        {
+            update_history = true;
+
+            vm->set_etime(time(0));
+        }
+
+        if (update_history)
+        {
+            vmpool->update_history(vm.get());
+        }
     }
+
+    vm->release_vnc_port();
 
     vmpool->update(vm.get());
 
@@ -334,28 +242,20 @@ void DispatchManager::free_vm_resources(unique_ptr<VirtualMachine> vm,
     uid  = vm->get_uid();
     gid  = vm->get_gid();
 
-    if (vm->is_imported())
-    {
-        deploy_id = vm->get_deploy_id();
-    }
-
     if (vm->is_vrouter())
     {
         vrid = vm->get_vrouter_id();
     }
 
+    std::set<int> sa_ids(vm->sched_actions().get_collection());
+
     vm.reset(); //force unlock of vm mutex
 
-    Quotas::vm_del(uid, gid, quota_tmpl.get());
+    Quotas::vm_del(uid, gid, &quota_tmpl);
 
     if ( !ds_quotas.empty() )
     {
         Quotas::ds_del(uid, gid, ds_quotas);
-    }
-
-    if (!deploy_id.empty())
-    {
-        vmpool->drop_index(deploy_id);
     }
 
     if (vrid != -1)
@@ -367,13 +267,35 @@ void DispatchManager::free_vm_resources(unique_ptr<VirtualMachine> vm,
             vrouterpool->update(vr.get());
         }
     }
+
+    auto sapool = Nebula::instance().get_sapool();
+
+    int    rc = 0;
+    string error;
+
+    for (const auto& id: sa_ids)
+    {
+        if (auto sa = sapool->get(id))
+        {
+            rc += sapool->drop(sa.get(), error);
+        }
+    }
+
+    if ( rc != 0 )
+    {
+        ostringstream oss;
+
+        oss << "Some schedules for VM " << vmid << " could not be removed";
+        NebulaLog::log("DiM", Log::ERROR, oss);
+    }
+
 }
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::terminate(int vid, bool hard, const RequestAttributes& ra,
-        string& error_str)
+                               string& error_str)
 {
     int rc = 0;
     ostringstream oss;
@@ -386,7 +308,7 @@ int DispatchManager::terminate(int vid, bool hard, const RequestAttributes& ra,
     }
 
     oss << "Terminating VM " << vid;
-    NebulaLog::log("DiM",Log::DEBUG,oss);
+    NebulaLog::log("DiM", Log::DEBUG, oss);
 
     switch (vm->get_state())
     {
@@ -442,13 +364,13 @@ int DispatchManager::terminate(int vid, bool hard, const RequestAttributes& ra,
                         break;
                     }
                     // else fallthrough to default
-
+                    [[fallthrough]];
                 default:
                     oss.str("");
                     oss << "Could not terminate VM " << vid
                         << ", wrong state " << vm->state_str() << ".";
 
-                    NebulaLog::log("DiM",Log::ERROR,oss);
+                    NebulaLog::log("DiM", Log::ERROR, oss);
                     error_str = oss.str();
 
                     rc = -2;
@@ -464,7 +386,7 @@ int DispatchManager::terminate(int vid, bool hard, const RequestAttributes& ra,
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::undeploy(int vid, bool hard, const RequestAttributes& ra,
-        string& error_str)
+                              string& error_str)
 {
     ostringstream oss;
 
@@ -476,12 +398,12 @@ int DispatchManager::undeploy(int vid, bool hard, const RequestAttributes& ra,
     }
 
     oss << "Undeploying VM " << vid;
-    NebulaLog::log("DiM",Log::DEBUG,oss);
+    NebulaLog::log("DiM", Log::DEBUG, oss);
 
     if ( vm->get_state()       == VirtualMachine::POWEROFF ||
          (vm->get_state()       == VirtualMachine::ACTIVE &&
-           (vm->get_lcm_state() == VirtualMachine::RUNNING ||
-            vm->get_lcm_state() == VirtualMachine::UNKNOWN)))
+          (vm->get_lcm_state() == VirtualMachine::RUNNING ||
+           vm->get_lcm_state() == VirtualMachine::UNKNOWN)))
     {
         if (hard)
         {
@@ -509,7 +431,7 @@ error:
     oss.str("");
     oss << "Could not undeploy VM " << vid
         << ", wrong state " << vm->state_str() << ".";
-    NebulaLog::log("DiM",Log::ERROR,oss);
+    NebulaLog::log("DiM", Log::ERROR, oss);
 
     oss.str("");
     oss << "This action is not available for state " << vm->state_str();
@@ -522,7 +444,7 @@ error:
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::poweroff(int vid, bool hard, const RequestAttributes& ra,
-        string& error_str)
+                              string& error_str)
 {
     ostringstream oss;
 
@@ -534,7 +456,7 @@ int DispatchManager::poweroff(int vid, bool hard, const RequestAttributes& ra,
     }
 
     oss << "Powering off VM " << vid;
-    NebulaLog::log("DiM",Log::DEBUG,oss);
+    NebulaLog::log("DiM", Log::DEBUG, oss);
 
     auto lcm_state = vm->get_lcm_state();
 
@@ -569,7 +491,7 @@ error:
     oss.str("");
     oss << "Could not power off VM " << vid
         << ", wrong state " << vm->state_str() << ".";
-    NebulaLog::log("DiM",Log::ERROR,oss);
+    NebulaLog::log("DiM", Log::ERROR, oss);
 
     oss.str("");
     oss << "This action is not available for state " << vm->state_str();
@@ -582,7 +504,7 @@ error:
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::hold(int vid, const RequestAttributes& ra,
-        string& error_str)
+                          string& error_str)
 {
     ostringstream oss;
 
@@ -594,7 +516,7 @@ int DispatchManager::hold(int vid, const RequestAttributes& ra,
     }
 
     oss << "Holding VM " << vid;
-    NebulaLog::log("DiM",Log::DEBUG,oss);
+    NebulaLog::log("DiM", Log::DEBUG, oss);
 
     if (vm->get_state() == VirtualMachine::PENDING)
     {
@@ -614,7 +536,7 @@ error:
     oss.str("");
     oss << "Could not hold VM " << vid
         << ", wrong state " << vm->state_str() << ".";
-    NebulaLog::log("DiM",Log::ERROR,oss);
+    NebulaLog::log("DiM", Log::ERROR, oss);
 
     oss.str("");
     oss << "This action is not available for state " << vm->state_str();
@@ -627,7 +549,7 @@ error:
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::release(int vid, const RequestAttributes& ra,
-        string& error_str)
+                             string& error_str)
 {
     ostringstream oss;
 
@@ -639,7 +561,7 @@ int DispatchManager::release(int vid, const RequestAttributes& ra,
     }
 
     oss << "Releasing VM " << vid;
-    NebulaLog::log("DiM",Log::DEBUG,oss);
+    NebulaLog::log("DiM", Log::DEBUG, oss);
 
     if (vm->get_state() == VirtualMachine::HOLD)
     {
@@ -656,6 +578,8 @@ int DispatchManager::release(int vid, const RequestAttributes& ra,
         vm->set_state(VirtualMachine::PENDING);
 
         vmpool->update(vm.get());
+
+        Nebula::instance().get_sm()->trigger_place();
     }
     else
     {
@@ -668,7 +592,7 @@ error_requirements:
     oss.str("");
     oss << "Could not release VM " << vid
         << ", error updating requirements. " << error_str;
-    NebulaLog::log("DiM",Log::ERROR,oss);
+    NebulaLog::log("DiM", Log::ERROR, oss);
 
     error_str = oss.str();
 
@@ -678,7 +602,7 @@ error_state:
     oss.str("");
     oss << "Could not release VM " << vid
         << ", wrong state " << vm->state_str() << ".";
-    NebulaLog::log("DiM",Log::ERROR,oss);
+    NebulaLog::log("DiM", Log::ERROR, oss);
 
     oss.str("");
     oss << "This action is not available for state " << vm->state_str();
@@ -691,7 +615,7 @@ error_state:
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::stop(int vid, const RequestAttributes& ra,
-        string& error_str)
+                          string& error_str)
 {
     ostringstream oss;
 
@@ -703,7 +627,7 @@ int DispatchManager::stop(int vid, const RequestAttributes& ra,
     }
 
     oss << "Stopping VM " << vid;
-    NebulaLog::log("DiM",Log::DEBUG,oss);
+    NebulaLog::log("DiM", Log::DEBUG, oss);
 
     if (vm->get_state()        == VirtualMachine::SUSPENDED ||
         (vm->get_state()       == VirtualMachine::ACTIVE &&
@@ -722,7 +646,7 @@ error:
     oss.str("");
     oss << "Could not stop VM " << vid
         << ", wrong state " << vm->state_str() << ".";
-    NebulaLog::log("DiM",Log::ERROR,oss);
+    NebulaLog::log("DiM", Log::ERROR, oss);
 
     oss.str("");
     oss << "This action is not available for state " << vm->state_str();
@@ -735,7 +659,7 @@ error:
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::suspend(int vid, const RequestAttributes& ra,
-        string& error_str)
+                             string& error_str)
 {
     ostringstream oss;
 
@@ -747,7 +671,7 @@ int DispatchManager::suspend(int vid, const RequestAttributes& ra,
     }
 
     oss << "Suspending VM " << vid;
-    NebulaLog::log("DiM",Log::DEBUG,oss);
+    NebulaLog::log("DiM", Log::DEBUG, oss);
 
     if (vm->get_state()     == VirtualMachine::ACTIVE &&
         vm->get_lcm_state() == VirtualMachine::RUNNING )
@@ -778,7 +702,7 @@ error:
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::resume(int vid, const RequestAttributes& ra,
-        string& error_str)
+                            string& error_str)
 {
     ostringstream oss;
 
@@ -790,7 +714,7 @@ int DispatchManager::resume(int vid, const RequestAttributes& ra,
     }
 
     oss << "Resuming VM " << vid;
-    NebulaLog::log("DiM",Log::DEBUG,oss);
+    NebulaLog::log("DiM", Log::DEBUG, oss);
 
     if (vm->get_state() == VirtualMachine::STOPPED ||
         vm->get_state() == VirtualMachine::UNDEPLOYED )
@@ -808,14 +732,16 @@ int DispatchManager::resume(int vid, const RequestAttributes& ra,
         vm->set_state(VirtualMachine::PENDING);
 
         vmpool->update(vm.get());
+
+        Nebula::instance().get_sm()->trigger_place();
     }
     else if (vm->get_state() == VirtualMachine::SUSPENDED)
     {
         lcm->trigger_restore(vid, ra);
     }
     else if ( vm->get_state() == VirtualMachine::POWEROFF ||
-             (vm->get_state() == VirtualMachine::ACTIVE &&
-              vm->get_lcm_state() == VirtualMachine::UNKNOWN))
+              (vm->get_state() == VirtualMachine::ACTIVE &&
+               vm->get_lcm_state() == VirtualMachine::UNKNOWN))
     {
         lcm->trigger_restart(vid, ra);
     }
@@ -830,7 +756,7 @@ error_requirements:
     oss.str("");
     oss << "Could not resume VM " << vid
         << ", error updating requirements. " << error_str;
-    NebulaLog::log("DiM",Log::ERROR,oss);
+    NebulaLog::log("DiM", Log::ERROR, oss);
 
     error_str = oss.str();
 
@@ -840,7 +766,7 @@ error_state:
     oss.str("");
     oss << "Could not resume VM " << vid
         << ", wrong state " << vm->state_str() << ".";
-    NebulaLog::log("DiM",Log::ERROR,oss);
+    NebulaLog::log("DiM", Log::ERROR, oss);
 
     oss.str("");
     oss << "This action is not available for state " << vm->state_str();
@@ -853,7 +779,7 @@ error_state:
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::reboot(int vid, bool hard, const RequestAttributes& ra,
-        string& error_str)
+                            string& error_str)
 {
     ostringstream oss;
 
@@ -865,7 +791,7 @@ int DispatchManager::reboot(int vid, bool hard, const RequestAttributes& ra,
     }
 
     oss << "Rebooting VM " << vid;
-    NebulaLog::log("DiM",Log::DEBUG,oss);
+    NebulaLog::log("DiM", Log::DEBUG, oss);
 
     if (vm->get_state()     == VirtualMachine::ACTIVE &&
         vm->get_lcm_state() == VirtualMachine::RUNNING )
@@ -894,7 +820,7 @@ error:
     oss.str("");
     oss << "Could not reboot VM " << vid
         << ", wrong state " << vm->state_str() << ".";
-    NebulaLog::log("DiM",Log::ERROR,oss);
+    NebulaLog::log("DiM", Log::ERROR, oss);
 
     oss.str("");
     oss << "This action is not available for state " << vm->state_str();
@@ -907,7 +833,7 @@ error:
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::resched(int vid, bool do_resched,
-        const RequestAttributes& ra, string& error_str)
+                             const RequestAttributes& ra, string& error_str)
 {
     ostringstream oss;
 
@@ -919,7 +845,7 @@ int DispatchManager::resched(int vid, bool do_resched,
     }
 
     oss << "Setting rescheduling flag on VM " << vid;
-    NebulaLog::log("DiM",Log::DEBUG,oss);
+    NebulaLog::log("DiM", Log::DEBUG, oss);
 
     if (vm->get_state()     == VirtualMachine::POWEROFF ||
         (vm->get_state()     == VirtualMachine::ACTIVE &&
@@ -928,6 +854,12 @@ int DispatchManager::resched(int vid, bool do_resched,
     {
         if (do_resched)
         {
+            if (vm->has_pci_switch())
+            {
+                error_str = "Rescheduling is unsupported for a VM with PCI SWITCH.";
+                return -2;
+            }
+
             set<int> cluster_ids;
             int rc = vm->automatic_requirements(cluster_ids, error_str);
 
@@ -940,7 +872,13 @@ int DispatchManager::resched(int vid, bool do_resched,
         }
 
         vm->set_resched(do_resched);
+
         vmpool->update(vm.get());
+
+        if (do_resched)
+        {
+            Nebula::instance().get_sm()->trigger_place();
+        }
     }
     else
     {
@@ -953,7 +891,7 @@ error_requirements:
     oss.str("");
     oss << "Could not set rescheduling flag for VM " << vid
         << ", error updating requirements. " << error_str;
-    NebulaLog::log("DiM",Log::ERROR,oss);
+    NebulaLog::log("DiM", Log::ERROR, oss);
 
     error_str = oss.str();
 
@@ -963,7 +901,7 @@ error_state:
     oss.str("");
     oss << "Could not set rescheduling flag for VM " << vid
         << ", wrong state " << vm->state_str() << ".";
-    NebulaLog::log("DiM",Log::ERROR,oss);
+    NebulaLog::log("DiM", Log::ERROR, oss);
 
     oss.str("");
     oss << "This action is not available for state " << vm->state_str();
@@ -976,7 +914,7 @@ error_state:
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::recover(unique_ptr<VirtualMachine> vm, bool success,
-         const RequestAttributes& ra, string& error_str)
+                             const RequestAttributes& ra, string& error_str)
 {
     int rc = 0;
     int vid = vm->get_oid();
@@ -1016,8 +954,8 @@ int DispatchManager::recover(unique_ptr<VirtualMachine> vm, bool success,
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::retry(unique_ptr<VirtualMachine> vm,
-        const RequestAttributes& ra,
-        string& error_str)
+                           const RequestAttributes& ra,
+                           string& error_str)
 {
     int rc = 0;
 
@@ -1045,40 +983,17 @@ int DispatchManager::retry(unique_ptr<VirtualMachine> vm,
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::delete_vm(unique_ptr<VirtualMachine> vm,
-        const RequestAttributes& ra,
-        string& error)
+                               const RequestAttributes& ra,
+                               string& error)
 {
     ostringstream oss;
 
     HostShareCapacity sr;
 
-    bool is_public_host = false;
-    int  host_id = -1;
-
-    if (vm->hasHistory())
-    {
-        host_id = vm->get_hid();
-    }
-
     int vid = vm->get_oid();
 
-    if (host_id != -1)
-    {
-        if (auto host = hpool->get_ro(host_id))
-        {
-            is_public_host = host->is_public_cloud();
-        }
-        else
-        {
-            oss << "Error getting host " << host_id;
-            error = oss.str();
-
-            return -1;
-        }
-    }
-
     oss << "Deleting VM " << vm->get_oid();
-    NebulaLog::log("DiM",Log::DEBUG,oss);
+    NebulaLog::log("DiM", Log::DEBUG, oss);
 
     switch (vm->get_state())
     {
@@ -1088,31 +1003,17 @@ int DispatchManager::delete_vm(unique_ptr<VirtualMachine> vm,
 
             hpool->del_capacity(vm->get_hid(), sr);
 
-            if (is_public_host)
-            {
-                vmm->trigger_cleanup(vid, false);
-            }
-            else
-            {
-                tm->trigger_epilog_delete(vm.get());
-            }
+            tm->trigger_epilog_delete(vm.get());
 
             free_vm_resources(std::move(vm), true);
-        break;
+            break;
 
         case VirtualMachine::STOPPED:
         case VirtualMachine::UNDEPLOYED:
-            if (is_public_host)
-            {
-                vmm->trigger_cleanup(vid, false);
-            }
-            else
-            {
-                tm->trigger_epilog_delete(vm.get());
-            }
+            tm->trigger_epilog_delete(vm.get());
 
             free_vm_resources(std::move(vm), true);
-        break;
+            break;
 
         case VirtualMachine::INIT:
         case VirtualMachine::PENDING:
@@ -1120,14 +1021,14 @@ int DispatchManager::delete_vm(unique_ptr<VirtualMachine> vm,
         case VirtualMachine::CLONING:
         case VirtualMachine::CLONING_FAILURE:
             free_vm_resources(std::move(vm), true);
-        break;
+            break;
 
         case VirtualMachine::ACTIVE:
             lcm->trigger_delete(vid, ra);
-        break;
+            break;
 
         case VirtualMachine::DONE:
-        break;
+            break;
     }
 
     return 0;
@@ -1137,7 +1038,7 @@ int DispatchManager::delete_vm(unique_ptr<VirtualMachine> vm,
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::delete_vm(int vid, const RequestAttributes& ra,
-        std::string& error_str)
+                               std::string& error_str)
 {
     auto vm = vmpool->get(vid);
 
@@ -1154,16 +1055,13 @@ int DispatchManager::delete_vm(int vid, const RequestAttributes& ra,
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::delete_recreate(unique_ptr<VirtualMachine> vm,
-        const RequestAttributes& ra, string& error)
+                                     const RequestAttributes& ra, string& error)
 {
-    ostringstream oss;
-
     int rc = 0;
 
-    Template * vm_quotas_snp = nullptr;
+    Template vm_quotas_snp;
 
     VirtualMachineTemplate quota_tmpl;
-    bool do_quotas = false;
 
     vector<Template *> ds_quotas_snp;
 
@@ -1171,39 +1069,38 @@ int DispatchManager::delete_recreate(unique_ptr<VirtualMachine> vm,
 
     switch (vm->get_state())
     {
-        case VirtualMachine::POWEROFF:
-            error = "Cannot delete-recreate a powered off VM. Resume it first";
-            NebulaLog::log("DiM", Log::ERROR, error);
-            rc = -1;
-        break;
-
-        case VirtualMachine::SUSPENDED:
-            error = "Cannot delete-recreate a suspended VM. Resume it first";
-            NebulaLog::log("DiM", Log::ERROR, error);
-            rc = -1;
-        break;
-
         case VirtualMachine::INIT:
         case VirtualMachine::PENDING:
         case VirtualMachine::CLONING:
         case VirtualMachine::CLONING_FAILURE:
-        break;
+            break;
 
         case VirtualMachine::STOPPED:
+            vm->release_vnc_port();
+
+            [[fallthrough]];
+
         case VirtualMachine::UNDEPLOYED:
             vm_uid = vm->get_uid();
             vm_gid = vm->get_gid();
 
-            vm->delete_non_persistent_disk_snapshots(&vm_quotas_snp,
-                    ds_quotas_snp);
+            vm->get_quota_template(quota_tmpl, false, true);
 
-            do_quotas = true;
+            if (!Quotas::vm_check(vm_uid, vm_gid, &quota_tmpl, error))
+            {
+                return -1;
+            }
+
+            vm->delete_non_persistent_disk_snapshots(vm_quotas_snp,
+                                                     ds_quotas_snp);
+
+            [[fallthrough]];
 
         case VirtualMachine::HOLD:
             if (vm->hasHistory())
             {
                 vm->set_action(VMActions::DELETE_RECREATE_ACTION, ra.uid, ra.gid,
-                        ra.req_id);
+                               ra.req_id);
                 vmpool->update_history(vm.get());
             }
 
@@ -1214,21 +1111,20 @@ int DispatchManager::delete_recreate(unique_ptr<VirtualMachine> vm,
 
             vmpool->update(vm.get());
 
-            if ( do_quotas )
-            {
-                vm->get_quota_template(quota_tmpl, true);
-            }
-        break;
+            Nebula::instance().get_sm()->trigger_place();
+            break;
 
+        case VirtualMachine::POWEROFF:
+        case VirtualMachine::SUSPENDED:
         case VirtualMachine::ACTIVE: //Cleanup VM resources before PENDING
             lcm->trigger_delete_recreate(vm->get_oid(), ra);
-        break;
+            break;
 
         case VirtualMachine::DONE:
             error = "Cannot delete-recreate a VM already in DONE state";
             NebulaLog::log("DiM", Log::ERROR, error);
             rc = -1;
-        break;
+            break;
     }
 
     vm.reset(); //force unlock of vm mutex
@@ -1238,16 +1134,9 @@ int DispatchManager::delete_recreate(unique_ptr<VirtualMachine> vm,
         Quotas::ds_del_recreate(vm_uid, vm_gid, ds_quotas_snp);
     }
 
-    if ( vm_quotas_snp != nullptr )
+    if ( !vm_quotas_snp.empty() )
     {
-        Quotas::vm_del(vm_uid, vm_gid, vm_quotas_snp);
-
-        delete vm_quotas_snp;
-    }
-
-    if ( do_quotas )
-    {
-        Quotas::vm_check(vm_uid, vm_gid, &quota_tmpl, error);
+        Quotas::vm_del(vm_uid, vm_gid, &vm_quotas_snp);
     }
 
     return rc;
@@ -1257,14 +1146,14 @@ int DispatchManager::delete_recreate(unique_ptr<VirtualMachine> vm,
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::delete_vm_db(unique_ptr<VirtualMachine> vm,
-            const RequestAttributes& ra, string& error_str)
+                                  const RequestAttributes& ra, string& error_str)
 {
     HostShareCapacity sr;
 
     ostringstream oss;
     oss << "Deleting VM from DB " << vm->get_oid();
 
-    NebulaLog::log("DiM",Log::DEBUG,oss);
+    NebulaLog::log("DiM", Log::DEBUG, oss);
 
     switch (vm->get_state())
     {
@@ -1275,6 +1164,8 @@ int DispatchManager::delete_vm_db(unique_ptr<VirtualMachine> vm,
 
             hpool->del_capacity(vm->get_hid(), sr);
 
+            [[fallthrough]];
+
         case VirtualMachine::STOPPED:
         case VirtualMachine::UNDEPLOYED:
         case VirtualMachine::INIT:
@@ -1283,10 +1174,10 @@ int DispatchManager::delete_vm_db(unique_ptr<VirtualMachine> vm,
         case VirtualMachine::CLONING:
         case VirtualMachine::CLONING_FAILURE:
             free_vm_resources(std::move(vm), false);
-        break;
+            break;
 
         case VirtualMachine::DONE:
-        break;
+            break;
     }
 
     return 0;
@@ -1295,8 +1186,10 @@ int DispatchManager::delete_vm_db(unique_ptr<VirtualMachine> vm,
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-static void close_cp_history(VirtualMachinePool *vmpool, VirtualMachine *vm,
-        VMActions::Action action, const RequestAttributes& ra)
+void DispatchManager::close_cp_history(VirtualMachinePool *vmpool,
+                                       VirtualMachine *vm,
+                                       VMActions::Action action,
+                                       const RequestAttributes& ra)
 {
     time_t the_time = time(0);
     bool set_retime = false;
@@ -1337,7 +1230,7 @@ static void close_cp_history(VirtualMachinePool *vmpool, VirtualMachine *vm,
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::attach(int vid, VirtualMachineTemplate * tmpl,
-        const RequestAttributes& ra, string & err)
+                            const RequestAttributes& ra, string & err)
 {
     ostringstream oss;
 
@@ -1415,7 +1308,7 @@ int DispatchManager::attach(int vid, VirtualMachineTemplate * tmpl,
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::detach(int vid, int disk_id, const RequestAttributes& ra,
-        string&  error_str)
+                            string&  error_str)
 {
     ostringstream oss;
 
@@ -1443,18 +1336,16 @@ int DispatchManager::detach(int vid, int disk_id, const RequestAttributes& ra,
         return -1;
     }
 
-    if ( vm->set_attach_disk(disk_id) == -1 )
+    if ( vm->set_attach_disk(disk_id, error_str) == -1 )
     {
-        oss << "Could not detach disk with DISK_ID " << disk_id
-            << ", it does not exist.";
-        error_str = oss.str();
-
         NebulaLog::log("DiM", Log::ERROR, error_str);
 
         return -1;
     }
 
     vm->set_resched(false);
+
+    vm->set_vm_info();
 
     close_cp_history(vmpool, vm.get(), VMActions::DISK_DETACH_ACTION, ra);
 
@@ -1482,7 +1373,7 @@ int DispatchManager::detach(int vid, int disk_id, const RequestAttributes& ra,
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::snapshot_create(int vid, string& name, int& snap_id,
-        const RequestAttributes& ra, string& error_str)
+                                     const RequestAttributes& ra, string& error_str)
 {
     ostringstream oss;
 
@@ -1528,7 +1419,7 @@ int DispatchManager::snapshot_create(int vid, string& name, int& snap_id,
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::snapshot_revert(int vid, int snap_id,
-        const RequestAttributes& ra, string& error_str)
+                                     const RequestAttributes& ra, string& error_str)
 {
     ostringstream oss;
 
@@ -1587,7 +1478,7 @@ int DispatchManager::snapshot_revert(int vid, int snap_id,
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::snapshot_delete(int vid, int snap_id,
-        const RequestAttributes& ra,string& error_str)
+                                     const RequestAttributes& ra, string& error_str)
 {
     ostringstream oss;
 
@@ -1606,17 +1497,8 @@ int DispatchManager::snapshot_delete(int vid, int snap_id,
         return -1;
     }
 
-    bool is_keep_snapshots = false;
-
-    if ( vm->hasHistory() )
-    {
-        is_keep_snapshots = vmm->is_keep_snapshots(vm->get_vmm_mad());
-    }
-
-    if ( (vm->get_state() != VirtualMachine::ACTIVE ||
-                vm->get_lcm_state() != VirtualMachine::RUNNING) &&
-         (!is_keep_snapshots ||
-                vm->get_state() != VirtualMachine::POWEROFF) )
+    if ( vm->get_state() != VirtualMachine::ACTIVE ||
+         vm->get_lcm_state() != VirtualMachine::RUNNING )
     {
         oss << "Could not delete snapshot " << snap_id << " for VM " << vid
             << ", wrong state " << vm->state_str() << ".";
@@ -1655,7 +1537,7 @@ int DispatchManager::snapshot_delete(int vid, int snap_id,
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::attach_nic(int vid, VirtualMachineTemplate* tmpl,
-        const RequestAttributes& ra, string& error_str)
+                                const RequestAttributes& ra, string& error_str)
 {
     ostringstream oss;
 
@@ -1676,10 +1558,10 @@ int DispatchManager::attach_nic(int vid, VirtualMachineTemplate* tmpl,
     VirtualMachine::LcmState lcm_state = vm->get_lcm_state();
 
     bool is_running = state == VirtualMachine::ACTIVE &&
-        lcm_state == VirtualMachine::RUNNING;
+                      lcm_state == VirtualMachine::RUNNING;
 
     bool is_poweroff = state == VirtualMachine::POWEROFF &&
-        lcm_state == VirtualMachine::LCM_INIT;
+                       lcm_state == VirtualMachine::LCM_INIT;
 
     if (!is_running && !is_poweroff)
     {
@@ -1745,6 +1627,8 @@ int DispatchManager::attach_nic(int vid, VirtualMachineTemplate* tmpl,
         action = VMActions::ALIAS_ATTACH_ACTION;
     }
 
+    vm->set_vm_info();
+
     close_cp_history(vmpool, vm.get(), action, ra);
 
     if (vm->get_state() == VirtualMachine::ACTIVE)
@@ -1756,8 +1640,6 @@ int DispatchManager::attach_nic(int vid, VirtualMachineTemplate* tmpl,
         vm->log("DiM", Log::INFO, "VM NIC Successfully attached.");
 
         vm->clear_attach_nic();
-
-        vmpool->update_search(vm.get());
 
         time_t the_time = time(0);
 
@@ -1774,11 +1656,23 @@ int DispatchManager::attach_nic(int vid, VirtualMachineTemplate* tmpl,
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+static bool can_change_pci(const VirtualMachine& vm, string& error,
+        const VectorAttribute* attaching = nullptr)
+{
+    // Reject changes to an existing switch topology or an attach that creates one.
+    if (vm.has_pci_switch(attaching))
+    {
+        error = "PCI devices cannot be changed with a PCIe switch topology.";
+        return false;
+    }
+
+    return true;
+}
+
 int DispatchManager::detach_nic(int vid, int nic_id, const RequestAttributes& ra,
-        string&  error_str)
+                                string&  error_str)
 {
     ostringstream oss;
-    string        tmp_error;
 
     auto vm = vmpool->get(vid);
 
@@ -1795,10 +1689,10 @@ int DispatchManager::detach_nic(int vid, int nic_id, const RequestAttributes& ra
     VirtualMachine::LcmState lcm_state = vm->get_lcm_state();
 
     bool is_running = state == VirtualMachine::ACTIVE &&
-        lcm_state == VirtualMachine::RUNNING;
+                      lcm_state == VirtualMachine::RUNNING;
 
     bool is_poweroff = state == VirtualMachine::POWEROFF &&
-        lcm_state == VirtualMachine::LCM_INIT;
+                       lcm_state == VirtualMachine::LCM_INIT;
 
     if (!is_running && !is_poweroff)
     {
@@ -1808,6 +1702,12 @@ int DispatchManager::detach_nic(int vid, int nic_id, const RequestAttributes& ra
 
         NebulaLog::log("DiM", Log::ERROR, error_str);
 
+        return -1;
+    }
+
+    if (auto * nic = vm->get_nic(nic_id); nic && nic->is_pci() &&
+        !can_change_pci(*vm, error_str))
+    {
         return -1;
     }
 
@@ -1832,6 +1732,8 @@ int DispatchManager::detach_nic(int vid, int nic_id, const RequestAttributes& ra
     {
         action = VMActions::ALIAS_DETACH_ACTION;
     }
+
+    vm->set_vm_info();
 
     close_cp_history(vmpool, vm.get(), action, ra);
 
@@ -1865,10 +1767,6 @@ int DispatchManager::detach_nic(int vid, int nic_id, const RequestAttributes& ra
     {
         vm->log("DiM", Log::INFO, "VM NIC Successfully detached.");
 
-        vmpool->update(vm.get());
-
-        vmpool->update_search(vm.get());
-
         vmpool->delete_attach_nic(std::move(vm));
     }
 
@@ -1878,8 +1776,201 @@ int DispatchManager::detach_nic(int vid, int nic_id, const RequestAttributes& ra
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+int DispatchManager::update_nic(int vid, int nic_id, VirtualMachineTemplate* tmpl,
+                                bool append, const RequestAttributes& ra, std::string& error_str)
+{
+    ostringstream oss;
+    oss << "Error updating NIC (" << nic_id << ") for VM " << vid << ": ";
+
+    auto vm = vmpool->get(vid);
+
+    if ( !vm )
+    {
+        oss << "VM does not exist";
+        error_str = oss.str();
+
+        NebulaLog::error("DiM", error_str);
+
+        return -1;
+    }
+
+    VirtualMachineNic *nic = vm->get_nic(nic_id);
+
+    if ( !nic )
+    {
+        oss << "NIC does not exist";
+        error_str = oss.str();
+
+        NebulaLog::error("DiM", error_str);
+
+        return -1;
+    }
+
+    VirtualMachine::VmState  state     = vm->get_state();
+    VirtualMachine::LcmState lcm_state = vm->get_lcm_state();
+
+    bool is_update = false;
+
+    if (state == VirtualMachine::ACTIVE)
+    {
+        if (lcm_state == VirtualMachine::RUNNING)
+        {
+            is_update = true;
+        }
+        else
+        {
+            oss << "Wrong state " << vm->state_str();
+            error_str = oss.str();
+
+            NebulaLog::error("DiM", error_str);
+
+            return -1;
+        }
+    }
+
+    // Get new nic from the template
+    auto nic_va = tmpl->get("NIC");
+
+    if (!nic_va)
+    {
+        oss << "Wrong NIC definition, attribute is missing";
+        error_str = oss.str();
+
+        return -1;
+    }
+
+    VectorAttribute* va;
+
+    if (append)
+    {
+        va = nic->vector_attribute()->clone();
+
+        va->merge(nic_va, true);
+    }
+    else
+    {
+        va = nic_va;
+    }
+
+    VirtualMachineNic new_nic(va, nic_id);
+
+    auto rc = vm->nic_update(nic_id, &new_nic, is_update);
+
+    if (is_update && rc > 0)
+    {
+        int net_id = -1;
+
+        vm->set_state(VirtualMachine::HOTPLUG_NIC);
+
+        vm->set_vm_info();
+
+        close_cp_history(vmpool, vm.get(), VMActions::NIC_UPDATE_ACTION, ra);
+
+        nic->vector_value("NETWORK_ID", net_id);
+
+        vmm->updatenic(vm.get(), net_id);
+    }
+
+    if (append)
+    {
+        delete va;
+    }
+
+    vmpool->update(vm.get());
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int DispatchManager::recover_nic(int vid, int nic_id, int network_id,
+                                 string& error_str)
+{
+    ostringstream oss;
+    oss << "Error recovering NIC (" << nic_id << ") for VM " << vid << ": ";
+
+    if (auto vn = vnpool->get(network_id))
+    {
+        vn->clear_update_vm(vid);
+        vn->add_updating(vid);
+
+        vnpool->update(vn.get());
+    }
+
+    auto vm = vmpool->get_ro(vid);
+
+    if (!vm)
+    {
+        oss << "VM does not exist";
+        error_str = oss.str();
+
+        NebulaLog::error("DiM", error_str);
+
+        return -1;
+    }
+
+    VirtualMachineNic *nic = vm->get_nic(nic_id);
+
+    if ( !nic )
+    {
+        oss << "NIC does not exist";
+        error_str = oss.str();
+
+        NebulaLog::error("DiM", error_str);
+
+        return -1;
+    }
+
+    VirtualMachine::VmState  state     = vm->get_state();
+    VirtualMachine::LcmState lcm_state = vm->get_lcm_state();
+
+    if (state == VirtualMachine::ACTIVE &&
+        (lcm_state == VirtualMachine::BOOT ||
+         lcm_state == VirtualMachine::BOOT_MIGRATE ||
+         lcm_state == VirtualMachine::BOOT_SUSPENDED ||
+         lcm_state == VirtualMachine::BOOT_STOPPED ||
+         lcm_state == VirtualMachine::BOOT_UNDEPLOY ||
+         lcm_state == VirtualMachine::BOOT_POWEROFF ||
+         lcm_state == VirtualMachine::BOOT_UNKNOWN ||
+         lcm_state == VirtualMachine::BOOT_FAILURE ||
+         lcm_state == VirtualMachine::BOOT_MIGRATE_FAILURE ||
+         lcm_state == VirtualMachine::BOOT_UNDEPLOY_FAILURE ||
+         lcm_state == VirtualMachine::BOOT_STOPPED_FAILURE ||
+         lcm_state == VirtualMachine::MIGRATE ||
+         lcm_state == VirtualMachine::HOTPLUG_NIC ||
+         lcm_state == VirtualMachine::HOTPLUG_NIC_POWEROFF ||
+         lcm_state == VirtualMachine::UNKNOWN ))
+    {
+        oss << "VM in wrong state " << vm->state_str();
+        error_str = oss.str();
+
+        NebulaLog::error("DiM", error_str);
+
+        return -1;
+    }
+    else if (state == VirtualMachine::ACTIVE &&
+             (lcm_state == VirtualMachine::RUNNING ||
+              lcm_state == VirtualMachine::HOTPLUG ||
+              lcm_state == VirtualMachine::HOTPLUG_SNAPSHOT ||
+              lcm_state == VirtualMachine::HOTPLUG_SAVEAS ||
+              lcm_state == VirtualMachine::HOTPLUG_RESIZE ||
+              lcm_state == VirtualMachine::DISK_SNAPSHOT ||
+              lcm_state == VirtualMachine::DISK_SNAPSHOT_DELETE ||
+              lcm_state == VirtualMachine::DISK_RESIZE))
+    {
+        vmm->updatenic(vm.get(), network_id);
+    }
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
 int DispatchManager::disk_snapshot_create(int vid, int did, const string& name,
-        int& snap_id, const RequestAttributes& ra, string& error_str)
+                                          string fs_freeze, int& snap_id, const RequestAttributes& ra,
+                                          string& error_str)
 {
     ostringstream oss;
 
@@ -1891,6 +1982,27 @@ int DispatchManager::disk_snapshot_create(int vid, int did, const string& name,
             << ", VM does not exist";
         error_str = oss.str();
 
+        NebulaLog::log("DiM", Log::ERROR, error_str);
+
+        return -1;
+    }
+
+    static const vector<string> fs_modes = {
+        "NONE", "AGENT", "SUSPEND", "AGENT_TRY"
+    };
+
+    one_util::toupper(fs_freeze);
+
+    if (fs_freeze.empty())
+    {
+        fs_freeze = "NONE";
+    }
+    else if (std::find(fs_modes.begin(), fs_modes.end(), fs_freeze) == fs_modes.end())
+    {
+        oss << "Invalid FS_FREEZE mode '" << fs_freeze
+            << "'. Valid modes are NONE, AGENT, SUSPEND, and AGENT_TRY.";
+
+        error_str = oss.str();
         NebulaLog::log("DiM", Log::ERROR, error_str);
 
         return -1;
@@ -1912,10 +2024,40 @@ int DispatchManager::disk_snapshot_create(int vid, int did, const string& name,
         return -1;
     }
 
+    // Powered-off snapshots always use the existing offline path.
+    if (state == VirtualMachine::POWEROFF)
+    {
+        fs_freeze = "NONE";
+    }
+
+    if (fs_freeze != "NONE")
+    {
+        string reason;
+
+        if (state == VirtualMachine::SUSPENDED)
+        {
+            reason = "guest filesystem quiescing is not supported for suspended VMs";
+        }
+        else if (vm->get_vmm_mad() != "kvm")
+        {
+            reason = "guest filesystem quiescing is only supported for KVM VMs"
+                " (VMM_MAD=" + vm->get_vmm_mad() + ")";
+        }
+
+        if (!reason.empty())
+        {
+            oss << "Could not create a new disk snapshot for VM " << vid
+                << " in state " << vm->state_str() << ", " << reason;
+            error_str = oss.str();
+            NebulaLog::log("DiM", Log::ERROR, error_str);
+            return -1;
+        }
+    }
+
     // Set the VM info in the history before the snapshot is added to VM
     vm->set_vm_info();
 
-    snap_id = vm->new_disk_snapshot(did, name, error_str);
+    snap_id = vm->new_disk_snapshot(did, name, error_str, fs_freeze);
 
     if (snap_id == -1)
     {
@@ -1927,37 +2069,28 @@ int DispatchManager::disk_snapshot_create(int vid, int did, const string& name,
         case VirtualMachine::POWEROFF:
             vm->set_state(VirtualMachine::ACTIVE);
             vm->set_state(VirtualMachine::DISK_SNAPSHOT_POWEROFF);
+
+            tm->trigger_snapshot_create(vid);
             break;
 
         case VirtualMachine::SUSPENDED:
             vm->set_state(VirtualMachine::ACTIVE);
             vm->set_state(VirtualMachine::DISK_SNAPSHOT_SUSPENDED);
+
+            tm->trigger_snapshot_create(vid);
             break;
 
         case VirtualMachine::ACTIVE:
             vm->set_state(VirtualMachine::ACTIVE);
             vm->set_state(VirtualMachine::DISK_SNAPSHOT);
-            break;
-
-        default: break;
-    }
-
-    close_cp_history(vmpool, vm.get(), VMActions::DISK_SNAPSHOT_CREATE_ACTION, ra);
-
-    switch (state)
-    {
-        case VirtualMachine::POWEROFF:
-        case VirtualMachine::SUSPENDED:
-            tm->trigger_snapshot_create(vid);
-            break;
-
-        case VirtualMachine::ACTIVE:
 
             vmm->trigger_disk_snapshot_create(vid);
             break;
 
         default: break;
     }
+
+    close_cp_history(vmpool, vm.get(), VMActions::DISK_SNAPSHOT_CREATE_ACTION, ra);
 
     vmpool->update(vm.get());
 
@@ -1968,7 +2101,7 @@ int DispatchManager::disk_snapshot_create(int vid, int did, const string& name,
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::disk_snapshot_revert(int vid, int did, int snap_id,
-        const RequestAttributes& ra, string& error_str)
+                                          const RequestAttributes& ra, string& error_str)
 {
     ostringstream oss;
 
@@ -1988,8 +2121,7 @@ int DispatchManager::disk_snapshot_revert(int vid, int did, int snap_id,
     VirtualMachine::VmState  state  = vm->get_state();
     VirtualMachine::LcmState lstate = vm->get_lcm_state();
 
-    if ((state !=VirtualMachine::POWEROFF || lstate !=VirtualMachine::LCM_INIT)&&
-        (state !=VirtualMachine::SUSPENDED|| lstate !=VirtualMachine::LCM_INIT))
+    if (state != VirtualMachine::POWEROFF || lstate != VirtualMachine::LCM_INIT)
     {
         oss << "Could not revert to disk snapshot for VM " << vid
             << ", wrong state " << vm->state_str() << ".";
@@ -2010,7 +2142,7 @@ int DispatchManager::disk_snapshot_revert(int vid, int did, int snap_id,
     if (vm->set_snapshot_disk(did, snap_id) == -1)
     {
         oss << "Disk id (" << did << ") or snapshot id ("
-            << snap_id << ") is not invalid.";
+            << snap_id << ") is not valid.";
 
         error_str = oss.str();
 
@@ -2018,22 +2150,12 @@ int DispatchManager::disk_snapshot_revert(int vid, int did, int snap_id,
         return -1;
     }
 
+    vm->set_vm_info();
+
     close_cp_history(vmpool, vm.get(), VMActions::DISK_SNAPSHOT_REVERT_ACTION, ra);
 
-    switch (state)
-    {
-        case VirtualMachine::POWEROFF:
-            vm->set_state(VirtualMachine::ACTIVE);
-            vm->set_state(VirtualMachine::DISK_SNAPSHOT_REVERT_POWEROFF);
-            break;
-
-        case VirtualMachine::SUSPENDED:
-            vm->set_state(VirtualMachine::ACTIVE);
-            vm->set_state(VirtualMachine::DISK_SNAPSHOT_REVERT_SUSPENDED);
-            break;
-
-        default: break;
-    }
+    vm->set_state(VirtualMachine::ACTIVE);
+    vm->set_state(VirtualMachine::DISK_SNAPSHOT_REVERT_POWEROFF);
 
     vmpool->update(vm.get());
 
@@ -2046,7 +2168,7 @@ int DispatchManager::disk_snapshot_revert(int vid, int did, int snap_id,
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::disk_snapshot_delete(int vid, int did, int snap_id,
-        const RequestAttributes& ra, string& error_str)
+                                          const RequestAttributes& ra, string& error_str)
 {
 
     auto vm = vmpool->get(vid);
@@ -2089,7 +2211,14 @@ int DispatchManager::disk_snapshot_delete(int vid, int did, int snap_id,
         return -1;
     }
 
-    if (!snaps->test_delete(snap_id, error_str))
+    const VirtualMachineDisk * disk = vm->get_disk(did);
+
+    if (disk == nullptr)
+    {
+        return -1;
+    }
+
+    if (!snaps->test_delete(snap_id, disk->is_persistent(), error_str))
     {
         return -1;
     }
@@ -2135,7 +2264,7 @@ int DispatchManager::disk_snapshot_delete(int vid, int did, int snap_id,
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::disk_resize(int vid, int did, long long new_size,
-        const RequestAttributes& ra, string& error_str)
+                                 const RequestAttributes& ra, string& error_str)
 {
     ostringstream oss;
 
@@ -2181,39 +2310,33 @@ int DispatchManager::disk_resize(int vid, int did, long long new_size,
         case VirtualMachine::POWEROFF:
             vm->set_state(VirtualMachine::ACTIVE);
             vm->set_state(VirtualMachine::DISK_RESIZE_POWEROFF);
+
+            tm->trigger_resize(vid);
             break;
 
         case VirtualMachine::UNDEPLOYED:
             vm->set_state(VirtualMachine::ACTIVE);
             vm->set_state(VirtualMachine::DISK_RESIZE_UNDEPLOYED);
+
+            tm->trigger_resize(vid);
             break;
 
         case VirtualMachine::ACTIVE:
             vm->set_state(VirtualMachine::ACTIVE);
             vm->set_state(VirtualMachine::DISK_RESIZE);
-            break;
 
-        default: break;
-    }
-
-    close_cp_history(vmpool, vm.get(), VMActions::DISK_RESIZE_ACTION, ra);
-
-    switch (state)
-    {
-        case VirtualMachine::POWEROFF:
-        case VirtualMachine::UNDEPLOYED:
-            tm->trigger_resize(vid);
-            break;
-
-        case VirtualMachine::ACTIVE:
             vmm->trigger_disk_resize(vid);
             break;
 
         default: break;
     }
 
+    if (state != VirtualMachine::UNDEPLOYED)
+    {
+        close_cp_history(vmpool, vm.get(), VMActions::DISK_RESIZE_ACTION, ra);
+    }
+
     vmpool->update(vm.get());
-    vmpool->update_search(vm.get());
 
     return 0;
 }
@@ -2222,7 +2345,7 @@ int DispatchManager::disk_resize(int vid, int did, long long new_size,
 /* -------------------------------------------------------------------------- */
 
 int DispatchManager::live_updateconf(std::unique_ptr<VirtualMachine> vm,
-        const RequestAttributes& ra, string& error_str)
+                                     const RequestAttributes& ra, string& error_str)
 {
     ostringstream oss;
 
@@ -2249,7 +2372,877 @@ int DispatchManager::live_updateconf(std::unique_ptr<VirtualMachine> vm,
     vmm->trigger_update_conf(vm->get_oid());
 
     vmpool->update(vm.get());
-    vmpool->update_search(vm.get());
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int DispatchManager::attach_sg(int vid, int nicid, int sgid,
+                               const RequestAttributes& ra, string& error_str)
+{
+    ostringstream oss;
+
+    bool is_update = false;
+
+    // -------------------------------------------------------------------------
+    // Check action consistency:
+    // - Object exists VM, NIC and SG
+    // - State is compatible with operation
+    // -------------------------------------------------------------------------
+    if ( sgpool->exist(sgid) < 0 )
+    {
+        oss << "Could not attach SG " << sgid << " to VM, SG does not exist";
+        error_str = oss.str();
+
+        return -1;
+    }
+
+    if ( auto vm = vmpool->get(vid) )
+    {
+        VirtualMachine::LcmState lstate = vm->get_lcm_state();
+
+        switch (lstate)
+        {
+            //Cannnot update VM, SG rules being updated/created
+            case VirtualMachine::BOOT:
+            case VirtualMachine::BOOT_MIGRATE:
+            case VirtualMachine::BOOT_SUSPENDED:
+            case VirtualMachine::BOOT_STOPPED:
+            case VirtualMachine::BOOT_UNDEPLOY:
+            case VirtualMachine::BOOT_POWEROFF:
+            case VirtualMachine::BOOT_UNKNOWN:
+            case VirtualMachine::BOOT_FAILURE:
+            case VirtualMachine::BOOT_MIGRATE_FAILURE:
+            case VirtualMachine::BOOT_UNDEPLOY_FAILURE:
+            case VirtualMachine::BOOT_STOPPED_FAILURE:
+            case VirtualMachine::MIGRATE:
+            case VirtualMachine::HOTPLUG_NIC:
+            case VirtualMachine::HOTPLUG_NIC_POWEROFF:
+            case VirtualMachine::UNKNOWN:
+                oss << "VM " << vid << " is in wrong state " << vm->state_str();
+                error_str = oss.str();
+
+                return -1;
+
+            //Update SG rules at host
+            case VirtualMachine::RUNNING:
+            case VirtualMachine::HOTPLUG:
+            case VirtualMachine::HOTPLUG_SNAPSHOT:
+            case VirtualMachine::HOTPLUG_SAVEAS:
+            case VirtualMachine::HOTPLUG_RESIZE:
+            case VirtualMachine::DISK_SNAPSHOT:
+            case VirtualMachine::DISK_SNAPSHOT_DELETE:
+            case VirtualMachine::DISK_RESIZE:
+                is_update = true;
+                break;
+
+            default:
+                break;
+        }
+
+        auto nic = vm->get_nic(nicid);
+
+        if ( nic == nullptr )
+        {
+            oss << "VM " << vid << " doesn't have NIC id " << nicid;
+            error_str = oss.str();
+
+            return -1;
+        }
+
+        set<int> sgs;
+        nic->get_security_groups(sgs);
+
+        if (sgs.find(sgid) != sgs.end())
+        {
+            oss << "VM " << vid << " SG " << sgid << " already in NIC " << nicid;
+            error_str = oss.str();
+
+            return -1;
+        }
+
+        // ----------------------------------------------------------------------
+        // Update VM data
+        // - NIC to include new SG
+        // - Template to include new SG rules (note can be there already)
+        // ----------------------------------------------------------------------
+        vector<VectorAttribute *> sg_rules;
+
+        sgpool->get_security_group_rules(-1, sgid, sg_rules);
+
+        nic->add_security_group(sgid);
+
+        vm->remove_security_group(sgid); //duplicates
+
+        vm->add_template_attribute(sg_rules);
+
+        vmpool->update(vm.get());
+
+        if ( is_update )
+        {
+            vmm->updatesg(vm.get(), sgid);
+        }
+    }
+    else
+    {
+        oss << "Could not attach SG to VM " << vid << ", VM does not exist";
+        error_str = oss.str();
+
+        return -1;
+    }
+
+    if (auto sg = sgpool->get(sgid))
+    {
+        sg->del_vm(vid);
+
+        if ( is_update )
+        {
+            sg->add_updating(vid);
+        }
+        else
+        {
+            sg->add_vm(vid);
+        }
+
+        sgpool->update(sg.get());
+    }
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int DispatchManager::detach_sg(int vid, int nicid, int sgid,
+                               const RequestAttributes& ra, string& error_str)
+{
+    ostringstream oss;
+
+    bool is_update = false;
+
+    vector<VectorAttribute *> sg_rules;
+
+    // -------------------------------------------------------------------------
+    // Check action consistency:
+    // - Object exists VM, NIC and SG
+    // - State is compatible with operation
+    // -------------------------------------------------------------------------
+    if ( auto vm = vmpool->get(vid) )
+    {
+        VirtualMachine::LcmState lstate = vm->get_lcm_state();
+
+        switch (lstate)
+        {
+            //Cannnot update VM, SG rules being updated/created
+            case VirtualMachine::BOOT:
+            case VirtualMachine::BOOT_MIGRATE:
+            case VirtualMachine::BOOT_SUSPENDED:
+            case VirtualMachine::BOOT_STOPPED:
+            case VirtualMachine::BOOT_UNDEPLOY:
+            case VirtualMachine::BOOT_POWEROFF:
+            case VirtualMachine::BOOT_UNKNOWN:
+            case VirtualMachine::BOOT_FAILURE:
+            case VirtualMachine::BOOT_MIGRATE_FAILURE:
+            case VirtualMachine::BOOT_UNDEPLOY_FAILURE:
+            case VirtualMachine::BOOT_STOPPED_FAILURE:
+            case VirtualMachine::MIGRATE:
+            case VirtualMachine::HOTPLUG_NIC:
+            case VirtualMachine::HOTPLUG_NIC_POWEROFF:
+            case VirtualMachine::UNKNOWN:
+                oss << "VM " << vid << " is in wrong state " << vm->state_str();
+                error_str = oss.str();
+
+                return -1;
+
+            //Update SG rules at host
+            case VirtualMachine::RUNNING:
+            case VirtualMachine::HOTPLUG:
+            case VirtualMachine::HOTPLUG_SNAPSHOT:
+            case VirtualMachine::HOTPLUG_SAVEAS:
+            case VirtualMachine::HOTPLUG_RESIZE:
+            case VirtualMachine::DISK_SNAPSHOT:
+            case VirtualMachine::DISK_SNAPSHOT_DELETE:
+            case VirtualMachine::DISK_RESIZE:
+                is_update = true;
+                break;
+
+            default:
+                break;
+        }
+
+        auto nic = vm->get_nic(nicid);
+
+        if ( nic == nullptr )
+        {
+            oss << "VM " << vid << " doesn't have NIC id " << nicid;
+            error_str = oss.str();
+
+            return -1;
+        }
+
+        set<int> sgs;
+        nic->get_security_groups(sgs);
+
+        if (sgs.find(sgid) == sgs.end())
+        {
+            oss << "VM " << vid << " NIC " << nicid << " doesn't contain SG " << sgid;
+            error_str = oss.str();
+
+            return -1;
+        }
+
+        // ----------------------------------------------------------------------
+        // Update VM data
+        // - NIC to remove SG
+        // - Template with remaining SG rules (could be empty)
+        // ----------------------------------------------------------------------
+        nic->remove_security_group(sgid);
+
+        vm->remove_security_group(sgid);
+
+        sgs.clear();
+        vm->get_security_groups(sgs);
+
+        if (sgs.find(sgid) != sgs.end())
+        {
+            sgpool->get_security_group_rules(-1, sgid, sg_rules);
+
+            vm->add_template_attribute(sg_rules);
+        }
+
+        vmpool->update(vm.get());
+
+        if ( is_update )
+        {
+            vmm->updatesg(vm.get(), sgid);
+        }
+    }
+    else
+    {
+        oss << "Could not attach SG to VM " << vid << ", VM does not exist";
+        error_str = oss.str();
+
+        return -1;
+    }
+
+    if (auto sg = sgpool->get(sgid))
+    {
+        sg->del_vm(vid);
+
+        if (!sg_rules.empty())
+        {
+            // The SG is in other NIC, keep the VM in the SG list
+            if ( is_update )
+            {
+                sg->add_updating(vid);
+            }
+            else
+            {
+                sg->add_vm(vid);
+            }
+        }
+
+        sgpool->update(sg.get());
+    }
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int DispatchManager::backup(int vid, int backup_ds_id, bool reset,
+                            const RequestAttributes& ra, string& error_str)
+{
+    ostringstream oss;
+
+    auto vm = vmpool->get(vid);
+
+    if ( vm == nullptr )
+    {
+        oss << "Could not create a new backup for VM " << vid
+            << ", VM does not exist";
+        error_str = oss.str();
+
+        return -1;
+    }
+
+    // -------------------------------------------------------------------------
+    // Set BACKUP state
+    // -------------------------------------------------------------------------
+    VirtualMachine::VmState state = vm->get_state();
+
+    if ( vm->backups().active_flatten() )
+    {
+        oss << "Could not create a new backup for VM " << vid
+            << ", consolidating backup increments";
+        error_str = oss.str();
+
+        return -1;
+    }
+
+    switch (state)
+    {
+        case VirtualMachine::ACTIVE:
+            if (vm->get_lcm_state() != VirtualMachine::RUNNING)
+            {
+                oss << "Could not create a new backup for VM " << vid
+                    << ", wrong state " << vm->state_str() << ".";
+                error_str = oss.str();
+
+                return -1;
+            }
+
+            vm->set_state(VirtualMachine::BACKUP);
+            break;
+
+        case VirtualMachine::POWEROFF:
+            vm->set_state(VirtualMachine::ACTIVE);
+            vm->set_state(VirtualMachine::BACKUP_POWEROFF);
+            break;
+
+        default:
+            oss << "Could not create a new backup for VM " << vid
+                << ", wrong state " << vm->state_str() << ".";
+
+            error_str = oss.str();
+            return -1;
+    }
+
+    if (auto ds = Nebula::instance().get_dspool()->get_ro(backup_ds_id))
+    {
+        auto bridge = ds->bridge(vid);
+
+        if (!bridge.empty())
+        {
+            vm->backups().last_bridge(bridge);
+        }
+    }
+
+    vm->backups().last_datastore_id( backup_ds_id );
+
+    if (reset)
+    {
+        vm->backups().last_increment_id(-1);
+        vm->backups().incremental_backup_id(-1);
+    }
+
+    vmm->trigger_backup(vid);
+
+    vm->set_resched(false);
+
+    vm->set_vm_info();
+
+    close_cp_history(vmpool, vm.get(), VMActions::BACKUP_ACTION, ra);
+
+    vmpool->update(vm.get());
+
+    vm.reset();
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int DispatchManager::backup_cancel(int vid,
+                                   const RequestAttributes& ra, string& error_str)
+{
+    ostringstream oss;
+
+    VirtualMachine::LcmState state;
+
+    if ( auto vm = vmpool->get(vid) )
+    {
+        state = vm->get_lcm_state();
+    }
+    else
+    {
+        oss << "Could not cancel backup for VM " << vid
+            << ", VM does not exist";
+        error_str = oss.str();
+
+        return -1;
+    }
+
+    // Check backup state
+    if (state != VirtualMachine::BACKUP &&
+        state != VirtualMachine::BACKUP_POWEROFF)
+    {
+        oss << "Could not cancel backup for VM " << vid
+            << ", no backup in progress";
+        error_str = oss.str();
+
+        return -1;
+    }
+
+    vmm->trigger_backup_cancel(vid);
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int DispatchManager::restore(int vid, int img_id, int inc_id, int disk_id,
+                             const RequestAttributes& ra, std::string& error_str)
+{
+    auto vm = vmpool->get(vid);
+
+    if ( vm == nullptr )
+    {
+        error_str = "Could not restore VM, it does not exist";
+        return -1;
+    }
+
+    if (vm->get_state() != VirtualMachine::POWEROFF)
+    {
+        error_str = "Could not restore VM, it must be in poweroff";
+        return -1;
+    }
+
+    vm->set_state(VirtualMachine::ACTIVE);
+    vm->set_state(VirtualMachine::RESTORE);
+
+    // Call driver action to copy disk from image backup to VM system disk
+    tm->trigger_restore(vm->get_oid(), img_id, inc_id, disk_id);
+
+    vm->set_vm_info();
+
+    close_cp_history(vmpool, vm.get(), VMActions::RESTORE_ACTION, ra);
+
+    vmpool->update(vm.get());
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+static int test_set_capacity(VirtualMachine * vm, float cpu, long mem, int vcpu,
+                             bool enforce, string& error)
+{
+    HostPool * hpool = Nebula::instance().get_hpool();
+
+    int rc;
+
+    if ( vm->get_state() == VirtualMachine::POWEROFF ||
+         (vm->get_state() == VirtualMachine::ACTIVE &&
+          vm->get_lcm_state() == VirtualMachine::RUNNING))
+    {
+        HostShareCapacity sr;
+
+        auto host = hpool->get(vm->get_hid());
+
+        if ( host == nullptr )
+        {
+            error = "Could not update host";
+            return -1;
+        }
+
+        vm->get_capacity(sr);
+
+        if (HostSharePCI::has_switch(sr.pci))
+        {
+            error = "Resize requiring PCI reallocation is unsupported with PCIe switches.";
+            return -1;
+        }
+
+        host->del_capacity(sr);
+
+        rc = vm->resize(cpu, mem, vcpu, error);
+
+        if ( rc == -1 )
+        {
+            return -1;
+        }
+
+        vm->get_capacity(sr);
+
+        if (!host->test_capacity(sr, error, enforce))
+        {
+            return -1;
+        }
+
+        host->add_capacity(sr);
+
+        hpool->update(host.get());
+    }
+    else
+    {
+        rc = vm->resize(cpu, mem, vcpu, error);
+    }
+
+    return rc;
+}
+
+int DispatchManager::resize(int vid, float cpu, int vcpu, long memory, bool enforce,
+                            const RequestAttributes& ra, string& error_str)
+{
+    /* ---------------------------------------------------------------------- */
+    /*  Check & update VM & host capacity                                     */
+    /* ---------------------------------------------------------------------- */
+    auto vm = vmpool->get(vid);
+
+    if (vm == nullptr)
+    {
+        error_str = "Virtual machine does not exist";
+
+        return -1;
+    }
+
+    int rc;
+    bool update_history = true;
+
+    switch (vm->get_state())
+    {
+        case VirtualMachine::INIT:
+        case VirtualMachine::PENDING:
+        case VirtualMachine::HOLD:
+        case VirtualMachine::UNDEPLOYED:
+        case VirtualMachine::CLONING:
+        case VirtualMachine::CLONING_FAILURE:
+            update_history = false;
+            [[fallthrough]];
+
+        case VirtualMachine::POWEROFF: //Only check host capacity in POWEROFF
+            rc = test_set_capacity(vm.get(), cpu, memory, vcpu, enforce, error_str);
+            break;
+
+        case VirtualMachine::ACTIVE:
+        {
+            if (vm->get_lcm_state() != VirtualMachine::RUNNING)
+            {
+                rc = -1;
+                error_str = "Cannot resize a VM in state " + vm->state_str();
+                break;
+            }
+
+            if (vm->is_pinned())
+            {
+                rc = -1;
+                error_str = "Cannot resize a pinned VM";
+                break;
+            }
+
+            if (!vmm->is_live_resize(vm->get_vmm_mad()))
+            {
+                rc = -1;
+                error_str = "Hotplug resize not supported by driver "
+                            + vm->get_vmm_mad();
+                break;
+            }
+
+            long omemory;
+            float ocpu;
+            int ovcpu;
+
+            vm->get_template_attribute("MEMORY", omemory);
+            vm->get_template_attribute("CPU", ocpu);
+            vm->get_template_attribute("VCPU", ovcpu);
+
+            if (ocpu == cpu && omemory == memory && ovcpu == vcpu)
+            {
+                rc = 0;
+                error_str = "Nothing to resize";
+                break;
+            }
+
+            rc = test_set_capacity(vm.get(), cpu, memory, vcpu, enforce, error_str);
+
+            if (rc == 0)
+            {
+                vm->set_state(VirtualMachine::HOTPLUG_RESIZE);
+
+                vm->store_resize(ocpu, omemory, ovcpu);
+
+                vm->set_resched(false);
+
+                vmm->trigger_resize(vid);
+            }
+            break;
+        }
+
+        case VirtualMachine::STOPPED:
+        case VirtualMachine::DONE:
+        case VirtualMachine::SUSPENDED:
+            rc = -1;
+            error_str = "Cannot resize a VM in state " + vm->state_str();
+            break;
+    }
+
+    if (rc == 0)
+    {
+        if (vm->hasHistory() && update_history)
+        {
+            close_cp_history(vmpool, vm.get(), VMActions::RESIZE_ACTION, ra);
+        }
+
+        vmpool->update(vm.get());
+    }
+
+    return rc;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int DispatchManager::attach_pci(int vid, VectorAttribute * pci,
+                                const RequestAttributes& ra, string& error_str)
+{
+    auto vm = vmpool->get(vid);
+
+    if ( vm == nullptr )
+    {
+        error_str = "Virtual machine does not exist";
+        return -1;
+    }
+
+    if ((vm->get_state() != VirtualMachine::POWEROFF &&
+         vm->get_state() != VirtualMachine::UNDEPLOYED) ||
+        vm->get_lcm_state() != VirtualMachine::LCM_INIT)
+    {
+        error_str = "VM in wrong state, it has to be in poweroff";
+        return -1;
+    }
+
+    int hid;
+
+    if (vm->hasHistory())
+    {
+        hid = vm->get_hid();
+    }
+    else
+    {
+        error_str = "Could not find host information";
+        return -1;
+    }
+
+    if (!can_change_pci(*vm, error_str, pci))
+    {
+        return -1;
+    }
+
+    unique_ptr<Host> host;
+
+    if (vm->get_state() == VirtualMachine::POWEROFF)
+    {
+        HostShareCapacity sr;
+
+        sr.vmid = vid;
+        sr.pci.push_back(pci);
+
+        host = hpool->get(hid);
+
+        if ( host == nullptr )
+        {
+            error_str = "Could not find host information";
+            return -1;
+        }
+
+        if (!host->add_pci(sr))
+        {
+            error_str = "Cannot assign PCI device in host. Check address and free devices";
+            return -1;
+        }
+    }
+
+    if ( vm->attach_pci(pci, error_str) == -1 )
+    {
+        return -1;
+    }
+
+    if (host)
+    {
+        hpool->update(host.get());
+    }
+
+    if (vm->get_state() != VirtualMachine::UNDEPLOYED)
+    {
+        close_cp_history(vmpool, vm.get(), VMActions::PCI_ATTACH_ACTION, ra);
+    }
+
+    vm->log("DiM", Log::INFO, "PCI device successfully attached.");
+
+    time_t the_time = time(0);
+
+    vm->set_running_etime(the_time);
+
+    vmpool->update_history(vm.get());
+
+    vmpool->update(vm.get());
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int DispatchManager::detach_pci(int vid, int pci_id, const RequestAttributes& ra,
+                                string&  error_str)
+{
+    auto vm = vmpool->get(vid);
+
+    if ( vm == nullptr )
+    {
+        error_str = "Virtual machine does not exist";
+        return -1;
+    }
+
+    if ((vm->get_state() != VirtualMachine::POWEROFF &&
+         vm->get_state() != VirtualMachine::UNDEPLOYED) ||
+        vm->get_lcm_state() != VirtualMachine::LCM_INIT)
+    {
+        error_str = "VM in wrong state, it has to be in poweroff";
+        return -1;
+    }
+
+    int hid = -1;
+
+    if (vm->hasHistory())
+    {
+        hid = vm->get_hid();
+    }
+
+    VectorAttribute * vpci = vm->get_pci(pci_id);
+
+    if (vpci == nullptr)
+    {
+        error_str = "PCI device not found";
+        return -1;
+    }
+
+    if ( vpci->vector_value("TYPE") == "NIC" )
+    {
+        error_str = "Use one.vm.detachnic to detach this PCI device";
+        return -1;
+    }
+
+    if (!can_change_pci(*vm, error_str))
+    {
+        return -1;
+    }
+
+    HostShareCapacity sr;
+
+    sr.vmid = vid;
+    sr.pci.push_back(vpci);
+
+    if (auto host = hpool->get(hid))
+    {
+        host->del_pci(sr);
+        hpool->update(host.get());
+    }
+
+    int uid = vm->get_uid();
+    int gid = vm->get_gid();
+
+    Template quota_tmpl;
+    quota_tmpl.add("CLUSTER_ID", vm->get_cid());
+    quota_tmpl.add("PCI_DEV", 1);
+
+    vm->detach_pci(vpci);
+
+    if (vm->get_state() != VirtualMachine::UNDEPLOYED)
+    {
+        close_cp_history(vmpool, vm.get(), VMActions::PCI_DETACH_ACTION, ra);
+    }
+
+    vm->log("DiM", Log::INFO, "PCI device successfully deatached.");
+
+    time_t the_time = time(0);
+
+    vm->set_running_etime(the_time);
+
+    vmpool->update_history(vm.get());
+
+    vmpool->update(vm.get());
+
+    Quotas::quota_del(Quotas::VM, uid, gid, &quota_tmpl);
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int DispatchManager::exec(int vid, const string& cmd, const string& cmd_stdin,
+                          const RequestAttributes& ra, std::string& error_str)
+{
+    auto vm = vmpool->get(vid);
+
+    if ( vm == nullptr )
+    {
+        error_str = "Could not execute command, VM does not exist";
+        return -1;
+    }
+
+    if (vm->get_state() != VirtualMachine::ACTIVE ||
+        vm->get_lcm_state() != VirtualMachine::RUNNING)
+    {
+        error_str = "Could not execute command, VM must be in running";
+        return -1;
+    }
+
+    if (vm->get_vm_exec_status() == "EXECUTING")
+    {
+        error_str = "Could not execute command, a command is already being executed";
+        return -1;
+    }
+
+    vm->set_state(VirtualMachine::HOTPLUG);
+
+    vm->clear_vm_exec();
+    vm->set_vm_exec_attribute("COMMAND", cmd);
+    vm->set_vm_exec_attribute("STDIN", cmd_stdin);
+
+    close_cp_history(vmpool, vm.get(), VMActions::EXEC_ACTION, ra);
+
+    // Call driver action to execute command on VM
+    vmm->trigger_exec(vm->get_oid());
+
+    vmpool->update(vm.get());
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int DispatchManager::exec_cancel(int vid, const RequestAttributes& ra,
+                                 std::string& error_str)
+{
+    auto vm = vmpool->get(vid);
+
+    if ( vm == nullptr )
+    {
+        error_str = "Could not cancel command, VM does not exist";
+        return -1;
+    }
+
+    if (vm->get_state() != VirtualMachine::ACTIVE ||
+        vm->get_lcm_state() != VirtualMachine::RUNNING)
+    {
+        error_str = "Could not cancel command, VM must be in running";
+        return -1;
+    }
+
+    if (vm->get_vm_exec_status() != "EXECUTING")
+    {
+        error_str = "Could not cancel command, there is no command being executed";
+        return -1;
+    }
+
+    vm->set_state(VirtualMachine::HOTPLUG);
+
+    close_cp_history(vmpool, vm.get(), VMActions::EXEC_CANCEL_ACTION, ra);
+
+    // Call driver action to cancel command on VM
+    vmm->trigger_exec_cancel(vm->get_oid());
+
+    vmpool->update(vm.get());
 
     return 0;
 }

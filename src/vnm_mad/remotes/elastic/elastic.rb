@@ -1,6 +1,6 @@
 # rubocop:disable Naming/FileName
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -17,8 +17,37 @@
 
 require 'vnmmad'
 require 'opennebula'
-require 'oneprovision'
+require 'opennebula/oneform_client'
 require 'ssh_stream'
+
+# Generic class for elastic providers
+class GenericProvider
+
+    def initialize(provider, host)
+        @provider = provider
+        @host     = host
+
+        @resource_id = host['TEMPLATE/ONEFORM/UUID']
+        @connection  = provider[:connection]
+    end
+
+    # Assign a private IP to the instance, associate given elastic ip with it
+    #   @param ip               [String]  private_ip of the VM
+    #   @param external         [String]  public_ip given by the provider
+    #   @param opts             [Hash]
+    #   @return 0 on success, 1 on error
+    def assign(ip, external, opts = {})
+        raise NotImplementedError
+    end
+
+    #  Unassign a public_ip from an instance
+    #   @param ip       [String] the VM private ip
+    #   @param external [String] the public ip
+    def unassign(ip, external, opts = {})
+        raise NotImplementedError
+    end
+
+end
 
 # Elastic Driver
 class ElasticDriver < VNMMAD::VNMDriver
@@ -29,6 +58,9 @@ class ElasticDriver < VNMMAD::VNMDriver
     # Filter to look for NICs managed by this diver
     XPATH_FILTER = "TEMPLATE/NIC[VN_MAD='elastic']"
 
+    XPATH_FILTER_ATTACH_NIC = 'TEMPLATE/NIC[ATTACH="YES"]/NIC_ID'
+    XPATH_FILTER_ATTACH_NIC_ALIAS = 'TEMPLATE/NIC_ALIAS[ATTACH="YES"]/NIC_ID'
+
     def initialize(vm, hostname, deploy_id = nil)
         super(vm, XPATH_FILTER, deploy_id)
 
@@ -36,7 +68,7 @@ class ElasticDriver < VNMMAD::VNMDriver
         @ssh     = SshStreamCommand.new(hostname, nil)
         @mapping = {}
 
-        client = OpenNebula::Client.new
+        client  = OpenNebula::Client.new
         host_id = @vm['/VM/HISTORY_RECORDS/HISTORY/HID']
         @host   = OpenNebula::Host.new_with_id(host_id, client)
 
@@ -44,16 +76,25 @@ class ElasticDriver < VNMMAD::VNMDriver
 
         raise rc if OpenNebula.is_error?(rc)
 
-        unless @host.has_elements?('TEMPLATE/PROVISION/ID')
-            OpenNebula.log_error("No ID in PROVISION for host #{host_id}")
+        unless @host.has_elements?('TEMPLATE/ONEFORM/PROVIDER_ID')
+            OpenNebula::DriverLogger.log_error("No Provider ID found for host #{host_id}")
             exit 1
         end
 
-        provision_id = @host['TEMPLATE/PROVISION/ID']
-        provision = OneProvision::Provision.new_with_id(provision_id, client)
-        provision.info
+        provider_id = @host['TEMPLATE/ONEFORM/PROVIDER_ID']
+        client      = OneForm::Client.new
+        document    = client.get_provider(provider_id, :include_sensitive => true)
 
-        @provider = provision.provider
+        if document.key?(:err_code)
+            STDERR.puts "Error retrieving provider #{provider_id}: #{document[:message]}"
+            exit(-1)
+        end
+
+        @provider = document[:TEMPLATE][:PROVIDER_BODY]
+        @provider[:path] = client.get_provider_location(provider_id)
+
+        @assigned      = []
+        @unassigned    = []
     end
 
     def self.from_base64(vm64, hostname, deploy_id = nil)
@@ -62,18 +103,21 @@ class ElasticDriver < VNMMAD::VNMDriver
         new(vm_xml, hostname, deploy_id)
     end
 
+    def hot_attach?
+        @vm[XPATH_FILTER_ATTACH_NIC] || @vm[XPATH_FILTER_ATTACH_NIC_ALIAS]
+    end
+
     #  Create route and arp proxy
     def activate
         cmds     = VNMMAD::VNMNetwork::Commands.new
         provider = ElasticDriver.provider(@provider, @host)
 
-        attach_nic_id = @vm['TEMPLATE/NIC[ATTACH="YES"]/NIC_ID']
-        attach_nic_id ||= @vm['TEMPLATE/NIC_ALIAS[ATTACH="YES"]/NIC_ID']
+        return 0 unless @assigned.any?
 
         process_all do |nic|
-            next if attach_nic_id && attach_nic_id != nic[:nic_id]
+            next unless @assigned.include?([nic[:ip], nic[:external_ip]])
 
-            cmds.add :ip, "route add #{nic[:ip]}/32 dev #{nic[:bridge]}"
+            cmds.add :ip, "route add #{nic[:ip]}/32 dev #{nic[:bridge]} ||:"
             cmds.add :ip, "neighbour add proxy #{nic[:gateway]} dev #{nic[:bridge]}"
 
             provider.activate(cmds, nic) if provider.respond_to? :activate
@@ -89,21 +133,23 @@ class ElasticDriver < VNMMAD::VNMDriver
         cmds     = VNMMAD::VNMNetwork::Commands.new
         provider = ElasticDriver.provider(@provider, @host)
 
-        attach_nic_id = @vm['TEMPLATE/NIC[ATTACH="YES"]/NIC_ID']
-        attach_nic_id ||= @vm['TEMPLATE/NIC_ALIAS[ATTACH="YES"]/NIC_ID']
+        return 0 unless @unassigned.any?
 
         process_all do |nic|
-            next if attach_nic_id && attach_nic_id != nic[:nic_id]
+            next unless @unassigned.include?([nic[:ip], nic[:external_ip]])
 
-            cmds.add :ip, "route del #{nic[:ip]}/32 dev #{nic[:bridge]} | true"
-            cmds.add :ip, "neigh del proxy #{nic[:gateway]} dev #{nic[:bridge]} | true"
+            cmds.add :ip,
+                     "route del #{nic[:ip]}/32 dev #{nic[:bridge]} | true"
+            cmds.add :ip,
+                     "neighbour del proxy #{nic[:gateway]} " \
+                     "dev #{nic[:bridge]} | true"
 
             provider.deactivate(cmds, nic) if provider.respond_to? :deactivate
 
             # TODO: MUST check if bridge is empty. Move to remote_clean
-            #next if nic[:parent_nic] || nic[:conf][:keep_empty_bridge]
+            # next nic[:conf][:keep_empty_bridge]
             #
-            #cmds.add :ip, "link delete #{nic[:bridge]} | true"
+            # cmds.add :ip, "link delete #{nic[:bridge]} | true"
         end
 
         cmds.run_remote(@ssh)
@@ -117,27 +163,31 @@ class ElasticDriver < VNMMAD::VNMDriver
 
         return true if provider.nil?
 
-        assigned = []
-
-        attach_nic_id = @vm['TEMPLATE/NIC[ATTACH="YES"]/NIC_ID']
-        attach_nic_id ||= @vm['TEMPLATE/NIC_ALIAS[ATTACH="YES"]/NIC_ID']
-
         rc = @vm.each_nic_all do |nic|
-            next if attach_nic_id && attach_nic_id != nic[:nic_id]
+            next if nic[:vn_mad] != DRIVER
+
+            next if hot_attach? &&
+                    (nic[:attach].nil? || nic[:attach].upcase != 'YES')
 
             # pass aws_allocation_id if present
-            opts = { :alloc_id => nic[:aws_allocation_id] }
+            opts = {
+                :alloc_id => nic[:aws_allocation_id]
+            }
 
             break false \
                 unless provider.assign(nic[:ip], nic[:external_ip], opts) == 0
 
-            assigned << [nic[:ip], nic[:external_ip]]
+            @assigned << [nic[:ip], nic[:external_ip]]
         end
 
-        # rollback
-        assigned.each do |ip, ext|
-            provider.unassign(ip, ext)
-        end unless rc
+        unless rc
+            # rollback
+            @assigned.each do |ip, ext|
+                provider.unassign(ip, ext)
+            end
+
+            @assigned = []
+        end
 
         !rc
     end
@@ -148,38 +198,74 @@ class ElasticDriver < VNMMAD::VNMDriver
 
         return if provider.nil?
 
-        attach_nic_id = @vm['TEMPLATE/NIC[ATTACH="YES"]/NIC_ID']
-        attach_nic_id ||= @vm['TEMPLATE/NIC_ALIAS[ATTACH="YES"]/NIC_ID']
-
         @vm.each_nic_all do |nic|
-            next if attach_nic_id && attach_nic_id != nic[:nic_id]
+            next if nic[:vn_mad] != DRIVER
 
-            provider.unassign(nic[:ip], nic[:external_ip])
+            next if hot_attach? &&
+                    (nic[:attach].nil? || nic[:attach].upcase != 'YES')
+
+            # pass vultr_ip_id if present
+            opts = { :vultr_id => nic[:vultr_ip_id] }
+
+            provider.unassign(nic[:ip], nic[:external_ip], opts)
+
+            @unassigned << [nic[:ip], nic[:external_ip]]
         end
     end
 
     # Factory method to create a VNM provider for the host provision
+    #   @param provider [Hash] provider definition, must include :driver
     #   @param host [OpenNebula::Host]
-    #   @return [AWSProvider, PacketProvider, nil] nil
+    #   @return [GenericProvider, nil]
     def self.provider(provider, host)
-        case provider.body['provider']
-        when 'aws'
-            require 'aws_vnm'
-            AWSProvider.new(provider, host)
-        when 'packet'
-            require 'packet_vnm'
-            PacketProvider.new(provider, host)
-        else
-            nil
-        end
-    rescue StandardError => e
-        OpenNebula.log_error(
-            "Error creating provider #{provider.body['provider']}:#{e.message}"
-        )
-        nil
-    end
+        cloud = provider[:driver]
+        return unless cloud
 
-    private
+        provider_path = File.join(provider[:path], 'elastic')
+
+        unless Dir.exist?(provider_path)
+            OpenNebula::DriverLogger.log_error(
+                "No elastic provider directory found for #{cloud} " \
+                "in #{provider_path}"
+            )
+            return
+        end
+
+        begin
+            # Require all Ruby files in the provider's elastic directory
+            Dir.glob(File.join(provider_path, '*.rb')).sort.each {|file| require file }
+
+            # Get all classes that inherit from GenericProvider
+            provider_classes = ObjectSpace.each_object(Class).select do |cls|
+                cls < GenericProvider && cls.name && cls.name != 'GenericProvider'
+            end
+
+            if provider_classes.empty?
+                OpenNebula::DriverLogger.log_error(
+                    "No valid subclass of GenericProvider found in #{provider_path}"
+                )
+                return
+            elsif provider_classes.size > 1
+                class_names = provider_classes.map(&:name).join(', ')
+                OpenNebula::DriverLogger.log_error(
+                    'Multiple subclasses of GenericProvider found ' \
+                    "(#{class_names}) in #{provider_path}"
+                )
+                return
+            end
+
+            klass = provider_classes.first
+            klass.new(provider, host)
+        rescue LoadError => e
+            OpenNebula::DriverLogger.log_error(
+                "Could not load provider files from #{provider_path}: #{e.message}"
+            )
+        rescue StandardError => e
+            OpenNebula::DriverLogger.log_error(
+                "Error initializing provider for #{cloud}: #{e.message}"
+            )
+        end
+    end
 
 end
 # rubocop:enable Naming/FileName

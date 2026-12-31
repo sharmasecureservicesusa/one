@@ -1,30 +1,31 @@
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
-/*                                                                            */
-/* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
-/* not use this file except in compliance with the License. You may obtain    */
-/* a copy of the License at                                                   */
-/*                                                                            */
-/* http://www.apache.org/licenses/LICENSE-2.0                                 */
-/*                                                                            */
-/* Unless required by applicable law or agreed to in writing, software        */
-/* distributed under the License is distributed on an "AS IS" BASIS,          */
-/* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.   */
-/* See the License for the specific language governing permissions and        */
-/* limitations under the License.                                             */
-/* -------------------------------------------------------------------------- */
+/* ------------------------------------------------------------------------- *
+ * Copyright 2002-2026, OpenNebula Project, OpenNebula Systems               *
+ *                                                                           *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may   *
+ * not use this file except in compliance with the License. You may obtain   *
+ * a copy of the License at                                                  *
+ *                                                                           *
+ * http://www.apache.org/licenses/LICENSE-2.0                                *
+ *                                                                           *
+ * Unless required by applicable law or agreed to in writing, software       *
+ * distributed under the License is distributed on an "AS IS" BASIS,         *
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  *
+ * See the License for the specific language governing permissions and       *
+ * limitations under the License.                                            *
+ * ------------------------------------------------------------------------- */
 
 const {
   from: { resource, postBody, query },
-  httpMethod: { GET, POST, PUT, DELETE }
-} = require('../defaults');
+  httpMethod: { GET, POST, PUT, DELETE },
+} = require('../defaults')
 
-const ZONE_ALLOCATE = 'zone.allocate';
-const ZONE_DELETE = 'zone.delete';
-const ZONE_UPDATE = 'zone.update';
-const ZONE_RENAME = 'zone.rename';
-const ZONE_INFO = 'zone.info';
-const ZONE_RAFTSTATUS = 'zone.raftstatus';
-const ZONEPOOL_INFO = 'zonepool.info';
+const ZONE_ALLOCATE = 'zone.allocate'
+const ZONE_DELETE = 'zone.delete'
+const ZONE_UPDATE = 'zone.update'
+const ZONE_RENAME = 'zone.rename'
+const ZONE_INFO = 'zone.info'
+const ZONE_RAFTSTATUS = 'zone.raftstatus'
+const ZONE_POOL_INFO = 'zonepool.info'
 
 const Actions = {
   ZONE_ALLOCATE,
@@ -33,8 +34,8 @@ const Actions = {
   ZONE_RENAME,
   ZONE_INFO,
   ZONE_RAFTSTATUS,
-  ZONEPOOL_INFO
-};
+  ZONE_POOL_INFO,
+}
 
 module.exports = {
   Actions,
@@ -45,9 +46,9 @@ module.exports = {
       params: {
         template: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [ZONE_DELETE]: {
       // inspected
@@ -55,9 +56,9 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [ZONE_UPDATE]: {
       // inspected
@@ -65,17 +66,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         template: {
           from: postBody,
-          default: ''
+          default: '',
         },
         replace: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [ZONE_RENAME]: {
       // inspected
@@ -83,13 +84,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         name: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [ZONE_INFO]: {
       // inspected
@@ -97,23 +98,23 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         decrypt: {
           from: query,
-          default: false
-        }
-      }
+          default: false,
+        },
+      },
     },
     [ZONE_RAFTSTATUS]: {
       // inspected
       httpMethod: GET,
-      params: {}
+      params: {},
     },
-    [ZONEPOOL_INFO]: {
+    [ZONE_POOL_INFO]: {
       // inspected
       httpMethod: GET,
-      params: {}
-    }
-  }
-};
+      params: {},
+    },
+  },
+}

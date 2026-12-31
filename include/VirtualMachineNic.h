@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -21,6 +21,7 @@
 #include "PoolObjectSQL.h"
 
 class AuthRequest;
+class VirtualMachineNics;
 
 /**
  * The VirtualMachine NIC attribute
@@ -29,9 +30,7 @@ class VirtualMachineNic : public VirtualMachineAttribute
 {
 public:
     VirtualMachineNic(VectorAttribute *va, int id):
-        VirtualMachineAttribute(va, id){};
-
-    virtual ~VirtualMachineNic(){};
+        VirtualMachineAttribute(va, id) {};
 
     /* ---------------------------------------------------------------------- */
     /* DISK get/set functions for boolean disk flags                          */
@@ -64,6 +63,18 @@ public:
     }
 
     /**
+     * Add security group
+     *    @param sgid ID of the group
+     */
+    void add_security_group(int sgid);
+
+    /**
+     * Remove security group
+     *    @param sgid ID of the group
+     */
+    void remove_security_group(int sgid);
+
+    /**
      *  Get the effective uid to get the VirtualNetwork.
      */
     int get_uid(int _uid, std::string& error);
@@ -91,9 +102,10 @@ public:
     /**
      *  Releases the network leases and SGs associated to this NIC
      *    @param vmid of the VM
+     *    @param remaining NICs still attached after a detach or failed attach
      *    @return 0 if resources has been freed
      */
-    int release_network_leases(int vmid);
+    int release_network_leases(int vmid, const VirtualMachineNics * remaining);
 
     /**
      *  Marshall disk attributes in XML format with just essential information
@@ -102,11 +114,68 @@ public:
     void to_xml_short(std::ostringstream& oss) const;
 
     /**
-     * Check is a nic is alias or not
+     * Check if a nic is alias or not
      */
     bool is_alias() const
     {
         return name() == "NIC_ALIAS";
+    }
+
+    /**
+     * Check if a nic is a PCI
+     */
+    bool is_pci() const
+    {
+        return name() == "PCI";
+    }
+
+    /**
+     * Check if NIC is from a Virtual Router and no other IP needs to be allocated
+     */
+    bool is_floating_only() const
+    {
+        bool floating;
+        bool only;
+
+        int rc = vector_value("FLOATING_IP", floating);
+        rc += vector_value("FLOATING_ONLY", only);
+
+        return rc == 0 && floating && only;
+    }
+
+    /**
+     *  Check if the NIC uses auto mode
+     */
+    bool is_auto() const
+    {
+        std::string net_mode = vector_value("NETWORK_MODE");
+
+        return one_util::icasecmp(net_mode, "AUTO");
+    }
+
+    /**
+     *  Check if the NIC uses dummy mode
+     */
+    bool is_dummy() const
+    {
+        std::string net_mode = vector_value("NETWORK_MODE");
+
+        return one_util::icasecmp(net_mode, "DUMMY");
+    }
+
+    /**
+     *  Check if the NIC is using a shared address
+     */
+    bool is_shared() const
+    {
+        bool shared;
+
+        if ( vector_value("SHARED", shared) != 0 )
+        {
+            return false;
+        }
+
+        return shared;
     }
 
     /*
@@ -180,7 +249,7 @@ private:
      *    @param ar auth request
      */
     void authorize(PoolObjectSQL::ObjectType ot, int uid, AuthRequest* ar,
-                    bool check_lock);
+                   bool check_lock);
 };
 
 
@@ -245,9 +314,7 @@ public:
      *  Creates an empty nic set
      */
     VirtualMachineNics(bool dispose):
-        VirtualMachineAttributeSet(dispose){};
-
-    virtual ~VirtualMachineNics(){};
+        VirtualMachineAttributeSet(dispose) {};
 
     /**
      *  Function used to initialize the attribute map based on a vector of NIC
@@ -273,9 +340,9 @@ public:
     class NicIterator : public AttributeIterator
     {
     public:
-        NicIterator():AttributeIterator(){};
-        NicIterator(const AttributeIterator& dit):AttributeIterator(dit){};
-        virtual ~NicIterator(){};
+        NicIterator():AttributeIterator() {};
+        NicIterator(const AttributeIterator& dit):AttributeIterator(dit) {};
+        virtual ~NicIterator() {};
 
         VirtualMachineNic * operator*() const
         {
@@ -326,6 +393,13 @@ public:
      */
     void get_security_groups(std::set<int>& sgs);
 
+    /**
+     * Returns a set of the NIC IDs that uses NETWORK_MODE auto
+     *     @param ids a set of NIC IDs
+     *     @return the number of ids in the set
+     */
+    int get_auto_nics(std::set<int>& ids);
+
     /* ---------------------------------------------------------------------- */
     /* Network Manager Interface                                              */
     /* ---------------------------------------------------------------------- */
@@ -339,18 +413,21 @@ public:
      *  @param error_str Returns the error reason, if any
      *  @return 0 if success
      */
-    int get_network_leases(int vm_id, int uid, std::vector<Attribute *> nics,
-            VectorAttribute * nic_default, std::vector<VectorAttribute *>& sgs,
-            std::string& estr);
+    int get_network_leases(int vm_id, int uid, std::vector<VectorAttribute *>& nics,
+                           VectorAttribute * nic_default, std::vector<VectorAttribute *>& sgs,
+                           std::string& estr);
 
     int get_auto_network_leases(int vm_id, int uid, VectorAttribute * nic_default,
-            std::vector<VectorAttribute*>& sgs, std::string& error_str);
+                                std::vector<VectorAttribute*>& sgs, std::string& error_str);
 
     /**
      *  Release all the network leases and SG associated to the set
      *    @param vmid of the VM
      */
     void release_network_leases(int vmid);
+
+    /** Check for a floating-only NIC still attached to this network. */
+    bool has_floating_only_nic(int vnid) const;
 
     /* ---------------------------------------------------------------------- */
     /* Attach nic interface                                                   */
@@ -392,8 +469,8 @@ public:
      *    @return 0 if success
      */
     int set_up_attach_nic(int vmid, int uid, int cluster_id,
-        VectorAttribute * vnic, VectorAttribute * nic_default,
-        std::vector<VectorAttribute*>& sgs, std::string& error_str);
+                          VectorAttribute * vnic, VectorAttribute * nic_default,
+                          std::vector<VectorAttribute*>& sgs, std::string& error_str);
     /**
      *  Marshall NICs in XML format with just essential information
      *    @param xml string to write the NIC XML description
@@ -403,7 +480,7 @@ public:
 protected:
 
     VirtualMachineAttribute * attribute_factory(VectorAttribute * va,
-        int id) const
+                                                int id) const override
     {
         return new VirtualMachineNic(va, id);
     };

@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -46,29 +46,25 @@ module OneCfg::Config
                 fops.glob(file['name'], false).each do |match|
                     next if fops.directory?(match)
 
-                    if file.key?('class')
-                        # file already scanned matched once again
-                        if ret.key?(match)
-                            raise OneCfg::Config::Exception::FatalError,
-                                  "File '#{match}' already scanned. " \
-                                  'Duplicate expressions matching same file.'
-                        else
-                            ret[match] = file.dup
+                    # first matching entry wins
+                    next if ret.key?(match)
 
-                            # replace stripped class with real Ruby class
-                            begin
-                                ret[match]['ruby_class'] = \
-                                    self.class.type_class(file['class'])
-                            rescue NameError
-                                raise OneCfg::Config::Exception::FatalError,
-                                      "File '#{match}' has invalid class " \
-                                      "'#{file['class']}'"
-                            end
+                    if file.key?('class')
+                        ret[match] = file.dup
+
+                        # replace stripped class with real Ruby class
+                        begin
+                            ret[match]['ruby_class'] = \
+                                self.class.type_class(file['class'])
+                        rescue NameError
+                            raise OneCfg::Config::Exception::FatalError,
+                                  "File '#{match}' has invalid class " \
+                                  "'#{file['class']}'"
                         end
 
                     # fail in strict mode if we found some files
                     # matched by catch-all expressions
-                    elsif strict && !ret.key?(match)
+                    elsif strict
                         raise OneCfg::Config::Exception::FatalError,
                               "File '#{match}' doesn't have classification."
                     end
@@ -189,6 +185,42 @@ module OneCfg::Config
             Kernel.const_get("#{TYPE_CLASS_NAME}::#{name}")
         end
 
+        # Returns packages shipping the file
+        #
+        # @param name [String] File name
+        #
+        # @return [Array, nil] Package names, nil if file has none
+        def packages(name)
+            entry = @content.find do |f|
+                File.fnmatch?(f['name'], name, File::FNM_PATHNAME)
+            end
+
+            entry['packages'] if entry
+        end
+
+        # Returns packages shipping the files inside a directory
+        #
+        # @param dir [String] Directory name
+        #
+        # @return [Array, nil] Package names, nil if any file has none
+        def dir_packages(dir)
+            dir   = dir.chomp('/')
+            depth = dir.split('/').size
+
+            # classified files with a parent directory matching the dir
+            entries = @content.select do |f|
+                parts = f['name'].split('/')
+
+                f.key?('class') && parts.size > depth &&
+                    File.fnmatch?(parts[0...depth].join('/'), dir,
+                                  File::FNM_PATHNAME)
+            end
+
+            packages = entries.map {|f| f['packages'] }
+
+            packages.flatten.uniq unless packages.empty? || packages.include?(nil)
+        end
+
         # Filters single file metadata entry returned by scan function
         # for suitable keys, which can be used for generated YAML migrator.
         #
@@ -197,7 +229,7 @@ module OneCfg::Config
         # @return [Hash] Filtered file data
         def file4desc(data)
             data.select do |k, _v|
-                %w[class owner group mode].include?(k)
+                ['class', 'owner', 'group', 'mode'].include?(k)
             end
         end
 

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -19,13 +19,16 @@
 #include "Quotas.h"
 #include "Nebula.h"
 #include "VirtualMachinePool.h"
+#include "SchedulerManager.h"
+#include "PlanManager.h"
 
 using namespace std;
 
 
 void DispatchManager::trigger_suspend_success(int vid)
 {
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         auto vm = vmpool->get(vid);
 
         if (!vm)
@@ -35,15 +38,14 @@ void DispatchManager::trigger_suspend_success(int vid)
 
         if ((vm->get_state() == VirtualMachine::ACTIVE) &&
             (vm->get_lcm_state() == VirtualMachine::SAVE_SUSPEND ||
-            vm->get_lcm_state() == VirtualMachine::PROLOG_MIGRATE_SUSPEND ||
-            vm->get_lcm_state() == VirtualMachine::PROLOG_MIGRATE_SUSPEND_FAILURE||
-            vm->get_lcm_state() == VirtualMachine::DISK_SNAPSHOT_SUSPENDED ||
-            vm->get_lcm_state() == VirtualMachine::DISK_SNAPSHOT_REVERT_SUSPENDED||
-            vm->get_lcm_state() == VirtualMachine::DISK_SNAPSHOT_DELETE_SUSPENDED))
+             vm->get_lcm_state() == VirtualMachine::PROLOG_MIGRATE_SUSPEND ||
+             vm->get_lcm_state() == VirtualMachine::PROLOG_MIGRATE_SUSPEND_FAILURE||
+             vm->get_lcm_state() == VirtualMachine::DISK_SNAPSHOT_SUSPENDED ||
+             vm->get_lcm_state() == VirtualMachine::DISK_SNAPSHOT_DELETE_SUSPENDED))
         {
             VirtualMachineTemplate quota_tmpl;
 
-            vm->get_quota_template(quota_tmpl, true);
+            vm->get_quota_template(quota_tmpl, false, true);
 
             vm->set_state(VirtualMachine::SUSPENDED);
 
@@ -59,10 +61,18 @@ void DispatchManager::trigger_suspend_success(int vid)
 
             int uid = vm->get_uid();
             int gid = vm->get_gid();
+            int plan_id   = vm->plan_id();
+            int action_id = vm->action_id();
 
             vm.reset();
 
             Quotas::vm_del(uid, gid, &quota_tmpl);
+
+            if (plan_id >= -1)
+            {
+                auto planm = Nebula::instance().get_planm();
+                planm->action_success(plan_id, action_id);
+            }
         }
         else
         {
@@ -70,7 +80,7 @@ void DispatchManager::trigger_suspend_success(int vid)
 
             oss << "suspend_success action received but VM " << vid
                 << " not in ACTIVE state";
-            NebulaLog::log("DiM",Log::ERROR,oss);
+            NebulaLog::log("DiM", Log::ERROR, oss);
 
             return;
         }
@@ -82,7 +92,8 @@ void DispatchManager::trigger_suspend_success(int vid)
 
 void DispatchManager::trigger_stop_success(int vid)
 {
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         auto vm = vmpool->get(vid);
 
         if (!vm)
@@ -92,11 +103,11 @@ void DispatchManager::trigger_stop_success(int vid)
 
         if ((vm->get_state() == VirtualMachine::ACTIVE) &&
             (vm->get_lcm_state() == VirtualMachine::EPILOG_STOP ||
-            vm->get_lcm_state() == VirtualMachine::PROLOG_RESUME))
+             vm->get_lcm_state() == VirtualMachine::PROLOG_RESUME))
         {
             VirtualMachineTemplate quota_tmpl;
 
-            vm->get_quota_template(quota_tmpl, true);
+            vm->get_quota_template(quota_tmpl, false, true);
 
             vm->set_state(VirtualMachine::STOPPED);
 
@@ -125,7 +136,7 @@ void DispatchManager::trigger_stop_success(int vid)
 
             oss << "stop_success action received but VM " << vid
                 << " not in ACTIVE state";
-            NebulaLog::log("DiM",Log::ERROR,oss);
+            NebulaLog::log("DiM", Log::ERROR, oss);
             return;
         }
     });
@@ -136,7 +147,8 @@ void DispatchManager::trigger_stop_success(int vid)
 
 void DispatchManager::trigger_undeploy_success(int vid)
 {
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         auto vm = vmpool->get(vid);
 
         if (!vm)
@@ -146,12 +158,14 @@ void DispatchManager::trigger_undeploy_success(int vid)
 
         if ((vm->get_state() == VirtualMachine::ACTIVE) &&
             (vm->get_lcm_state() == VirtualMachine::EPILOG_UNDEPLOY ||
-            vm->get_lcm_state() == VirtualMachine::DISK_RESIZE_UNDEPLOYED ||
-            vm->get_lcm_state() == VirtualMachine::PROLOG_UNDEPLOY))
+             vm->get_lcm_state() == VirtualMachine::DISK_RESIZE_UNDEPLOYED ||
+             vm->get_lcm_state() == VirtualMachine::PROLOG_UNDEPLOY))
         {
             VirtualMachineTemplate quota_tmpl;
 
-            vm->get_quota_template(quota_tmpl, true);
+            // Bug: From the LCM state we don't know if we undeploy from RUNNING or POWEROFF
+            //      state. In first case we should remove RUNNING_* quotas, in the second not
+            vm->get_quota_template(quota_tmpl, false, vm->is_running_quota());
 
             vm->set_state(VirtualMachine::UNDEPLOYED);
 
@@ -180,7 +194,7 @@ void DispatchManager::trigger_undeploy_success(int vid)
 
             oss << "undeploy_success action received but VM " << vid
                 << " not in ACTIVE state";
-            NebulaLog::log("DiM",Log::ERROR,oss);
+            NebulaLog::log("DiM", Log::ERROR, oss);
 
             return;
         }
@@ -192,7 +206,8 @@ void DispatchManager::trigger_undeploy_success(int vid)
 
 void DispatchManager::trigger_poweroff_success(int vid)
 {
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         auto vm = vmpool->get(vid);
 
         if (!vm)
@@ -200,23 +215,21 @@ void DispatchManager::trigger_poweroff_success(int vid)
             return;
         }
 
-        VirtualMachine::LcmState prev_state = vm->get_lcm_state();
-
         if ((vm->get_state() == VirtualMachine::ACTIVE) &&
             (vm->get_lcm_state() == VirtualMachine::SHUTDOWN_POWEROFF ||
-            vm->get_lcm_state() == VirtualMachine::HOTPLUG_PROLOG_POWEROFF ||
-            vm->get_lcm_state() == VirtualMachine::HOTPLUG_EPILOG_POWEROFF ||
-            vm->get_lcm_state() == VirtualMachine::PROLOG_MIGRATE_POWEROFF ||
-            vm->get_lcm_state() == VirtualMachine::DISK_SNAPSHOT_POWEROFF ||
-            vm->get_lcm_state() == VirtualMachine::DISK_SNAPSHOT_REVERT_POWEROFF ||
-            vm->get_lcm_state() == VirtualMachine::DISK_SNAPSHOT_DELETE_POWEROFF ||
-            vm->get_lcm_state() == VirtualMachine::DISK_RESIZE_POWEROFF ||
-            vm->get_lcm_state() == VirtualMachine::HOTPLUG_NIC_POWEROFF ||
-            vm->get_lcm_state() == VirtualMachine::PROLOG_MIGRATE_POWEROFF_FAILURE))
+             vm->get_lcm_state() == VirtualMachine::HOTPLUG_PROLOG_POWEROFF ||
+             vm->get_lcm_state() == VirtualMachine::HOTPLUG_EPILOG_POWEROFF ||
+             vm->get_lcm_state() == VirtualMachine::PROLOG_MIGRATE_POWEROFF ||
+             vm->get_lcm_state() == VirtualMachine::DISK_SNAPSHOT_POWEROFF ||
+             vm->get_lcm_state() == VirtualMachine::DISK_SNAPSHOT_REVERT_POWEROFF ||
+             vm->get_lcm_state() == VirtualMachine::DISK_SNAPSHOT_DELETE_POWEROFF ||
+             vm->get_lcm_state() == VirtualMachine::DISK_RESIZE_POWEROFF ||
+             vm->get_lcm_state() == VirtualMachine::HOTPLUG_NIC_POWEROFF ||
+             vm->get_lcm_state() == VirtualMachine::PROLOG_MIGRATE_POWEROFF_FAILURE))
         {
             VirtualMachineTemplate quota_tmpl;
 
-            vm->get_quota_template(quota_tmpl, true);
+            vm->get_quota_template(quota_tmpl, false, vm->is_running_quota());
 
             vm->set_state(VirtualMachine::POWEROFF);
 
@@ -232,14 +245,20 @@ void DispatchManager::trigger_poweroff_success(int vid)
 
             int uid = vm->get_uid();
             int gid = vm->get_gid();
+            int plan_id   = vm->plan_id();
+            int action_id = vm->action_id();
 
             vm.reset();
 
-            if (prev_state != VirtualMachine::DISK_SNAPSHOT_POWEROFF &&
-                prev_state != VirtualMachine::DISK_SNAPSHOT_REVERT_POWEROFF &&
-                prev_state != VirtualMachine::DISK_SNAPSHOT_DELETE_POWEROFF)
+            if (!quota_tmpl.empty())
             {
                 Quotas::vm_del(uid, gid, &quota_tmpl);
+            }
+
+            if (plan_id >= -1)
+            {
+                auto planm = Nebula::instance().get_planm();
+                planm->action_success(plan_id, action_id);
             }
         }
         else
@@ -248,7 +267,7 @@ void DispatchManager::trigger_poweroff_success(int vid)
 
             oss << "poweroff_success action received but VM " << vid
                 << " not in ACTIVE state";
-            NebulaLog::log("DiM",Log::ERROR,oss);
+            NebulaLog::log("DiM", Log::ERROR, oss);
 
             return;
         }
@@ -260,7 +279,8 @@ void DispatchManager::trigger_poweroff_success(int vid)
 
 void DispatchManager::trigger_done(int vid)
 {
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         auto vm = vmpool->get(vid);
 
         if (!vm)
@@ -273,7 +293,7 @@ void DispatchManager::trigger_done(int vid)
 
         if ((dm_state == VirtualMachine::ACTIVE) &&
             (lcm_state == VirtualMachine::EPILOG ||
-            lcm_state == VirtualMachine::CLEANUP_DELETE))
+             lcm_state == VirtualMachine::CLEANUP_DELETE))
         {
             free_vm_resources(std::move(vm), true);
         }
@@ -282,7 +302,7 @@ void DispatchManager::trigger_done(int vid)
             ostringstream oss;
 
             oss << "done action received but VM " << vid << " not in ACTIVE state";
-            NebulaLog::log("DiM",Log::ERROR,oss);
+            NebulaLog::log("DiM", Log::ERROR, oss);
         }
     });
 }
@@ -292,7 +312,8 @@ void DispatchManager::trigger_done(int vid)
 
 void DispatchManager::trigger_resubmit(int vid)
 {
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         auto vm = vmpool->get(vid);
 
         if (!vm)
@@ -311,6 +332,8 @@ void DispatchManager::trigger_resubmit(int vid)
             vm->set_deploy_id(""); //reset the deploy-id
 
             vmpool->update(vm.get());
+
+            Nebula::instance().get_sm()->trigger_place();
         }
     });
 }

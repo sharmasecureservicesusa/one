@@ -1,5 +1,5 @@
 # Copyright 2018 www.privaz.io Valletech AB
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -22,25 +22,21 @@ import sys
 
 here = path.abspath(path.dirname(__file__))
 
-# Get the long description from the README file
-with open(path.join(here, 'README.rst'), encoding='utf-8') as f:
-    long_description = f.read()
-
 install_requires = [
     'lxml',
-    'dicttoxml',
+    'dict2xml',
     'xmltodict',
     'six',
-    'aenum',
     'tblib',
-    'requests'
+    'requests',
+    'grpcio',
 ]
 
 # include future in python2
 if sys.version_info[0] < 3:
     install_requires.append('future')
 
-version = '6.1.80'
+version = '7.6.0'
 
 # mark pre-release
 v1 = int(version.split('.')[1])
@@ -57,7 +53,11 @@ setup(
     name='pyone',
     version=pyone_version,
     description='Python Bindings for OpenNebula XML-RPC API',
-    long_description=long_description,
+    python_requires='>=3.9',
+    long_description='''PyOne is an implementation of OpenNebula XML-RPC
+        bindings in Python. It works as a proxy over the XML-RPC api and
+        utilizes generateDS (https://www.davekuhlman.org/generateDS.html)
+        to ecapsulate the xml response to Python objects.''',
 
     # The project's main homepage.
     url='http://opennebula.io',
@@ -67,24 +67,26 @@ setup(
     author_email='rvalle@privaz.io',
 
     # Choose your license
-    license='http://www.apache.org/licenses/LICENSE-2.0',
+    license='Apache-2.0',
+    license_files=['LICENSE'],
     classifiers=[
         'Development Status :: 4 - Beta',
         'Intended Audience :: Developers',
         'Topic :: Software Development :: Build Tools',
         'License :: OSI Approved :: Apache Software License',
-        'Programming Language :: Python :: 2',
-        'Programming Language :: Python :: 2.7',
-        'Programming Language :: Python :: 3',
-        'Programming Language :: Python :: 3.6'
+        'Programming Language :: Python :: 3'
     ],
 
     keywords='cloud opennebula xmlrpc bindings',
-    packages=find_packages(),
+    packages=find_packages(where='.', include=['pyone*']),
     install_requires=install_requires,
     extras_require={
         'dev': ['check-manifest'],
         'test': ['coverage'],
+        'build': [
+            'generateDS',
+            'grpcio-tools',
+        ],
     },
     test_suite="tests"
 )

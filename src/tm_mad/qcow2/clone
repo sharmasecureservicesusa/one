@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -26,7 +26,6 @@
 
 SRC=$1
 DST=$2
-
 VMID=$3
 DSID=$4
 
@@ -43,24 +42,22 @@ DRIVER_PATH=$(dirname $0)
 #-------------------------------------------------------------------------------
 # Set dst path and dir
 #-------------------------------------------------------------------------------
-DST_PATH=`arg_path $DST`
-DST_HOST=`arg_host $DST`
-DST_DIR=`dirname $DST_PATH`
+DST_PATH=$(arg_path $DST)
+DST_HOST=$(arg_host $DST)
+DST_DIR=$(dirname $DST_PATH)
 
-SRC_ARG_PATH=`arg_path $SRC`
+SRC_ARG_PATH=$(arg_path $SRC)
 
-DST_DS_PATH="$(dirname $(dirname $(dirname $DST_PATH)))"
-SRC_DS_PATH="$(dirname $(dirname $SRC_ARG_PATH))"
+DST_DS_PATH="$(dirname "$(dirname "$(dirname "$DST_PATH")")")"
+SRC_DS_PATH="$(dirname "$(dirname "$SRC_ARG_PATH")")"
 
 SRC_PATH="${DST_DS_PATH}${SRC_ARG_PATH##$SRC_DS_PATH}"
-
-DST_FILE=$(basename "$DST_PATH")
 
 #-------------------------------------------------------------------------------
 # Get Image information
 #-------------------------------------------------------------------------------
 
-DISK_ID=$(basename ${DST_PATH} | cut -d. -f2)
+DISK_ID="$(basename "${DST_PATH}" | cut -d. -f2)"
 
 XPATH="${DRIVER_PATH}/../../datastore/xpath.rb --stdin"
 
@@ -69,53 +66,84 @@ unset i j XPATH_ELEMENTS
 while IFS= read -r -d '' element; do
     XPATH_ELEMENTS[i++]="$element"
 done < <(onevm show -x $VMID| $XPATH \
-                    /VM/TEMPLATE/DISK[DISK_ID=$DISK_ID]/SIZE \
-                    /VM/TEMPLATE/DISK[DISK_ID=$DISK_ID]/ORIGINAL_SIZE)
+                    /VM/TEMPLATE/DISK\[DISK_ID=$DISK_ID\]/SIZE \
+                    /VM/TEMPLATE/DISK\[DISK_ID=$DISK_ID\]/FORMAT \
+                    /VM/TEMPLATE/DISK\[DISK_ID=$DISK_ID\]/ORIGINAL_SIZE \
+                    /VM/TEMPLATE/DISK\[DISK_ID=$DISK_ID\]/QCOW2_STANDALONE \
+                    /VM/TEMPLATE/DISK\[DISK_ID=$DISK_ID\]/SPARSE)
+
+while IFS= read -r -d '' element; do
+    XPATH_ELEMENTS[i++]="$element"
+done < <(onedatastore show -x $DSID| $XPATH \
+                    /DATASTORE/TEMPLATE/NFS_AUTO_ENABLE \
+                    /DATASTORE/TEMPLATE/NFS_AUTO_HOST \
+                    /DATASTORE/TEMPLATE/NFS_AUTO_PATH \
+                    /DATASTORE/TEMPLATE/NFS_AUTO_OPTS)
 
 SIZE="${XPATH_ELEMENTS[j++]}"
+FORMAT="${XPATH_ELEMENTS[j++]}"
 ORIGINAL_SIZE="${XPATH_ELEMENTS[j++]}"
+QCOW2_STANDALONE="${XPATH_ELEMENTS[j++]}"
+SPARSE="${XPATH_ELEMENTS[j++]}"
 
-ssh_make_path $DST_HOST $DST_DIR
+ANFS_ENABLE="${XPATH_ELEMENTS[j++]}"
+ANFS_HOST="${XPATH_ELEMENTS[j++]}"
+ANFS_PATH="${XPATH_ELEMENTS[j++]}"
+ANFS_OPTS="${XPATH_ELEMENTS[j++]}"
+
+DS_SYS_ID="$(dirname "$DST_DIR" | xargs basename)"
+
+while IFS= read -r -d '' element; do
+    XPATH_ELEMENTS[i++]="$element"
+done < <(onedatastore show -x $DS_SYS_ID| $XPATH \
+                    /DATASTORE/TEMPLATE/NFS_AUTO_ENABLE \
+                    /DATASTORE/TEMPLATE/NFS_AUTO_HOST \
+                    /DATASTORE/TEMPLATE/NFS_AUTO_PATH \
+                    /DATASTORE/TEMPLATE/NFS_AUTO_OPTS)
+
+SYS_ANFS_ENABLE="${XPATH_ELEMENTS[j++]}"
+SYS_ANFS_HOST="${XPATH_ELEMENTS[j++]}"
+SYS_ANFS_PATH="${XPATH_ELEMENTS[j++]}"
+SYS_ANFS_OPTS="${XPATH_ELEMENTS[j++]}"
 
 #-------------------------------------------------------------------------------
 # Clone (cp) SRC into DST
 #-------------------------------------------------------------------------------
 
-type="$(file -b --mime-type $SRC_PATH)"
-
-if [ "$type" == "application/x-iso9660-image" ]; then
-    CLONE_CMD="cp ${SRC_PATH} ${DST_PATH}"
-else
-    if [ -n "$ORIGINAL_SIZE" -a "$SIZE" -gt "$ORIGINAL_SIZE" ]; then
-       RESIZE_CMD="qemu-img resize ${DST_PATH} ${SIZE}M"
+if [ -n "$ORIGINAL_SIZE" ] && [ "$SIZE" -gt "$ORIGINAL_SIZE" ]; then
+    if [[ "${SPARSE}" =~ ^(no|NO)$ ]]; then
+        RESIZE_CMD="qemu-img resize --preallocation=falloc ${DST_PATH} ${SIZE}M"
+    else
+        RESIZE_CMD="qemu-img resize ${DST_PATH} ${SIZE}M"
     fi
-
-    CLONE_CMD=$(cat <<EOF
-set -e -o pipefail
-
-cd $DST_DIR
-
-rm -rf "${DST_PATH}.snap"
-
-mkdir -p "${DST_PATH}.snap"
-
-B_FORMAT=\$($QEMU_IMG info $SRC_PATH | grep "^file format:" | awk '{print \$3}' || :)
-$QEMU_IMG create -o backing_fmt=\${B_FORMAT:-raw} -b $SRC_PATH -f qcow2 $QCOW2_OPTIONS ${DST_PATH}.snap/0
-
-rm -f "${DST_PATH}"
-
-ln -s ${DST_FILE}.snap/0 ${DST_PATH}
-
-cd ${DST_PATH}.snap
-
-ln -s . ${DST_PATH}.snap/${DST_FILE}.snap
-
-${RESIZE_CMD}
-EOF
-)
 fi
 
+if [ "$FORMAT" = "qcow2" ] && is_yes "${QCOW2_STANDALONE}"; then
+    CLONE_CMD=$(qcow_dir_cmd "$SRC_PATH" "$DST_PATH" "convert")
+    [[ "${SPARSE}" =~ ^(no|NO)$ ]] && CLONE_CMD="${CLONE_CMD/-O qcow2/-O qcow2 -S 0}"
+elif [ "$FORMAT" = "qcow2" ]; then
+    CLONE_CMD=$(qcow_dir_cmd $SRC_PATH $DST_PATH "create")
+else
+    CLONE_CMD="cp $SRC_PATH $DST_PATH"
+fi
+
+NFS_MOUNT_CMD=$(cat <<EOF
+    `autonfs_mount_command "$DSID" "$ANFS_ENABLE" "$ANFS_HOST" "$ANFS_PATH" "$ANFS_OPTS"`
+    `autonfs_mount_command "$DS_SYS_ID" "$SYS_ANFS_ENABLE" "$SYS_ANFS_HOST" "$SYS_ANFS_PATH" "$SYS_ANFS_OPTS"`
+EOF
+)
+
+ssh_exec_and_log "$DST_HOST" "$NFS_MOUNT_CMD" "Error setting up NFS mounts"
+ssh_make_path $DST_HOST $DST_DIR
+disable_local_monitoring $DST_HOST $DST_DIR
+
+CLONE_RESIZE_CMD=$(cat <<EOF
+    $CLONE_CMD
+    $RESIZE_CMD
+EOF
+)
+
 log "Cloning $SRC_PATH in $DST"
-ssh_exec_and_log "$DST_HOST" "$CLONE_CMD" "Error copying $SRC to $DST"
+ssh_exec_and_log "$DST_HOST" "$CLONE_RESIZE_CMD" "Error copying $SRC to $DST"
 
 exit 0

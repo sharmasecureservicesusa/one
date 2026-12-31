@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -22,6 +22,8 @@
 #include "VirtualMachineDisk.h"
 #include "VirtualMachinePool.h"
 #include "LifeCycleManager.h"
+#include "ImagePool.h"
+#include "PlanManager.h"
 
 using namespace std;
 
@@ -38,13 +40,13 @@ int TransferManager::start()
     using namespace std::placeholders; // for _1
 
     register_action(TransferManagerMessages::UNDEFINED,
-            &TransferManager::_undefined);
+                    &TransferManager::_undefined);
 
     register_action(TransferManagerMessages::TRANSFER,
-            bind(&TransferManager::_transfer, this, _1));
+                    bind(&TransferManager::_transfer, this, _1));
 
     register_action(TransferManagerMessages::LOG,
-            &TransferManager::_log);
+                    &TransferManager::_log);
 
     string error;
     if ( DriverManager::start(error) != 0 )
@@ -53,7 +55,7 @@ int TransferManager::start()
         return -1;
     }
 
-    NebulaLog::log("TrM",Log::INFO,"Starting Transfer Manager...");
+    NebulaLog::log("TrM", Log::INFO, "Starting Transfer Manager...");
 
     Listener::start();
 
@@ -66,19 +68,13 @@ int TransferManager::start()
 int TransferManager::prolog_transfer_command(
         VirtualMachine *        vm,
         const VirtualMachineDisk* disk,
-        string&                 vm_tm_mad,
-        string&                 opennebula_hostname,
+        const string&           vm_tm_mad,
+        const string&           opennebula_hostname,
         ostream&                xfr,
         ostringstream&          os)
 {
-    string source;
     string type;
-    string clon;
-    string size;
-    string format;
-    string tm_mad;
     string tm_mad_system;
-    string ds_id;
 
     int disk_id = disk->get_disk_id();
 
@@ -91,7 +87,7 @@ int TransferManager::prolog_transfer_command(
         // -----------------------------------------------------------------
         // Generate a swap disk image
         // -----------------------------------------------------------------
-        size = disk->vector_value("SIZE");
+        const string& size = disk->vector_value("SIZE");
 
         if ( size.empty() )
         {
@@ -115,8 +111,8 @@ int TransferManager::prolog_transfer_command(
         // -----------------------------------------------------------------
         // Create a clean file system disk image
         // -----------------------------------------------------------------
-        size   = disk->vector_value("SIZE");
-        format = disk->vector_value("FORMAT");
+        const string& size   = disk->vector_value("SIZE");
+        const string& format = disk->vector_value("FORMAT");
 
         if ( size.empty() || format.empty() )
         {
@@ -136,15 +132,19 @@ int TransferManager::prolog_transfer_command(
             << vm->get_ds_id()
             << endl;
     }
+    else if ( type == "FILESYSTEM" )
+    {
+        return 0;
+    }
     else
     {
         // -----------------------------------------------------------------
         // Get transfer attributes & check errors
         // -----------------------------------------------------------------
-        tm_mad = disk->vector_value("TM_MAD");
-        ds_id  = disk->vector_value("DATASTORE_ID");
-        source = disk->vector_value("SOURCE");
-        clon   = disk->vector_value("CLONE");
+        const string& tm_mad = disk->vector_value("TM_MAD");
+        const string& ds_id  = disk->vector_value("DATASTORE_ID");
+        const string& source = disk->vector_value("SOURCE");
+        const string& clon   = disk->vector_value("CLONE");
 
         if ( source.empty() ||
              tm_mad.empty() ||
@@ -153,8 +153,6 @@ int TransferManager::prolog_transfer_command(
         {
             goto error_attributes;
         }
-
-        one_util::toupper(clon);
 
         std::string tsys = disk->get_tm_mad_system();
         if (!tsys.empty())
@@ -167,7 +165,7 @@ int TransferManager::prolog_transfer_command(
         // -----------------------------------------------------------------
 
         // <CLONE|LN>(.tm_mad_system) tm_mad fe:SOURCE host:remote_system_ds/disk.i vmid dsid"
-        if (clon == "YES")
+        if (one_util::icasecmp(clon, "YES"))
         {
             xfr << "CLONE";
         }
@@ -215,7 +213,7 @@ static string prolog_os_transfer_commands(
 {
     string base_ds = base + "_DS";
 
-    string name_ds = os_attr->vector_value(base_ds);
+    const string& name_ds = os_attr->vector_value(base_ds);
 
     if ( name_ds.empty() )
     {
@@ -226,9 +224,9 @@ static string prolog_os_transfer_commands(
     string base_ds_id  = base + "_DS_DSID";
     string base_tm     = base + "_DS_TM";
 
-    string source = os_attr->vector_value(base_source);
-    string ds_id  = os_attr->vector_value(base_ds_id);
-    string tm_mad = os_attr->vector_value(base_tm);
+    const string& source = os_attr->vector_value(base_source);
+    const string& ds_id  = os_attr->vector_value(base_ds_id);
+    const string& tm_mad = os_attr->vector_value(base_tm);
 
     if ( source.empty() || ds_id.empty() || tm_mad.empty() )
     {
@@ -238,7 +236,7 @@ static string prolog_os_transfer_commands(
     ostringstream base_dst;
     string        name = base;
 
-    transform(name.begin(), name.end(), name.begin(), (int(*)(int))tolower);
+    one_util::tolower(name);
 
     base_dst << vm->get_system_dir() << "/" << name;
 
@@ -259,7 +257,7 @@ static string prolog_os_transfer_commands(
 int TransferManager::prolog_context_command(
         VirtualMachine *        vm,
         const string&           token_password,
-        string&                 vm_tm_mad,
+        const string&           vm_tm_mad,
         int&                    disk_id,
         ostream&                xfr)
 {
@@ -301,23 +299,14 @@ int TransferManager::prolog_context_command(
  *    @return 0 if the TM event needs to be triggered
  */
 static int test_and_trigger(VirtualMachine * vm,
-        void (LifeCycleManager::*success)(int),
-        void (LifeCycleManager::*failure)(int))
+                            void (LifeCycleManager::*success)(int),
+                            void (LifeCycleManager::*failure)(int))
 {
     if (!vm->hasHistory())
     {
         auto lcm = Nebula::instance().get_lcm();
 
         (lcm->*failure)(vm->get_oid());
-
-        return -1;
-    }
-
-    if (vm->get_host_is_cloud())
-    {
-        auto lcm = Nebula::instance().get_lcm();
-
-        (lcm->*success)(vm->get_oid());
 
         return -1;
     }
@@ -334,24 +323,23 @@ void TransferManager::trigger_prolog(VirtualMachine * vm)
     int vid = vm->get_oid();
 
     int rc  = test_and_trigger(vm,
-            &LifeCycleManager::trigger_prolog_success,
-            &LifeCycleManager::trigger_prolog_failure);
+                               &LifeCycleManager::trigger_prolog_success,
+                               &LifeCycleManager::trigger_prolog_failure);
 
     if ( rc == -1 )
     {
         return;
     }
 
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         ofstream      xfr;
         ostringstream os("prolog, ");
         string        xfr_name;
 
-        string  files;
         string  vm_tm_mad;
         string  opennebula_hostname;
         int     rc;
-        string  error_str;
 
         Nebula&          nd = Nebula::instance();
 
@@ -408,7 +396,7 @@ void TransferManager::trigger_prolog(VirtualMachine * vm)
         for (auto disk : disks)
         {
             rc = prolog_transfer_command(vm.get(), disk, vm_tm_mad, opennebula_hostname,
-                    xfr, os);
+                                         xfr, os);
 
             if ( rc != 0 )
             {
@@ -429,18 +417,18 @@ void TransferManager::trigger_prolog(VirtualMachine * vm)
             bool update = false;
 
             kernel = prolog_os_transfer_commands(
-                        vm.get(),
-                        os_attr,
-                        "KERNEL",
-                        opennebula_hostname,
-                        xfr);
+                             vm.get(),
+                             os_attr,
+                             "KERNEL",
+                             opennebula_hostname,
+                             xfr);
 
             initrd = prolog_os_transfer_commands(
-                        vm.get(),
-                        os_attr,
-                        "INITRD",
-                        opennebula_hostname,
-                        xfr);
+                             vm.get(),
+                             os_attr,
+                             "INITRD",
+                             opennebula_hostname,
+                             xfr);
 
             if ( !kernel.empty() )
             {
@@ -473,28 +461,34 @@ void TransferManager::trigger_prolog(VirtualMachine * vm)
 
         return;
 
-        error_history:
-            os << "VM " << vid << " has no history";
-            goto error_common;
+error_history:
+        os << "VM " << vid << " has no history";
+        goto error_common;
 
-        error_drivers:
-            os.str("");
-            os << "prolog, error getting drivers.";
-            goto error_common;
+error_drivers:
+        os.str("");
+        os << "prolog, error getting drivers.";
+        goto error_common;
 
-        error_file:
-            os << "could not open file: " << xfr_name;
-            goto error_common;
+error_file:
+        os << "could not open file: " << xfr_name;
+        goto error_common;
 
-        error_attributes:
-            xfr.close();
-            goto error_common;
+error_attributes:
+        xfr.close();
+        goto error_common;
 
-        error_common:
-            nd.get_lcm()->trigger_prolog_failure(vid);
-            vm->log("TrM", Log::ERROR, os);
+error_common:
+        nd.get_lcm()->trigger_prolog_failure(vid);
+        vm->log("TrM", Log::ERROR, os);
 
-            return;
+        if (vm->hasHistory() && vm->plan_id() >= -1)
+        {
+            auto planm = Nebula::instance().get_planm();
+            planm->action_failure(vm->plan_id(), vm->action_id());
+        }
+
+        return;
     });
 }
 
@@ -506,15 +500,16 @@ void TransferManager::trigger_prolog_migr(VirtualMachine * vm)
     int vid = vm->get_oid();
 
     int rc  = test_and_trigger(vm,
-            &LifeCycleManager::trigger_prolog_success,
-            &LifeCycleManager::trigger_prolog_failure);
+                               &LifeCycleManager::trigger_prolog_success,
+                               &LifeCycleManager::trigger_prolog_failure);
 
     if ( rc == -1 )
     {
         return;
     }
 
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         ofstream        xfr;
         ostringstream   os;
         string          xfr_name;
@@ -569,7 +564,11 @@ void TransferManager::trigger_prolog_migr(VirtualMachine * vm)
         {
             disk_id = disk->get_disk_id();
 
-            if ( disk->is_volatile() == true )
+            if (disk->is_filesystem())
+            {
+                continue;
+            }
+            else if (disk->is_volatile())
             {
                 tm_mad = vm_tm_mad;
                 ds_id  = vm->get_ds_id();
@@ -624,26 +623,26 @@ void TransferManager::trigger_prolog_migr(VirtualMachine * vm)
 
         return;
 
-        error_history:
-            os.str("");
-            os << "prolog_migr, VM " << vid << " has no history";
-            goto error_common;
+error_history:
+        os.str("");
+        os << "prolog_migr, VM " << vid << " has no history";
+        goto error_common;
 
-        error_drivers:
-            os.str("");
-            os << "prolog_migr, error getting drivers.";
-            goto error_common;
+error_drivers:
+        os.str("");
+        os << "prolog_migr, error getting drivers.";
+        goto error_common;
 
-        error_file:
-            os.str("");
-            os << "prolog_migr, could not open file: " << xfr_name;
-            goto error_common;
+error_file:
+        os.str("");
+        os << "prolog_migr, could not open file: " << xfr_name;
+        goto error_common;
 
-        error_common:
-            Nebula::instance().get_lcm()->trigger_prolog_failure(vid);
-            vm->log("TrM", Log::ERROR, os);
+error_common:
+        Nebula::instance().get_lcm()->trigger_prolog_failure(vid);
+        vm->log("TrM", Log::ERROR, os);
 
-            return;
+        return;
     });
 }
 
@@ -655,14 +654,15 @@ void TransferManager::trigger_prolog_resume(VirtualMachine * vm)
     int vid = vm->get_oid();
 
     int rc  = test_and_trigger(vm,
-            &LifeCycleManager::trigger_prolog_success,
-            &LifeCycleManager::trigger_prolog_failure);
+                               &LifeCycleManager::trigger_prolog_success,
+                               &LifeCycleManager::trigger_prolog_failure);
 
     if ( rc == -1 )
     {
         return;
     }
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         ofstream        xfr;
         ostringstream   os;
         string          xfr_name;
@@ -724,7 +724,7 @@ void TransferManager::trigger_prolog_resume(VirtualMachine * vm)
         {
             disk_id = disk->get_disk_id();
 
-            if ( disk->is_volatile() == true )
+            if ( disk->is_volatile() || disk->is_filesystem() )
             {
                 tm_mad = vm_tm_mad;
                 ds_id  = vm->get_ds_id();
@@ -777,26 +777,26 @@ void TransferManager::trigger_prolog_resume(VirtualMachine * vm)
 
         return;
 
-        error_history:
-            os.str("");
-            os << "prolog_resume, VM " << vid << " has no history";
-            goto error_common;
+error_history:
+        os.str("");
+        os << "prolog_resume, VM " << vid << " has no history";
+        goto error_common;
 
-        error_drivers:
-            os.str("");
-            os << "prolog_resume, error getting drivers.";
-            goto error_common;
+error_drivers:
+        os.str("");
+        os << "prolog_resume, error getting drivers.";
+        goto error_common;
 
-        error_file:
-            os.str("");
-            os << "prolog_resume, could not open file: " << xfr_name;
-            goto error_common;
+error_file:
+        os.str("");
+        os << "prolog_resume, could not open file: " << xfr_name;
+        goto error_common;
 
-        error_common:
-            nd.get_lcm()->trigger_prolog_failure(vid);
+error_common:
+        nd.get_lcm()->trigger_prolog_failure(vid);
 
-            vm->log("TrM", Log::ERROR, os);
-            return;
+        vm->log("TrM", Log::ERROR, os);
+        return;
     });
 }
 
@@ -808,26 +808,25 @@ void TransferManager::trigger_prolog_attach(VirtualMachine * vm)
     int vid = vm->get_oid();
 
     int rc  = test_and_trigger(vm,
-            &LifeCycleManager::trigger_prolog_success,
-            &LifeCycleManager::trigger_prolog_failure);
+                               &LifeCycleManager::trigger_prolog_success,
+                               &LifeCycleManager::trigger_prolog_failure);
 
     if ( rc == -1 )
     {
         return;
     }
 
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         ofstream      xfr;
         ostringstream os("prolog, ");
         string        xfr_name;
 
         const VirtualMachineDisk * disk;
 
-        string  files;
         string  vm_tm_mad;
         string  opennebula_hostname;
         int     rc;
-        string  error_str;
 
         Nebula&          nd = Nebula::instance();
 
@@ -878,11 +877,11 @@ void TransferManager::trigger_prolog_attach(VirtualMachine * vm)
         }
 
         rc = prolog_transfer_command(vm.get(),
-                                    disk,
-                                    vm_tm_mad,
-                                    opennebula_hostname,
-                                    xfr,
-                                    os);
+                                     disk,
+                                     vm_tm_mad,
+                                     opennebula_hostname,
+                                     xfr,
+                                     os);
 
         if ( rc != 0 )
         {
@@ -900,33 +899,33 @@ void TransferManager::trigger_prolog_attach(VirtualMachine * vm)
 
         return;
 
-        error_history:
-            os << "VM " << vid << " has no history";
-            goto error_common;
+error_history:
+        os << "VM " << vid << " has no history";
+        goto error_common;
 
-        error_drivers:
-            os.str("");
-            os << "prolog_attach, error getting drivers.";
-            goto error_common;
+error_drivers:
+        os.str("");
+        os << "prolog_attach, error getting drivers.";
+        goto error_common;
 
-        error_file:
-            os << "could not open file: " << xfr_name;
-            goto error_common;
+error_file:
+        os << "could not open file: " << xfr_name;
+        goto error_common;
 
-        error_disk:
-            os.str("");
-            os << "prolog_attach, could not find disk to attach";
-            goto error_common;
+error_disk:
+        os.str("");
+        os << "prolog_attach, could not find disk to attach";
+        goto error_common;
 
-        error_attributes:
-            xfr.close();
-            goto error_common;
+error_attributes:
+        xfr.close();
+        goto error_common;
 
-        error_common:
-            nd.get_lcm()->trigger_prolog_failure(vid);
-            vm->log("TrM", Log::ERROR, os);
+error_common:
+        nd.get_lcm()->trigger_prolog_failure(vid);
+        vm->log("TrM", Log::ERROR, os);
 
-            return;
+        return;
     });
 }
 
@@ -941,13 +940,18 @@ void TransferManager::epilog_transfer_command(
 {
     string save = disk->vector_value("SAVE");
     int    disk_id = disk->get_disk_id();
-	string tm_mad_system;
+    string tm_mad_system;
+
+    if (disk->is_filesystem())
+    {
+        return;
+    }
 
     if ( one_util::toupper(save) == "YES" )
     {
-        string source = disk->vector_value("SOURCE");
-        string tm_mad = disk->vector_value("TM_MAD");
-        string ds_id  = disk->vector_value("DATASTORE_ID");
+        const string& source = disk->vector_value("SOURCE");
+        const string& tm_mad = disk->vector_value("TM_MAD");
+        const string& ds_id  = disk->vector_value("DATASTORE_ID");
 
         if ( ds_id.empty() || tm_mad.empty() )
         {
@@ -961,7 +965,7 @@ void TransferManager::epilog_transfer_command(
             return;
         }
 
-        string tsys = disk->vector_value("TM_MAD_SYSTEM");
+        const string& tsys = disk->vector_value("TM_MAD_SYSTEM");
         if (!tsys.empty())
         {
             tm_mad_system = "." + tsys;
@@ -983,7 +987,7 @@ void TransferManager::epilog_transfer_command(
         int ds_id_i;
         int vv_rc = 0;
 
-        if ( disk->is_volatile() == true )
+        if (disk->is_volatile())
         {
             tm_mad = vm->get_tm_mad();
             ds_id_i = vm->get_ds_id();
@@ -994,7 +998,7 @@ void TransferManager::epilog_transfer_command(
             vv_rc  = disk->vector_value("DATASTORE_ID", ds_id_i);
         }
 
-        string tsys = disk->vector_value("TM_MAD_SYSTEM");
+        const string& tsys = disk->vector_value("TM_MAD_SYSTEM");
         if (!tsys.empty())
         {
             tm_mad_system = "." + tsys;
@@ -1022,21 +1026,21 @@ void TransferManager::trigger_epilog(bool local, VirtualMachine * vm)
     int vid = vm->get_oid();
 
     int rc  = test_and_trigger(vm,
-            &LifeCycleManager::trigger_epilog_success,
-            &LifeCycleManager::trigger_epilog_failure);
+                               &LifeCycleManager::trigger_epilog_success,
+                               &LifeCycleManager::trigger_epilog_failure);
 
     if ( rc == -1 )
     {
         return;
     }
 
-    trigger([this, local, vid] {
+    trigger([this, local, vid]
+    {
         ofstream      xfr;
         ostringstream os;
 
         string xfr_name;
         string vm_tm_mad;
-        string error_str;
         string host;
 
         Nebula&             nd = Nebula::instance();
@@ -1111,26 +1115,26 @@ void TransferManager::trigger_epilog(bool local, VirtualMachine * vm)
 
         return;
 
-        error_history:
-            os.str("");
-            os << "epilog, VM " << vid << " has no history";
-            goto error_common;
+error_history:
+        os.str("");
+        os << "epilog, VM " << vid << " has no history";
+        goto error_common;
 
-        error_drivers:
-            os.str("");
-            os << "epilog, error getting drivers.";
-            goto error_common;
+error_drivers:
+        os.str("");
+        os << "epilog, error getting drivers.";
+        goto error_common;
 
-        error_file:
-            os.str("");
-            os << "epilog, could not open file: " << xfr_name;
-            goto error_common;
+error_file:
+        os.str("");
+        os << "epilog, could not open file: " << xfr_name;
+        goto error_common;
 
-        error_common:
-            nd.get_lcm()->trigger_epilog_failure(vid);
-            vm->log("TrM", Log::ERROR, os);
+error_common:
+        nd.get_lcm()->trigger_epilog_failure(vid);
+        vm->log("TrM", Log::ERROR, os);
 
-            return;
+        return;
     });
 }
 
@@ -1142,15 +1146,16 @@ void TransferManager::trigger_epilog_stop(VirtualMachine * vm)
     int vid = vm->get_oid();
 
     int rc  = test_and_trigger(vm,
-            &LifeCycleManager::trigger_epilog_success,
-            &LifeCycleManager::trigger_epilog_failure);
+                               &LifeCycleManager::trigger_epilog_success,
+                               &LifeCycleManager::trigger_epilog_failure);
 
     if ( rc == -1 )
     {
         return;
     }
 
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         ofstream      xfr;
         ostringstream os;
 
@@ -1206,7 +1211,11 @@ void TransferManager::trigger_epilog_stop(VirtualMachine * vm)
         {
             disk_id = disk->get_disk_id();
 
-            if ( disk->is_volatile() == true )
+            if (disk->is_filesystem())
+            {
+                continue;
+            }
+            else if (disk->is_volatile())
             {
                 tm_mad = vm_tm_mad;
                 ds_id  = vm->get_ds_id();
@@ -1222,7 +1231,7 @@ void TransferManager::trigger_epilog_stop(VirtualMachine * vm)
                 }
             }
 
-            string tsys = disk->vector_value("TM_MAD_SYSTEM");
+            const string& tsys = disk->vector_value("TM_MAD_SYSTEM");
             if (!tsys.empty())
             {
                 tm_mad_system = "." + tsys;
@@ -1259,26 +1268,26 @@ void TransferManager::trigger_epilog_stop(VirtualMachine * vm)
 
         return;
 
-        error_history:
-            os.str("");
-            os << "epilog_stop, VM " << vid << " has no history";
-            goto error_common;
+error_history:
+        os.str("");
+        os << "epilog_stop, VM " << vid << " has no history";
+        goto error_common;
 
-        error_drivers:
-            os.str("");
-            os << "epilog_stop, error getting drivers.";
-            goto error_common;
+error_drivers:
+        os.str("");
+        os << "epilog_stop, error getting drivers.";
+        goto error_common;
 
-        error_file:
-            os.str("");
-            os << "epilog_stop, could not open file: " << xfr_name;
-            goto error_common;
+error_file:
+        os.str("");
+        os << "epilog_stop, could not open file: " << xfr_name;
+        goto error_common;
 
-        error_common:
-            nd.get_lcm()->trigger_epilog_failure(vid);
-            vm->log("TrM", Log::ERROR, os);
+error_common:
+        nd.get_lcm()->trigger_epilog_failure(vid);
+        vm->log("TrM", Log::ERROR, os);
 
-            return;
+        return;
     });
 }
 
@@ -1352,11 +1361,15 @@ int TransferManager::epilog_delete_commands(VirtualMachine *vm,
     // -------------------------------------------------------------------------
     // Delete disk images and the remote system Directory
     // -------------------------------------------------------------------------
-    for (auto disk : disks)
+    for (const auto* disk : disks)
     {
         disk_id = disk->get_disk_id();
 
-        if ( disk->is_volatile() == true )
+        if (disk->is_filesystem())
+        {
+            continue;
+        }
+        else if (disk->is_volatile())
         {
             tm_mad = vm_tm_mad;
             ds_id  = vm_ds_id;
@@ -1372,10 +1385,10 @@ int TransferManager::epilog_delete_commands(VirtualMachine *vm,
             }
         }
 
-        string tsys = disk->vector_value("TM_MAD_SYSTEM");
+        const string& tsys = disk->vector_value("TM_MAD_SYSTEM");
         if (!tsys.empty())
         {
-           tm_mad_system = "." + tsys;
+            tm_mad_system = "." + tsys;
         }
 
         //DELETE tm_mad(.tm_mad_system) host:remote_system_dir/disk.i vmid dsid(image)
@@ -1421,15 +1434,16 @@ void TransferManager::trigger_epilog_delete(bool local, VirtualMachine * vm)
     int vid = vm->get_oid();
 
     int rc  = test_and_trigger(vm,
-            &LifeCycleManager::trigger_epilog_success,
-            &LifeCycleManager::trigger_epilog_failure);
+                               &LifeCycleManager::trigger_epilog_success,
+                               &LifeCycleManager::trigger_epilog_failure);
 
     if ( rc == -1 )
     {
         return;
     }
 
-    trigger([this, local, vid] {
+    trigger([this, local, vid]
+    {
         ostringstream os;
 
         ofstream xfr;
@@ -1484,20 +1498,20 @@ void TransferManager::trigger_epilog_delete(bool local, VirtualMachine * vm)
 
         return;
 
-        error_driver:
-            os << "epilog_delete, error getting TM driver.";
-            goto error_common;
+error_driver:
+        os << "epilog_delete, error getting TM driver.";
+        goto error_common;
 
-        error_file:
-            os << "epilog_delete, could not open file: " << xfr_name;
-            os << ". You may need to manually clean the host (current)";
-            goto error_common;
+error_file:
+        os << "epilog_delete, could not open file: " << xfr_name;
+        os << ". You may need to manually clean the host (current)";
+        goto error_common;
 
-        error_common:
-            vm->log("TrM", Log::ERROR, os);
-            (nd.get_lcm())->trigger_epilog_failure(vid);
+error_common:
+        vm->log("TrM", Log::ERROR, os);
+        (nd.get_lcm())->trigger_epilog_failure(vid);
 
-            return;
+        return;
     });
 }
 
@@ -1509,15 +1523,16 @@ void TransferManager::trigger_epilog_delete_previous(VirtualMachine * vm)
     int vid = vm->get_oid();
 
     int rc  = test_and_trigger(vm,
-            &LifeCycleManager::trigger_epilog_success,
-            &LifeCycleManager::trigger_epilog_failure);
+                               &LifeCycleManager::trigger_epilog_success,
+                               &LifeCycleManager::trigger_epilog_failure);
 
     if ( rc == -1 )
     {
         return;
     }
 
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         ostringstream os;
 
         ofstream xfr;
@@ -1547,7 +1562,7 @@ void TransferManager::trigger_epilog_delete_previous(VirtualMachine * vm)
         }
 
         xfr_name = vm->get_transfer_file() + ".delete_prev";
-        xfr.open(xfr_name.c_str(),ios::out | ios::trunc);
+        xfr.open(xfr_name.c_str(), ios::out | ios::trunc);
 
         if (xfr.fail() == true)
         {
@@ -1572,20 +1587,20 @@ void TransferManager::trigger_epilog_delete_previous(VirtualMachine * vm)
 
         return;
 
-        error_driver:
-            os << "epilog_delete_previous, error getting TM driver.";
-            goto error_common;
+error_driver:
+        os << "epilog_delete_previous, error getting TM driver.";
+        goto error_common;
 
-        error_file:
-            os << "epilog_delete_previous, could not open file: " << xfr_name;
-            os << ". You may need to manually clean the host (previous)";
-            goto error_common;
+error_file:
+        os << "epilog_delete_previous, could not open file: " << xfr_name;
+        os << ". You may need to manually clean the host (previous)";
+        goto error_common;
 
-        error_common:
-            vm->log("TrM", Log::ERROR, os);
-            (nd.get_lcm())->trigger_epilog_failure(vid);
+error_common:
+        vm->log("TrM", Log::ERROR, os);
+        (nd.get_lcm())->trigger_epilog_failure(vid);
 
-            return;
+        return;
     });
 }
 
@@ -1597,15 +1612,16 @@ void TransferManager::trigger_epilog_delete_both(VirtualMachine * vm)
     int vid = vm->get_oid();
 
     int rc  = test_and_trigger(vm,
-            &LifeCycleManager::trigger_epilog_success,
-            &LifeCycleManager::trigger_epilog_failure);
+                               &LifeCycleManager::trigger_epilog_success,
+                               &LifeCycleManager::trigger_epilog_failure);
 
     if ( rc == -1 )
     {
         return;
     }
 
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         ostringstream os;
 
         ofstream xfr;
@@ -1635,7 +1651,7 @@ void TransferManager::trigger_epilog_delete_both(VirtualMachine * vm)
         }
 
         xfr_name = vm->get_transfer_file() + ".delete_both";
-        xfr.open(xfr_name.c_str(),ios::out | ios::trunc);
+        xfr.open(xfr_name.c_str(), ios::out | ios::trunc);
 
         if (xfr.fail() == true)
         {
@@ -1661,20 +1677,20 @@ void TransferManager::trigger_epilog_delete_both(VirtualMachine * vm)
 
         return;
 
-        error_driver:
-            os << "epilog_delete_both, error getting TM driver.";
-            goto error_common;
+error_driver:
+        os << "epilog_delete_both, error getting TM driver.";
+        goto error_common;
 
-        error_file:
-            os << "epilog_delete_both, could not open file: " << xfr_name;
-            os << ". You may need to manually clean hosts (previous & current)";
-            goto error_common;
+error_file:
+        os << "epilog_delete_both, could not open file: " << xfr_name;
+        os << ". You may need to manually clean hosts (previous & current)";
+        goto error_common;
 
-        error_common:
-            vm->log("TrM", Log::ERROR, os);
-            (nd.get_lcm())->trigger_epilog_failure(vid);
+error_common:
+        vm->log("TrM", Log::ERROR, os);
+        (nd.get_lcm())->trigger_epilog_failure(vid);
 
-            return;
+        return;
     });
 }
 
@@ -1686,20 +1702,20 @@ void TransferManager::trigger_epilog_detach(VirtualMachine * vm)
     int vid = vm->get_oid();
 
     int rc  = test_and_trigger(vm,
-            &LifeCycleManager::trigger_epilog_success,
-            &LifeCycleManager::trigger_epilog_failure);
+                               &LifeCycleManager::trigger_epilog_success,
+                               &LifeCycleManager::trigger_epilog_failure);
 
     if ( rc == -1 )
     {
         return;
     }
 
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         ofstream        xfr;
         ostringstream   os;
         string xfr_name;
         string vm_tm_mad;
-        string error_str;
 
         const VirtualMachineDisk * disk;
 
@@ -1762,31 +1778,31 @@ void TransferManager::trigger_epilog_detach(VirtualMachine * vm)
 
         return;
 
-        error_history:
-            os.str("");
-            os << "epilog_detach, VM " << vid << " has no history";
-            goto error_common;
+error_history:
+        os.str("");
+        os << "epilog_detach, VM " << vid << " has no history";
+        goto error_common;
 
-        error_drivers:
-            os.str("");
-            os << "epilog_detach, error getting drivers.";
-            goto error_common;
+error_drivers:
+        os.str("");
+        os << "epilog_detach, error getting drivers.";
+        goto error_common;
 
-        error_file:
-            os.str("");
-            os << "epilog_detach, could not open file: " << xfr_name;
-            goto error_common;
+error_file:
+        os.str("");
+        os << "epilog_detach, could not open file: " << xfr_name;
+        goto error_common;
 
-        error_disk:
-            os.str("");
-            os << "epilog_detach, could not find disk to detach";
-            goto error_common;
+error_disk:
+        os.str("");
+        os << "epilog_detach, could not find disk to detach";
+        goto error_common;
 
-        error_common:
-            (nd.get_lcm())->trigger_epilog_failure(vid);
-            vm->log("TrM", Log::ERROR, os);
+error_common:
+        (nd.get_lcm())->trigger_epilog_failure(vid);
+        vm->log("TrM", Log::ERROR, os);
 
-            return;
+        return;
     });
 }
 
@@ -1795,7 +1811,8 @@ void TransferManager::trigger_epilog_detach(VirtualMachine * vm)
 
 void TransferManager::trigger_driver_cancel(int vid)
 {
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         // ------------------------------------------------------------------------
         // Get the Driver for this host
         // ------------------------------------------------------------------------
@@ -1818,24 +1835,16 @@ void TransferManager::trigger_driver_cancel(int vid)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-void TransferManager::trigger_checkpoint(int vid)
-{
-
-}
-
-/* -------------------------------------------------------------------------- */
-/* -------------------------------------------------------------------------- */
-
 void TransferManager::trigger_saveas_hot(int vid)
 {
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         int    disk_id;
         int    image_id;
         string src;
         string snap_id;
         string tm_mad;
         string ds_id;
-        string tsys;
         string tm_mad_system;
         string hostname;
 
@@ -1845,7 +1854,7 @@ void TransferManager::trigger_saveas_hot(int vid)
         string   xfr_name;
 
         const Driver<transfer_msg_t> * tm_md;
-        VirtualMachineDisk * disk;
+        const VirtualMachineDisk * disk;
 
         Nebula& nd = Nebula::instance();
 
@@ -1877,7 +1886,7 @@ void TransferManager::trigger_saveas_hot(int vid)
         }
 
         xfr_name = vm->get_transfer_file() + ".disk_saveas";
-        xfr.open(xfr_name.c_str(),ios::out | ios::trunc);
+        xfr.open(xfr_name.c_str(), ios::out | ios::trunc);
 
         if (xfr.fail() == true)
         {
@@ -1888,7 +1897,7 @@ void TransferManager::trigger_saveas_hot(int vid)
 
         if (disk != nullptr)
         {
-            tsys = disk->vector_value("TM_MAD_SYSTEM");
+            const string& tsys = disk->vector_value("TM_MAD_SYSTEM");
             if (!tsys.empty())
             {
                 tm_mad_system = "." + tsys;
@@ -1927,29 +1936,29 @@ void TransferManager::trigger_saveas_hot(int vid)
 
         return;
 
-        error_history:
-            os << "saveas_hot_transfer, the VM has no history";
-            goto error_common;
+error_history:
+        os << "saveas_hot_transfer, the VM has no history";
+        goto error_common;
 
-        error_disk:
-            os << "saveas_hot_transfer, could not get disk information to export it";
-            goto error_common;
+error_disk:
+        os << "saveas_hot_transfer, could not get disk information to export it";
+        goto error_common;
 
-        error_driver:
-            os << "saveas_hot_transfer, error getting TM driver.";
-            goto error_common;
+error_driver:
+        os << "saveas_hot_transfer, error getting TM driver.";
+        goto error_common;
 
-        error_file:
-            os << "saveas_hot_transfer, could not open file: " << xfr_name;
-            os << ". You may need to manually clean hosts (previous & current)";
-            goto error_common;
+error_file:
+        os << "saveas_hot_transfer, could not open file: " << xfr_name;
+        os << ". You may need to manually clean hosts (previous & current)";
+        goto error_common;
 
-        error_common:
-            vm->log("TrM", Log::ERROR, os);
+error_common:
+        vm->log("TrM", Log::ERROR, os);
 
-            nd.get_lcm()->trigger_saveas_failure(vid);
+        nd.get_lcm()->trigger_saveas_failure(vid);
 
-            return;
+        return;
     });
 }
 
@@ -1976,15 +1985,14 @@ void TransferManager::migrate_transfer_command(
 /* -------------------------------------------------------------------------- */
 
 int TransferManager::snapshot_transfer_command(
-        VirtualMachine * vm, const char * snap_action, ostream& xfr)
+        const VirtualMachine * vm, const char * snap_action, ostream& xfr)
 {
     string tm_mad;
-    string tsys;
     string tm_mad_system;
     int    ds_id;
     int    disk_id;
     int    snap_id;
-    VirtualMachineDisk * disk;
+    const VirtualMachineDisk * disk;
 
     if (vm->get_snapshot_disk(ds_id, tm_mad, disk_id, snap_id) == -1)
     {
@@ -1997,7 +2005,7 @@ int TransferManager::snapshot_transfer_command(
 
     if (disk != nullptr)
     {
-        tsys = disk->vector_value("TM_MAD_SYSTEM");
+        const string& tsys = disk->vector_value("TM_MAD_SYSTEM");
         if (!tsys.empty())
         {
             tm_mad_system = "." + tsys;
@@ -2052,7 +2060,7 @@ void TransferManager::do_snapshot_action(int vid, const char * snap_action)
     }
 
     xfr_name = vm->get_transfer_file() + ".disk_snapshot";
-    xfr.open(xfr_name.c_str(),ios::out | ios::trunc);
+    xfr.open(xfr_name.c_str(), ios::out | ios::trunc);
 
     if (xfr.fail() == true)
     {
@@ -2102,7 +2110,8 @@ error_common:
 
 void TransferManager::trigger_snapshot_create(int vid)
 {
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         do_snapshot_action(vid, "SNAP_CREATE");
     });
 }
@@ -2112,7 +2121,8 @@ void TransferManager::trigger_snapshot_create(int vid)
 
 void TransferManager::trigger_snapshot_revert(int vid)
 {
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         do_snapshot_action(vid, "SNAP_REVERT");
     });
 }
@@ -2122,7 +2132,8 @@ void TransferManager::trigger_snapshot_revert(int vid)
 
 void TransferManager::trigger_snapshot_delete(int vid)
 {
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         do_snapshot_action(vid, "SNAP_DELETE");
     });
 }
@@ -2131,13 +2142,17 @@ void TransferManager::trigger_snapshot_delete(int vid)
 /* -------------------------------------------------------------------------- */
 
 void TransferManager::resize_command(VirtualMachine * vm,
-        const VirtualMachineDisk * disk, ostream& xfr)
+                                     const VirtualMachineDisk * disk, ostream& xfr)
 {
     string tm_mad;
     string tm_mad_system;
     string ds_id;
 
-    if ( disk->is_volatile() )
+    if (disk->is_filesystem())
+    {
+        return;
+    }
+    else if (disk->is_volatile())
     {
         tm_mad = vm->get_tm_mad();
         ds_id  = std::to_string(vm->get_ds_id());
@@ -2148,7 +2163,7 @@ void TransferManager::resize_command(VirtualMachine * vm,
         ds_id  = disk->vector_value("DATASTORE_ID");
     }
 
-    string tsys = disk->vector_value("TM_MAD_SYSTEM");
+    const string& tsys = disk->vector_value("TM_MAD_SYSTEM");
     if (!tsys.empty())
     {
         tm_mad_system = "." + tsys;
@@ -2170,7 +2185,8 @@ void TransferManager::resize_command(VirtualMachine * vm,
 
 void TransferManager::trigger_resize(int vid)
 {
-    trigger([this, vid] {
+    trigger([this, vid]
+    {
         ostringstream os;
 
         ofstream xfr;
@@ -2228,30 +2244,206 @@ void TransferManager::trigger_resize(int vid)
 
         return;
 
-        error_driver:
-            os << "disk_resize, error getting TM driver.";
-            goto error_common;
+error_driver:
+        os << "disk_resize, error getting TM driver.";
+        goto error_common;
 
-        error_history:
-            os << "disk_resize, the VM has no history";
-            goto error_common;
+error_history:
+        os << "disk_resize, the VM has no history";
+        goto error_common;
 
-        error_file:
-            os << "disk_resize, could not open file: " << xfr_name;
-            goto error_common;
+error_file:
+        os << "disk_resize, could not open file: " << xfr_name;
+        goto error_common;
 
-        error_disk:
-            os << "disk_resize, could not find resize disk";
-            goto error_common;
+error_disk:
+        os << "disk_resize, could not find resize disk";
+        goto error_common;
 
-        error_common:
-            vm->log("TrM", Log::ERROR, os);
+error_common:
+        vm->log("TrM", Log::ERROR, os);
 
-            nd.get_lcm()->trigger_disk_resize_failure(vid);
+        nd.get_lcm()->trigger_disk_resize_failure(vid);
 
-            return;
+        return;
     });
 }
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+void TransferManager::trigger_restore(int vid, int img_id, int inc_id,
+                                      int disk_id)
+{
+    trigger([this, vid, img_id, inc_id, disk_id]
+    {
+        ostringstream oss;
+
+        ofstream xfr;
+        string   xfr_name;
+
+        auto tm_md = get();
+
+        Nebula& nd = Nebula::instance();
+
+        unique_ptr<VirtualMachine> vm;
+
+        if (tm_md == nullptr)
+        {
+            goto error_driver;
+        }
+
+        vm = vmpool->get(vid);
+
+        if (!vm)
+        {
+            return;
+        }
+
+        if (!vm->hasHistory())
+        {
+            goto error_history;
+        }
+
+        xfr_name = vm->get_transfer_file() + ".restore";
+        xfr.open(xfr_name.c_str(), ios::out | ios::trunc);
+
+        if (xfr.fail() == true)
+        {
+            goto error_file;
+        }
+
+        //RESTORE tm_mad host:remote_dir vm_id img_id inc_id disk_id
+        xfr << "RESTORE" << " "
+            << vm->get_tm_mad() << " "
+            << vm->get_hostname() << ":" << vm->get_system_dir() << " "
+            << vid << " "
+            << img_id << " "
+            << inc_id << " "
+            << disk_id << " "
+            << endl;
+
+        xfr.close();
+
+        {
+            transfer_msg_t msg(TransferManagerMessages::TRANSFER, "", vid, xfr_name);
+            tm_md->write(msg);
+        }
+
+        return;
+
+error_driver:
+        oss << "restore, error getting TM driver.";
+        goto error_common;
+
+error_history:
+        oss << "restore, the VM has no history";
+        goto error_common;
+
+error_file:
+        oss << "restore, could not open file: " << xfr_name;
+        goto error_common;
+
+error_common:
+        vm->log("TrM", Log::ERROR, oss);
+
+        nd.get_lcm()->trigger_disk_restore_failure(vm->get_oid());
+
+        return;
+    });
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int TransferManager::backup_transfer_commands(
+        VirtualMachine *        vm,
+        ostream&                xfr)
+{
+    // -------------------------------------------------------------------------
+    // Setup & Transfer script
+    // -------------------------------------------------------------------------
+    if (!vm->hasHistory())
+    {
+        return -1;
+    }
+
+    string vm_tm_mad = vm->get_tm_mad();
+    string tm_mad_system;
+
+    /*string tsys = disk->vector_value("TM_MAD_SYSTEM");
+    if (!tsys.empty())
+    {
+        tm_mad_system = "." + tsys;
+    }*/
+
+    Backups& backups = vm->backups();
+
+    int  job_id      = backups.backup_job_id();
+
+    // -------------------------------------------------------------------------
+    // Image Transfer Commands
+    // -------------------------------------------------------------------------
+    std::vector<int> disk_ids;
+
+    vm->backup_disk_ids(disk_ids);
+
+    //BACKUP(.tm_mad_system) tm_mad host:remote_dir DISK_ID:...:DISK_ID deploy_id bj_id vmid dsid
+    xfr << "BACKUP" << tm_mad_system
+        << " " << vm_tm_mad << " "
+        << vm->get_hostname() << ":" << vm->get_system_dir() << " "
+        << one_util::join(disk_ids, ':') << " "
+        << vm->get_deploy_id() << " ";
+
+    if ( job_id == -1 )
+    {
+        xfr << "- ";
+    }
+    else
+    {
+        xfr << job_id << " ";
+    }
+
+    xfr << vm->get_oid() << " "
+        << vm->get_ds_id()
+        << endl;
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int TransferManager::backup_cancel_transfer_commands(
+        VirtualMachine *        vm,
+        ostream&                xfr)
+{
+    if (!vm->hasHistory())
+    {
+        return -1;
+    }
+
+    string tm_mad_system;
+    /*
+    string tsys = disk->vector_value("TM_MAD_SYSTEM");
+    if (!tsys.empty())
+    {
+        tm_mad_system = "." + tsys;
+    }
+    */
+
+    //BACKUPCANCEL(.tm_mad_system) tm_mad host:remote_dir deploy_id
+    xfr << "BACKUPCANCEL" << tm_mad_system
+        << " " << vm->get_tm_mad() << " "
+        << vm->get_hostname() << ":" << vm->get_system_dir() << " "
+        << vm->get_deploy_id()
+        << endl;
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
 
 /* ************************************************************************** */
 /* MAD Loading                                                                */
@@ -2270,7 +2462,7 @@ int TransferManager::load_drivers(const std::vector<const VectorAttribute*>& _ma
 
     if ( vattr == nullptr )
     {
-        NebulaLog::log("TrM",Log::ERROR,"Failed to load Transfer Manager driver.");
+        NebulaLog::log("TrM", Log::ERROR, "Failed to load Transfer Manager driver.");
         return -1;
     }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -28,14 +28,9 @@ else
     ETC_LOCATION      = ONE_LOCATION + '/etc/'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 
@@ -43,6 +38,38 @@ require 'OpenNebulaDriver'
 require 'getoptlong'
 require 'rubygems'
 require 'ffi-rzmq'
+# Prevent crashes during Ruby shutdown caused by GC finalizer ordering:
+#
+#   1) SIGSEGV: FFI::DynamicLibrary's C-level destructor calls dlclose() on
+#      libzmq, unmapping its code while ZMQ I/O threads still execute it.
+#      On Ruby 3.4+, FFI objects are frozen (Ractor-safety), so
+#      ObjectSpace.undefine_finalizer raises FrozenError — cannot suppress.
+#      Fix: pin libzmq via Fiddle.dlopen with close disabled, adding a dlopen
+#      refcount that is never decremented (leaked; OS reclaims on exit).
+#
+#   2) Deadlock: ZMQ::Context finalizer calls zmq_ctx_term which blocks if
+#      sockets are still open (GC order is undefined).
+#      Fix: suppress the ZMQ::Context finalizer (not frozen, works on all Rubies).
+at_exit do
+    # Suppress ZMQ::Context finalizer to prevent zmq_ctx_term deadlock.
+    ObjectSpace.each_object(ZMQ::Context) do |c|
+        ObjectSpace.undefine_finalizer(c) rescue nil
+    end
+
+    # Pin libzmq in memory to prevent SIGSEGV from dlclose.
+    begin
+        require 'fiddle'
+        zmq_handle = Fiddle.dlopen('libzmq.so.5')
+        zmq_handle.disable_close
+    rescue StandardError
+        # Fallback for systems without Fiddle or different soname;
+        # works on Ruby < 3.4 where FFI objects are not frozen.
+        ObjectSpace.each_object(FFI::DynamicLibrary) do |lib|
+            ObjectSpace.undefine_finalizer(lib) rescue nil
+        end
+    end
+end
+
 require 'base64'
 require 'nokogiri'
 
@@ -75,10 +102,28 @@ class HookManagerDriver < OpenNebulaDriver
 
         @publisher = context.socket(ZMQ::PUB)
         @publisher.setsockopt(ZMQ::SNDHWM, @options[:hwm]) if @options[:hwm]
-        @publisher.bind("tcp://#{@options[:bind]}:#{@options[:publisher_port]}")
+
+        pub_endpoint = "tcp://#{@options[:bind]}:#{@options[:publisher_port]}"
+        rc = @publisher.bind(pub_endpoint)
+
+        if rc < 0
+            STDERR.puts "ERROR: Failed to bind publisher socket to " \
+                        "#{pub_endpoint}: #{ZMQ::Util.error_string} " \
+                        "(#{ZMQ::Util.errno})"
+            exit(-1)
+        end
 
         @replier = context.socket(ZMQ::REP)
-        @replier.bind("tcp://#{@options[:bind]}:#{@options[:logger_port]}")
+
+        rep_endpoint = "tcp://#{@options[:bind]}:#{@options[:logger_port]}"
+        rc = @replier.bind(rep_endpoint)
+
+        if rc < 0
+            STDERR.puts "ERROR: Failed to bind replier socket to " \
+                        "#{rep_endpoint}: #{ZMQ::Util.error_string} " \
+                        "(#{ZMQ::Util.errno})"
+            exit(-1)
+        end
 
         # Lock to sync access to @publisher
         @publisher_lock = Mutex.new

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -35,8 +35,6 @@ class User : public PoolObjectSQL
 {
 public:
 
-    virtual ~User() = default;
-
     /**
      *  Characters that can not be in a name
      */
@@ -66,10 +64,10 @@ public:
      *  Check if the user is enabled
      *    @return true if the user is enabled
      */
-     bool isEnabled() const
-     {
+    bool isEnabled() const
+    {
         return enabled;
-     }
+    }
 
     /**
      *  Returns user password
@@ -107,19 +105,55 @@ public:
      *    @param error_str Returns the error reason, if any
      *    @return true if the string is valid
      */
-    static bool pass_is_valid(const std::string& pass, std::string& error_str);
+    static bool pass_is_valid(const std::string& pass, const std::string& auth_driver, std::string& error_str);
+
+    /**
+     *  Returns whether the authentication driver allows password changes.
+     */
+    static bool pass_can_change(const std::string& auth_driver)
+    {
+        static constexpr const char * drivers[] = {"ldap", "saml"};
+
+        for (const auto * driver : drivers)
+        {
+            if (auth_driver == driver)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     *  Returns whether the authentication driver provides data to refresh.
+     */
+    static bool refresh_auth_data(const std::string& auth_driver)
+    {
+        static constexpr const char * drivers[] = {"ldap", "saml"};
+
+        for (const auto * driver : drivers)
+        {
+            if (auth_driver == driver)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /**
      *  Sets user password. It checks that the new password does not contain
      *  forbidden chars.
-     *    @param _password the new pass
+     *    @param passwd the new pass
      *    @param error_str Returns the error reason, if any
      *    @returns -1 if the password is not valid
      */
     int set_password(const std::string& passwd, std::string& error_str);
 
     /**
-     *  Returns user password
+     *  Returns the user's authentication driver
      *     @return the user's auth driver
      */
     const std::string& get_auth_driver() const
@@ -128,19 +162,16 @@ public:
     };
 
     /**
-     *  Sets the user auth driver.
+     *  Sets the user auth driver and, if provided, a new password.
      *
-     *    @param _auth_driver the new auth. driver
+     *    @param new_auth the new auth. driver
+     *    @param new_passwd the new password, or empty to omit it
      *    @param error_str Returns the error reason, if any
      *    @return 0 on success, -1 otherwise
      */
-    int set_auth_driver(const std::string& _auth_driver, std::string& error_str)
-    {
-        auth_driver = _auth_driver;
-        session->reset();
-
-        return 0;
-    };
+    int set_auth_driver(const std::string& new_auth,
+                        const std::string& new_passwd,
+                        std::string& error_str);
 
     /**
      *  Splits an authentication token (<usr>:<pass>)
@@ -149,7 +180,7 @@ public:
      *    @param password
      *    @return 0 on success
      **/
-    static int split_secret(const std::string secret,
+    static int split_secret(const std::string& secret,
                             std::string& user,
                             std::string& pass);
 
@@ -384,7 +415,7 @@ protected:
          const std::string& _password,
          const std::string& _auth_driver,
          bool               _enabled):
-        PoolObjectSQL(id,USER,_uname,-1,_gid,"",_gname,one_db::user_table),
+        PoolObjectSQL(id, USER, _uname, -1, _gid, "", _gname, one_db::user_table),
         quota(),
         password(_password),
         auth_driver(_auth_driver),
@@ -422,7 +453,7 @@ protected:
      *    @param error string describing the error if any
      *    @return 0 on success
      */
-    int post_update_template(std::string& error) override;
+    int post_update_template(std::string& error, Template *_old_tmpl) override;
 };
 
 #endif /*USER_H_*/

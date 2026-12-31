@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -54,8 +54,6 @@ public:
     {
     }
 
-    virtual ~UDPStream() = default;
-
     /**
      *  This functions initializes the UDP socket for the stream. It must be
      *  called once before using the streamer
@@ -103,7 +101,7 @@ private:
 /* -------------------------------------------------------------------------- */
 template<typename MSG>
 int UDPStream<MSG>
-    ::action_loop(int threads, std::string& error)
+::action_loop(int threads, std::string& error)
 {
     struct addrinfo hints;
     struct addrinfo *res;
@@ -150,7 +148,8 @@ int UDPStream<MSG>
 
     for (int i = 0 ; i < threads; ++i)
     {
-        std::thread action_thread = std::thread([this]{
+        std::thread action_thread = std::thread([this]
+        {
             while (true)
             {
                 std::string line;
@@ -185,7 +184,7 @@ int UDPStream<MSG>
 
 template<typename MSG>
 int UDPStream<MSG>
-    ::read_line(std::string& line)
+::read_line(std::string& line)
 {
     char   buffer[MESSAGE_SIZE];
 
@@ -193,7 +192,7 @@ int UDPStream<MSG>
     socklen_t addr_size = sizeof(struct sockaddr_storage);
 
     ssize_t rc = recvfrom(_socket, buffer, MESSAGE_SIZE, 0,
-            (struct sockaddr *) &addr, &addr_size);
+                          reinterpret_cast<sockaddr *>(&addr), &addr_size);
 
     if (rc > 0 && rc < MESSAGE_SIZE)
     {

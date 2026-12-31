@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -15,10 +15,31 @@
 # See the License for the specific language governing permissions and        #
 # limitations under the License.                                             #
 #--------------------------------------------------------------------------- #
+
+ONE_LOCATION = ENV['ONE_LOCATION'] unless defined?(ONE_LOCATION)
+
+if !ONE_LOCATION
+    LIB_LOCATION      ||= '/usr/lib/one'
+    RUBY_LIB_LOCATION ||= '/usr/lib/one/ruby'
+    GEMS_LOCATION     ||= '/usr/share/one/gems'
+else
+    LIB_LOCATION      ||= ONE_LOCATION + '/lib'
+    RUBY_LIB_LOCATION ||= ONE_LOCATION + '/lib/ruby'
+    GEMS_LOCATION     ||= ONE_LOCATION + '/share/gems'
+end
+
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
+
+$LOAD_PATH << RUBY_LIB_LOCATION
+
 require 'base64'
 require 'yaml'
 require 'open3'
 require 'openssl'
+require 'fileutils'
+require 'English'
 
 require 'rexml/document'
 
@@ -42,10 +63,9 @@ class ProbeRunner
     #   probes. If rc is -1 it signal failure and data is the error message of
     #   the failing probe
     #
-    # rubocop:disable Lint/SuppressedException
     def run_probes
         data = ''
-        dpro = Dir.new(@path)
+        dpro = Dir.new(@path).entries.sort
 
         dpro.each do |probe|
             probe_path = File.join(@path, probe)
@@ -85,7 +105,6 @@ class ProbeRunner
 
         [0, data]
     end
-    # rubocop:enable Lint/SuppressedException
 
     # Singleton call for run_probes method
     def self.run_once(hyperv, probes, stdin)
@@ -113,7 +132,7 @@ class ProbeRunner
 
     # Executes the probes in the directory in a loop. The block is called after
     # each execution to optionally send the data to monitord
-    def self.monitor_loop(hyperv, path, period, stdin, &block)
+    def self.monitor_loop(hyperv, path, period, stdin, pipe_r, &block)
         # Failure retries, simple exponential backoff
         sfail  = [1, 1, 1, 2, 4, 8, 8, 16, 32, 64]
         nfail  = 0
@@ -140,31 +159,103 @@ class ProbeRunner
                 nfail += 1 if nfail < sfail.length - 1
             end
 
-            sleep(sleep_time) if sleep_time > 0
+            if pipe_r
+                ready = IO.select([pipe_r], nil, nil, sleep_time)
+
+                pipe_r.read(1) if ready
+            else
+                sleep(sleep_time) if sleep_time > 0
+            end
         end
     end
 
 end
 
-#-------------------------------------------------------------------------------
-#  Script helper functions and gLobals
-#-------------------------------------------------------------------------------
-LOCAL_HYPERVISOR = %w[az ec2 one packet].freeze
+DEFAULT_PROBES_PERIOD = {
+    'BEACON_HOST'  => '30',
+    'SYSTEM_HOST'  => '600',
+    'MONITOR_HOST' => '120',
+    'STATE_VM'     => '5',
+    'EXEC_VM'      => '5',
+    'MONITOR_VM'   => '30'
+}.freeze
 
-def local?(hypervisor)
-    LOCAL_HYPERVISOR.include?(hypervisor)
+def probe_period(config, name)
+    value = config.elements["PROBES_PERIOD/#{name}"]&.text.to_s.strip
+
+    value.empty? ? DEFAULT_PROBES_PERIOD.fetch(name) : value
+end
+
+# Generate a Template like string from the associated XML
+def to_monitord(config)
+    monitor_addr = config.elements['NETWORK/MONITOR_ADDRESS']&.text.to_s
+    port         = config.elements['NETWORK/PORT']&.text.to_s
+    pubkey       = config.elements['NETWORK/PUBKEY']&.text.to_s
+
+    beacon_host  = probe_period(config, 'BEACON_HOST')
+    system_host  = probe_period(config, 'SYSTEM_HOST')
+    monitor_host = probe_period(config, 'MONITOR_HOST')
+    state_vm     = probe_period(config, 'STATE_VM')
+    exec_vm      = probe_period(config, 'EXEC_VM')
+    monitor_vm   = probe_period(config, 'MONITOR_VM')
+
+    <<~CONF
+        NETWORK = [
+            MONITOR_ADDRESS = "#{monitor_addr}",
+            PORT            = #{port},
+            PUBKEY          = "#{pubkey}",
+        ]
+
+        PROBES_PERIOD = [
+            BEACON_HOST    = #{beacon_host},
+            SYSTEM_HOST    = #{system_host},
+            MONITOR_HOST   = #{monitor_host},
+            STATE_VM       = #{state_vm},
+            EXEC_VM        = #{exec_vm},
+            MONITOR_VM     = #{monitor_vm},
+        ]
+    CONF
 end
 
 #-------------------------------------------------------------------------------
 # Configuration (from monitord)
+#   DB_PATH: Folder to include metrics DB for forecasting. It also includes
+#   local additions in the hypervisor (/var/lib/one-remotes uses rsync --delete)
 #-------------------------------------------------------------------------------
+DB_PATH   = '/var/lib/one-remotes-db'
+ETC_PATH  = "#{DB_PATH}/etc"
+PCI_CACHE = "#{DB_PATH}/pci_net_names"
+PID_FILE  = "#{DB_PATH}/.monitor_client.pid"
+
+MONITORD_CONF = "#{ETC_PATH}/monitord.conf"
+
+FileUtils.mkdir_p(DB_PATH)
+
+# One-time migration of the metrics DB from the pre-7.6 location. This
+# client is the only writer of the DB files and any old client has been
+# stopped before this one is started, so the move is race free.
+LEGACY_DB_PATH = '/var/tmp/one_db'
+
+if !File.exist?(File.join(DB_PATH, 'host.db')) && File.directory?(LEGACY_DB_PATH)
+    FileUtils.mv(Dir.glob("#{LEGACY_DB_PATH}/*"), DB_PATH, :force => true)
+    FileUtils.rm_rf(LEGACY_DB_PATH)
+end
+
+FileUtils.rm_rf(PCI_CACHE)
+FileUtils.mkdir_p(ETC_PATH)
+
+File.write(PID_FILE, $PID.to_s)
+
 xml_txt = STDIN.read
 
 begin
     hyperv = ARGV[0].split(' ')[0]
 
-    xml_txt = Base64.decode64(xml_txt) if local? hyperv
-    config  = REXML::Document.new(xml_txt).root
+    config = REXML::Document.new(xml_txt).root
+
+    File.open(File.join(DB_PATH, 'config'), 'w') do |file|
+        file.write(xml_txt)
+    end
 
     host   = config.elements['NETWORK/MONITOR_ADDRESS'].text.to_s
     port   = config.elements['NETWORK/PORT'].text.to_s
@@ -172,7 +263,7 @@ begin
     hostid = config.elements['HOST_ID'].text.to_s
 
     if host == 'auto'
-        if local?(hyperv) || hyperv == 'dummy'
+        if hyperv == 'dummy'
             host = '127.0.0.1'
         else
             begin
@@ -190,25 +281,31 @@ begin
 
     probes = {
         :system_host_udp => {
-            :period => config.elements['PROBES_PERIOD/SYSTEM_HOST'].text.to_s,
+            :period => probe_period(config, 'SYSTEM_HOST'),
             :elem_name => 'SYSTEM_HOST',
             :path => 'host/system'
         },
 
         :monitor_host_udp => {
-            :period => config.elements['PROBES_PERIOD/MONITOR_HOST'].text.to_s,
+            :period => probe_period(config, 'MONITOR_HOST'),
             :elem_name => 'MONITOR_HOST',
             :path => 'host/monitor'
         },
 
         :state_vm_tcp => {
-            :period => config.elements['PROBES_PERIOD/STATE_VM'].text.to_s,
+            :period => probe_period(config, 'STATE_VM'),
             :elem_name => 'STATE_VM',
             :path => 'vm/status'
         },
 
+        :exec_vm_tcp => {
+            :period => probe_period(config, 'EXEC_VM'),
+            :elem_name => 'EXEC_VM',
+            :path => 'vm/execution'
+        },
+
         :monitor_vm_udp => {
-            :period => config.elements['PROBES_PERIOD/MONITOR_VM'].text.to_s,
+            :period => probe_period(config, 'MONITOR_VM'),
             :elem_name => 'MONITOR_VM',
             :path => 'vm/monitor'
         },
@@ -221,7 +318,7 @@ begin
         },
 
         :beacon_host_udp => {
-            :period => config.elements['PROBES_PERIOD/BEACON_HOST'].text.to_s,
+            :period => probe_period(config, 'BEACON_HOST'),
             :elem_name => 'BEACON_HOST',
             :path => 'host/beacon'
         }
@@ -243,6 +340,8 @@ begin
     else
         pubkey = nil
     end
+
+    File.write(MONITORD_CONF, to_monitord(config))
 rescue StandardError => e
     puts e.inspect
     exit(-1)
@@ -273,14 +372,25 @@ _rd, wr = IO.pipe
 STDOUT.reopen(wr)
 STDERR.reopen(wr)
 
+signal_r, signal_w = IO.pipe
+
+Signal.trap('SIGUSR1') do
+    signal_w.write_nonblock('s')
+rescue StandardError
+    # ignore, handler should not raise
+end
+
 threads = []
 
 probes.each do |msg_type, conf|
+    pipe_r = msg_type == :system_host_udp ? signal_r : nil
+
     threads << Thread.new do
         ProbeRunner.monitor_loop(hyperv,
                                  conf[:path],
                                  conf[:period],
-                                 xml_txt) do |result, da|
+                                 xml_txt,
+                                 pipe_r) do |result, da|
             da.strip!
             next if da.empty?
 

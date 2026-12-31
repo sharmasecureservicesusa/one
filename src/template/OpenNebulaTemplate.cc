@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -56,46 +56,55 @@ int OpenNebulaTemplate::load_configuration()
 
 void OpenNebulaTemplate::set_multiple_conf_default()
 {
-/*
-#*******************************************************************************
-# Transfer Manager Configuration
-#*******************************************************************************
-# dummy
-# lvm
-# shared
-# fs_lvm
-# qcow2
-# ssh
-# vmfs
-# ceph
-# dev
-#*******************************************************************************
-*/
-    set_conf_tm("dummy",  "NONE",   "SYSTEM", "YES", "YES", "");
-    set_conf_tm("lvm",    "NONE",   "SELF",   "YES", "NO",  "");
-    set_conf_tm("shared", "NONE",   "SYSTEM", "YES", "YES", "");
-    set_conf_tm("fs_lvm", "SYSTEM", "SYSTEM", "YES", "NO",  "raw");
-    set_conf_tm("qcow2",  "NONE",   "SYSTEM", "YES", "NO",  "qcow2");
-    set_conf_tm("ssh",    "SYSTEM", "SYSTEM", "NO",  "YES", "");
-    set_conf_tm("vmfs",   "NONE",   "SYSTEM", "YES", "NO",  "");
-    set_conf_tm("ceph",   "NONE",   "SELF",   "YES", "NO",  "raw");
-    set_conf_tm("dev",    "NONE",   "NONE",   "YES", "NO",  "");
+    /*
+    #*******************************************************************************
+    # Transfer Manager Configuration
+    #*******************************************************************************
+    # dummy
+    # lvm
+    # fs_lvm
+    # fs_lvmm_ssh
+    # shared
+    # qcow2
+    # ssh
+    # vmfs
+    # ceph
+    # dev
+    #   name, ln_target, clone_target, shared, ds_migrate, ds_live_migrate,
+    #   ds_migrate_snap, driver, interactive_backup, interactive_backup_formats
+    # *******************************************************************************
+    */
+    set_conf_tm("dummy", "NONE", "SYSTEM", "YES", "YES", "YES", "YES", "", "NO", "");
+
+    set_conf_tm("lvm", "NONE",   "SELF",   "YES", "YES", "NO", "NO", "", "YES", "");
+    set_conf_tm("fs_lvm", "SYSTEM", "SYSTEM", "YES", "YES", "NO", "NO", "raw", "YES", "");
+    set_conf_tm("fs_lvm_ssh", "SYSTEM", "SYSTEM", "YES", "YES", "YES", "NO", "raw", "YES", "");
+
+    set_conf_tm("shared", "NONE", "SYSTEM", "YES", "YES", "YES", "YES", "", "YES", "qcow2");
+    set_conf_tm("qcow2", "NONE", "SYSTEM", "YES", "YES", "YES", "YES", "qcow2", "YES", "qcow2");
+
+    set_conf_tm("ssh", "SYSTEM", "SYSTEM", "NO", "YES", "YES", "YES", "", "YES", "qcow2");
+    set_conf_tm("local", "SYSTEM", "SYSTEM", "NO", "YES", "YES", "YES", "", "YES", "qcow2");
+
+    set_conf_tm("ceph", "NONE", "SELF", "YES", "NO", "NO", "NO", "raw", "YES", "");
+    set_conf_tm("dev", "NONE", "NONE", "YES", "NO",  "NO", "NO", "", "NO", "");
+
 
     register_multiple_conf_default("TM_MAD_CONF");
-/*
-#*******************************************************************************
-# Datastore Manager Configuration
-#*******************************************************************************
-# ceph
-# dev
-# dummy
-# fs
-# lvm
-# shared
-# ssh
-# vmfs
-#******
-*/
+    /*
+    #*******************************************************************************
+    # Datastore Manager Configuration
+    #*******************************************************************************
+    # ceph
+    # dev
+    # dummy
+    # fs
+    # lvm
+    # shared
+    # ssh
+    # vmfs
+    #******
+    */
     set_conf_ds("dev",            "DISK_TYPE",            "YES");
     set_conf_ds("iscsi_libvirt",  "DISK_TYPE,ISCSI_HOST", "YES");
     set_conf_ds("dummy",          "",                     "NO");
@@ -104,75 +113,75 @@ void OpenNebulaTemplate::set_multiple_conf_default()
     set_conf_ds("shared",         "",                     "NO");
     set_conf_ds("ssh",            "",                     "NO");
     set_conf_ds("vmfs",           "BRIDGE_LIST",          "NO");
-    set_conf_ds("vcenter",
-        "VCENTER_INSTANCE_ID, VCENTER_DS_REF, VCENTER_DC_REF, VCENTER_HOST, VCENTER_USER, VCENTER_PASSWORD",
-        "NO");
     set_conf_ds("ceph",
                 "DISK_TYPE,BRIDGE_LIST,CEPH_HOST,CEPH_USER,CEPH_SECRET",
                 "NO");
 
     register_multiple_conf_default("DS_MAD_CONF");
-/*
-#*******************************************************************************
-# Marketplace Manager Configuration
-#*******************************************************************************
-# http
-# s3
-#******
-*/
-    set_conf_market("one",  "");
-    set_conf_market("http", "BASE_URL,PUBLIC_DIR");
-    set_conf_market("s3",   "ACCESS_KEY_ID,SECRET_ACCESS_KEY,REGION,BUCKET");
+    /*
+    #*******************************************************************************
+    # Marketplace Manager Configuration
+    #*******************************************************************************
+    # http
+    # s3
+    #******
+    */
+    set_conf_market("one", "", "monitor");
+    set_conf_market("http", "BASE_URL,PUBLIC_DIR", "create, delete, monitor");
+    set_conf_market("s3", "ACCESS_KEY_ID,SECRET_ACCESS_KEY,REGION,BUCKET",
+                    "create, delete, monitor");
+    set_conf_market("linuxcontainers", "", "monitor");
 
     register_multiple_conf_default("MARKET_MAD_CONF");
-/*
-#*******************************************************************************
-# Auth Manager Configuration
-#*******************************************************************************
-# core
-# public
-# ssh
-# x509
-# ldap
-# server_cipher
-# server_x509
-#******
-*/
+    /*
+    #*******************************************************************************
+    # Auth Manager Configuration
+    #*******************************************************************************
+    # core
+    # public
+    # ssh
+    # x509
+    # ldap
+    # server_cipher
+    # server_x509
+    #******
+    */
     set_conf_auth("core", "YES", "NO", "NO", "-1");
     set_conf_auth("public", "NO", "NO", "NO", "-1");
     set_conf_auth("ssh", "YES", "NO", "NO", "-1");
     set_conf_auth("x509", "NO", "NO", "NO", "-1");
-    set_conf_auth("ldap", "YES", "YES", "YES", "86400");
+    set_conf_auth("ldap", "NO", "YES", "YES", "86400");
+    set_conf_auth("saml", "NO", "YES", "YES", "86400");
     set_conf_auth("server_cipher", "NO", "NO", "NO", "-1");
     set_conf_auth("server_x509", "NO", "NO", "NO", "-1");
 
     register_multiple_conf_default("AUTH_MAD_CONF");
 
-/*
-#*******************************************************************************
-# Virtual Network Configuration
-#*******************************************************************************
-#dummy
-#802.1Q
-#ebtables
-#fw
-#ovswitch
-#vxlan
-#vcenter
-#ovswitch_vxlan
-#bridge
-#******
-*/
+    /*
+    #*******************************************************************************
+    # Virtual Network Configuration
+    #*******************************************************************************
+    #dummy
+    #802.1Q
+    #fw
+    #ovswitch
+    #vxlan
+    #ovswitch_vxlan
+    #bridge
+    #elastic
+    #nodeport
+    #******
+    */
 
     set_conf_vn("dummy", "linux");
     set_conf_vn("802.1Q", "linux");
-    set_conf_vn("ebtables", "linux");
     set_conf_vn("fw", "linux");
     set_conf_vn("ovswitch", "openvswitch");
     set_conf_vn("vxlan", "linux");
-    set_conf_vn("vcenter", "vcenter_port_groups");
     set_conf_vn("ovswitch_vxlan", "openvswitch");
     set_conf_vn("bridge", "linux");
+    set_conf_vn("elastic", "linux");
+    set_conf_vn("nodeport", "linux");
 
     register_multiple_conf_default("VN_MAD_CONF");
 }
@@ -181,7 +190,7 @@ void OpenNebulaTemplate::set_multiple_conf_default()
 /* -------------------------------------------------------------------------- */
 
 void OpenNebulaTemplate::register_multiple_conf_default(
-                                                const std::string& conf_section)
+        const std::string& conf_section)
 {
     std::string d_name;
 
@@ -191,10 +200,10 @@ void OpenNebulaTemplate::register_multiple_conf_default(
 
     std::map<std::string, Attribute *>::iterator i, prev;
 
-    std::vector<const VectorAttribute*>::const_iterator j;
-    std::vector<const VectorAttribute*> attrs;
+    std::vector<VectorAttribute*>::const_iterator j;
+    std::vector<VectorAttribute*> attrs;
 
-    get(conf_section.c_str(), attrs);
+    get(conf_section, attrs);
 
     for (i = conf_default.begin(); i != conf_default.end(); )
     {
@@ -211,10 +220,24 @@ void OpenNebulaTemplate::register_multiple_conf_default(
 
             d_name = d_attr->vector_value("NAME");
 
-            for (j = attrs.begin(); j != attrs.end(); j++)
+            for (j = attrs.begin(); j != attrs.end(); ++j)
             {
-                if ( (*j)->vector_value("NAME") == d_name )
+                if ( one_util::icasecmp((*j)->vector_value("NAME"), d_name) )
                 {
+                    if (conf_section == "TM_MAD_CONF" &&
+                        (*j)->vector_value("INTERACTIVE_BACKUP").empty())
+                    {
+                        auto tm = *j;
+                        tm->replace("INTERACTIVE_BACKUP",
+                                d_attr->vector_value("INTERACTIVE_BACKUP"));
+
+                        if (tm->vector_value("INTERACTIVE_BACKUP_FORMATS").empty())
+                        {
+                            tm->replace("INTERACTIVE_BACKUP_FORMATS",
+                                    d_attr->vector_value("INTERACTIVE_BACKUP_FORMATS"));
+                        }
+                    }
+
                     found = true;
                     break;
                 }
@@ -224,7 +247,7 @@ void OpenNebulaTemplate::register_multiple_conf_default(
             {
                 // insert into attributes
                 attributes.insert(make_pair(conf_section, d_attr));
-                i++;
+                ++i;
             }
             else
             {
@@ -236,7 +259,7 @@ void OpenNebulaTemplate::register_multiple_conf_default(
         }
         else
         {
-            i++;
+            ++i;
         }
     }
 }
@@ -249,7 +272,7 @@ void OpenNebulaTemplate::set_conf_ds(const std::string& name,
                                      const std::string& persistent_only)
 {
     VectorAttribute *   vattribute;
-    std::map<std::string,std::string>  vvalue;
+    std::map<std::string, std::string>  vvalue;
 
     vvalue.insert(make_pair("NAME", name));
     vvalue.insert(make_pair("REQUIRED_ATTRS", required_attrs));
@@ -266,17 +289,25 @@ void OpenNebulaTemplate::set_conf_tm(const std::string& name,
                                      const std::string& clone_target,
                                      const std::string& shared,
                                      const std::string& ds_migrate,
-                                     const std::string& driver)
+                                     const std::string& ds_live_migrate,
+                                     const std::string& ds_migrate_snap,
+                                     const std::string& driver,
+                                     const std::string& interactive_backup,
+                                     const std::string& interactive_backup_formats)
 {
     VectorAttribute *   vattribute;
-    std::map<std::string,std::string>  vvalue;
+    std::map<std::string, std::string>  vvalue;
 
     vvalue.insert(make_pair("NAME", name));
     vvalue.insert(make_pair("LN_TARGET", ln_target));
     vvalue.insert(make_pair("CLONE_TARGET", clone_target));
     vvalue.insert(make_pair("SHARED", shared));
     vvalue.insert(make_pair("DS_MIGRATE", ds_migrate));
+    vvalue.insert(make_pair("DS_LIVE_MIGRATE", ds_live_migrate));
+    vvalue.insert(make_pair("DS_MIGRATE_SNAP", ds_migrate_snap));
     vvalue.insert(make_pair("DRIVER", driver));
+    vvalue.insert(make_pair("INTERACTIVE_BACKUP", interactive_backup));
+    vvalue.insert(make_pair("INTERACTIVE_BACKUP_FORMATS", interactive_backup_formats));
 
     vattribute = new VectorAttribute("TM_MAD_CONF", vvalue);
     conf_default.insert(make_pair(vattribute->name(), vattribute));
@@ -286,13 +317,15 @@ void OpenNebulaTemplate::set_conf_tm(const std::string& name,
 /* -------------------------------------------------------------------------- */
 
 void OpenNebulaTemplate::set_conf_market(const std::string& name,
-                                         const std::string& required_attrs)
+                                         const std::string& required_attrs,
+                                         const std::string& app_actions)
 {
     VectorAttribute *   vattribute;
-    std::map<std::string,std::string>  vvalue;
+    std::map<std::string, std::string>  vvalue;
 
     vvalue.insert(make_pair("NAME", name));
     vvalue.insert(make_pair("REQUIRED_ATTRS", required_attrs));
+    vvalue.insert(make_pair("APP_ACTIONS", app_actions));
 
     vattribute = new VectorAttribute("MARKET_MAD_CONF", vvalue);
     conf_default.insert(make_pair(vattribute->name(), vattribute));
@@ -308,7 +341,7 @@ void OpenNebulaTemplate::set_conf_auth(const std::string& name,
                                        const std::string& max_token_time)
 {
     VectorAttribute *   vattribute;
-    std::map<std::string,std::string>  vvalue;
+    std::map<std::string, std::string>  vvalue;
 
     vvalue.insert(make_pair("NAME", name));
     vvalue.insert(make_pair("PASSWORD_CHANGE", password_change));
@@ -324,10 +357,10 @@ void OpenNebulaTemplate::set_conf_auth(const std::string& name,
 /* -------------------------------------------------------------------------- */
 
 void OpenNebulaTemplate::set_conf_vn(const std::string& name,
-                                         const std::string& bridge_type)
+                                     const std::string& bridge_type)
 {
     VectorAttribute *   vattribute;
-    std::map<std::string,std::string>  vvalue;
+    std::map<std::string, std::string>  vvalue;
 
     vvalue.insert(make_pair("NAME", name));
     vvalue.insert(make_pair("BRIDGE_TYPE", bridge_type));
@@ -342,139 +375,138 @@ void OpenNebulaTemplate::set_conf_vn(const std::string& name,
 void OpenNebulaTemplate::set_conf_default()
 {
     VectorAttribute *   vattribute;
-    string              value;
-    map<string,string>  vvalue;
+    map<string, string>  vvalue;
 
-/*
-#*******************************************************************************
-# Daemon configuration attributes
-#-------------------------------------------------------------------------------
-#  MANAGER_TIMER
-#  MONITORING_INTERVAL_MARKET
-#  MONITORING_INTERVAL_DATASTORE
-#  MONITORING_INTERVAL_DB_UPDATE
-#  DS_MONITOR_VM_DISK
-#  VM_MONITORING_EXPIRATION_TIME
-#  LISTEN_ADDRESS
-#  PORT
-#  DB
-#  SCRIPTS_REMOTE_DIR
-#  VM_SUBMIT_ON_HOLD
-#  API_LIST_ORDER
-#  VNC_PORTS
-#  SHOWBACK_ONLY_RUNNING
-#*******************************************************************************
-*/
+    /*
+    #*******************************************************************************
+    # Daemon configuration attributes
+    #-------------------------------------------------------------------------------
+    #  MANAGER_TIMER
+    #  MONITORING_INTERVAL_MARKET
+    #  MONITORING_INTERVAL_DATASTORE
+    #  DS_MONITOR_VM_DISK
+    #  VM_MONITORING_EXPIRATION_TIME
+    #  LISTEN_ADDRESS, GRPC_LISTEN_ADDRESS
+    #  PORT, GRPC_PORT
+    #  DB
+    #  VM_SUBMIT_ON_HOLD
+    #  API_LIST_ORDER
+    #  VNC_PORTS
+    #  SHOWBACK_ONLY_RUNNING
+    #*******************************************************************************
+    */
     set_conf_single("MANAGER_TIMER", "15");
     set_conf_single("MONITORING_INTERVAL_MARKET", "600");
     set_conf_single("MONITORING_INTERVAL_DATASTORE", "300");
-    set_conf_single("MONITORING_INTERVAL_DB_UPDATE", "0");
     set_conf_single("DS_MONITOR_VM_DISK", "10");
-    set_conf_single("VM_MONITORING_EXPIRATION_TIME", "14400");
     set_conf_single("PORT", "2633");
     set_conf_single("LISTEN_ADDRESS", "0.0.0.0");
-    set_conf_single("SCRIPTS_REMOTE_DIR", "/var/tmp/one");
+#ifdef GRPC
+    set_conf_single("GRPC_PORT", "2634");
+    set_conf_single("GRPC_LISTEN_ADDRESS", "0.0.0.0");
+#endif
     set_conf_single("VM_SUBMIT_ON_HOLD", "NO");
     set_conf_single("API_LIST_ORDER", "DESC");
-    set_conf_single("HOST_ENCRYPTED_ATTR", "EC2_ACCESS");
-    set_conf_single("HOST_ENCRYPTED_ATTR", "EC2_SECRET");
-    set_conf_single("HOST_ENCRYPTED_ATTR", "AZ_ID");
-    set_conf_single("HOST_ENCRYPTED_ATTR", "AZ_CERT");
-    set_conf_single("HOST_ENCRYPTED_ATTR", "VCENTER_PASSWORD");
-    set_conf_single("HOST_ENCRYPTED_ATTR", "NSX_PASSWORD");
-    set_conf_single("HOST_ENCRYPTED_ATTR", "ONE_PASSWORD");
     set_conf_single("SHOWBACK_ONLY_RUNNING", "NO");
+    set_conf_single("CONTEXT_RESTRICTED_DIRS", "/etc");
+    set_conf_single("CONTEXT_SAFE_DIRS", "");
+    set_conf_single("CONTEXT_ALLOW_ETH_UPDATES", "NO");
 
     //DB CONFIGURATION
-    vvalue.insert(make_pair("BACKEND","sqlite"));
-    vvalue.insert(make_pair("TIMEOUT","2500"));
+    vvalue.insert(make_pair("BACKEND", "sqlite"));
+    vvalue.insert(make_pair("TIMEOUT", "2500"));
 
-    vattribute = new VectorAttribute("DB",vvalue);
-    conf_default.insert(make_pair(vattribute->name(),vattribute));
+    vattribute = new VectorAttribute("DB", vvalue);
+    conf_default.insert(make_pair(vattribute->name(), vattribute));
 
     // LOG CONFIGURATION
     vvalue.clear();
-    vvalue.insert(make_pair("SYSTEM","file"));
-    vvalue.insert(make_pair("DEBUG_LEVEL","3"));
+    vvalue.insert(make_pair("SYSTEM", "file"));
+    vvalue.insert(make_pair("DEBUG_LEVEL", "3"));
+    vvalue.insert(make_pair("USE_VMS_LOCATION", "NO"));
 
-    vattribute = new VectorAttribute("LOG",vvalue);
-    conf_default.insert(make_pair(vattribute->name(),vattribute));
+    vattribute = new VectorAttribute("LOG", vvalue);
+    conf_default.insert(make_pair(vattribute->name(), vattribute));
 
     // VNC CONFIGURATION
     vvalue.clear();
-    vvalue.insert(make_pair("RESERVED",""));
-    vvalue.insert(make_pair("START","5900"));
+    vvalue.insert(make_pair("RESERVED", ""));
+    vvalue.insert(make_pair("START", "5900"));
 
-    vattribute = new VectorAttribute("VNC_PORTS",vvalue);
-    conf_default.insert(make_pair(vattribute->name(),vattribute));
+    vattribute = new VectorAttribute("VNC_PORTS", vvalue);
+    conf_default.insert(make_pair(vattribute->name(), vattribute));
 
-/*
-#*******************************************************************************
-# Federation configuration attributes
-#-------------------------------------------------------------------------------
-#  FEDERATION
-#   MODE
-#   ZONE_ID
-#   SERVER_ID
-#   MASTER_ONED
-#
-#  RAFT
-#   LOG_RETENTION
-#   LOG_PURGE_TIMEOUT
-#   ELECTION_TIMEOUT_MS
-#   BROADCAST_TIMEOUT_MS
-#   XMLRPC_TIMEOUT_MS
-#   LIMIT_PURGE
-#*******************************************************************************
-*/
+    set_conf_single("MAX_BACKUPS", "5");
+    set_conf_single("MAX_BACKUPS_HOST", "2");
+
+    /*
+    #*******************************************************************************
+    # Federation configuration attributes
+    #-------------------------------------------------------------------------------
+    #  FEDERATION
+    #   MODE
+    #   ZONE_ID
+    #   SERVER_ID
+    #   MASTER_ONED
+    #
+    #  RAFT
+    #   LOG_RETENTION
+    #   LOG_PURGE_TIMEOUT
+    #   ELECTION_TIMEOUT_MS
+    #   BROADCAST_TIMEOUT_MS
+    #   XMLRPC_TIMEOUT_MS
+    #   LIMIT_PURGE
+    #*******************************************************************************
+    */
     // FEDERATION
     vvalue.clear();
-    vvalue.insert(make_pair("MODE","STANDALONE"));
-    vvalue.insert(make_pair("ZONE_ID","0"));
-    vvalue.insert(make_pair("SERVER_ID","-1"));
-    vvalue.insert(make_pair("MASTER_ONED",""));
+    vvalue.insert(make_pair("MODE", "STANDALONE"));
+    vvalue.insert(make_pair("ZONE_ID", "0"));
+    vvalue.insert(make_pair("SERVER_ID", "-1"));
+    vvalue.insert(make_pair("MASTER_ONED", ""));
+    vvalue.insert(make_pair("MASTER_ONED_GRPC", ""));
 
-    vattribute = new VectorAttribute("FEDERATION",vvalue);
-    conf_default.insert(make_pair(vattribute->name(),vattribute));
+    vattribute = new VectorAttribute("FEDERATION", vvalue);
+    conf_default.insert(make_pair(vattribute->name(), vattribute));
 
     //RAFT
     vvalue.clear();
-    vvalue.insert(make_pair("LOG_RETENTION","500000"));
-    vvalue.insert(make_pair("LOG_PURGE_TIMEOUT","600"));
-    vvalue.insert(make_pair("ELECTION_TIMEOUT_MS","1500"));
-    vvalue.insert(make_pair("BROADCAST_TIMEOUT_MS","500"));
-    vvalue.insert(make_pair("XMLRPC_TIMEOUT_MS","100"));
-    vvalue.insert(make_pair("LIMIT_PURGE","100000"));
+    vvalue.insert(make_pair("LOG_RETENTION", "500000"));
+    vvalue.insert(make_pair("LOG_PURGE_TIMEOUT", "600"));
+    vvalue.insert(make_pair("ELECTION_TIMEOUT_MS", "1500"));
+    vvalue.insert(make_pair("BROADCAST_TIMEOUT_MS", "500"));
+    vvalue.insert(make_pair("XMLRPC_TIMEOUT_MS", "100"));
+    vvalue.insert(make_pair("LIMIT_PURGE", "100000"));
 
-    vattribute = new VectorAttribute("RAFT",vvalue);
-    conf_default.insert(make_pair(vattribute->name(),vattribute));
-/*
-#*******************************************************************************
-# Default showback cost
-#*******************************************************************************
-*/
+    vattribute = new VectorAttribute("RAFT", vvalue);
+    conf_default.insert(make_pair(vattribute->name(), vattribute));
+    /*
+    #*******************************************************************************
+    # Default showback cost
+    #*******************************************************************************
+    */
     vvalue.clear();
-    vvalue.insert(make_pair("CPU_COST","0"));
-    vvalue.insert(make_pair("MEMORY_COST","0"));
-    vvalue.insert(make_pair("DISK_COST","0"));
+    vvalue.insert(make_pair("CPU_COST", "0"));
+    vvalue.insert(make_pair("MEMORY_COST", "0"));
+    vvalue.insert(make_pair("DISK_COST", "0"));
 
-    vattribute = new VectorAttribute("DEFAULT_COST",vvalue);
-    conf_default.insert(make_pair(vattribute->name(),vattribute));
+    vattribute = new VectorAttribute("DEFAULT_COST", vvalue);
+    conf_default.insert(make_pair(vattribute->name(), vattribute));
 
-/*
-#*******************************************************************************
-# XML-RPC server configuration
-#-------------------------------------------------------------------------------
-#  MAX_CONN
-#  MAX_CONN_BACKLOG
-#  KEEPALIVE_TIMEOUT
-#  KEEPALIVE_MAX_CONN
-#  TIMEOUT
-#  RPC_LOG
-#  MESSAGE_SIZE
-#  LOG_CALL_FORMAT
-#*******************************************************************************
-*/
+    /*
+    #*******************************************************************************
+    # XML-RPC server configuration
+    #-------------------------------------------------------------------------------
+    #  MAX_CONN
+    #  MAX_CONN_BACKLOG
+    #  KEEPALIVE_TIMEOUT
+    #  KEEPALIVE_MAX_CONN
+    #  TIMEOUT
+    #  RPC_LOG
+    #  MESSAGE_SIZE
+    #  LOG_CALL_FORMAT
+    #*******************************************************************************
+    */
     set_conf_single("MAX_CONN", "15");
     set_conf_single("MAX_CONN_BACKLOG", "15");
     set_conf_single("KEEPALIVE_TIMEOUT", "15");
@@ -483,48 +515,51 @@ void OpenNebulaTemplate::set_conf_default()
     set_conf_single("RPC_LOG", "NO");
     set_conf_single("MESSAGE_SIZE", "1073741824");
     set_conf_single("LOG_CALL_FORMAT", "Req:%i UID:%u IP:%A %m invoked %l");
+    set_conf_single("LOG_RESULT_LENGTH", "20");
 
-/*
-#*******************************************************************************
-# Physical Networks configuration
-#*******************************************************************************
-#  NETWORK_SIZE
-#  MAC_PREFIX
-#  VLAN_ID
-#  VXLAN_ID
-#  PCI_PASSTHROUGH_BUS
-#*******************************************************************************
-*/
+    /*
+    #*******************************************************************************
+    # Physical Networks configuration
+    #*******************************************************************************
+    #  NETWORK_SIZE
+    #  MAC_PREFIX
+    #  REUSE_ADDRESS
+    #  VLAN_ID
+    #  VXLAN_ID
+    #  PCI_PASSTHROUGH_BUS
+    #*******************************************************************************
+    */
     set_conf_single("MAC_PREFIX", "02:00");
+    set_conf_single("MAC_GLOBAL_SPACE", "NO");
+    set_conf_single("REUSE_ADDRESS", "NO");
     set_conf_single("NETWORK_SIZE", "254");
 
     vvalue.clear();
-    vvalue.insert(make_pair("RESERVED","0, 1, 4095"));
-    vvalue.insert(make_pair("START","2"));
+    vvalue.insert(make_pair("RESERVED", "0, 1, 4095"));
+    vvalue.insert(make_pair("START", "2"));
 
-    vattribute = new VectorAttribute("VLAN_IDS",vvalue);
-    conf_default.insert(make_pair(vattribute->name(),vattribute));
+    vattribute = new VectorAttribute("VLAN_IDS", vvalue);
+    conf_default.insert(make_pair(vattribute->name(), vattribute));
 
     vvalue.clear();
-    vvalue.insert(make_pair("START","2"));
+    vvalue.insert(make_pair("START", "2"));
 
-    vattribute = new VectorAttribute("VXLAN_IDS",vvalue);
-    conf_default.insert(make_pair(vattribute->name(),vattribute));
+    vattribute = new VectorAttribute("VXLAN_IDS", vvalue);
+    conf_default.insert(make_pair(vattribute->name(), vattribute));
 
     set_conf_single("PCI_PASSTHROUGH_BUS", "0x01");
-/*
-#*******************************************************************************
-# Datastore Configuration
-#*******************************************************************************
-#  DATASTORE_LOCATION
-#  DATASTORE_CAPACITY_CHECK
-#  DEFAULT_IMAGE_TYPE
-#  DEFAULT_DEVICE_PREFIX
-#  DEFAULT_CDROM_DEVICE_PREFIX
-#  DEFAULT_IMAGE_PERSISTENCY
-#  DEFAULT_IMAGE_PERSISTENCY_ON_NEW
-#*******************************************************************************
-*/
+    /*
+    #*******************************************************************************
+    # Datastore Configuration
+    #*******************************************************************************
+    #  DATASTORE_LOCATION
+    #  DATASTORE_CAPACITY_CHECK
+    #  DEFAULT_IMAGE_TYPE
+    #  DEFAULT_DEVICE_PREFIX
+    #  DEFAULT_IMAGE_PERSISTENCY
+    #  DEFAULT_IMAGE_PERSISTENCY_ON_NEW
+    #*******************************************************************************
+    */
     set_conf_single("DATASTORE_LOCATION", var_location + "/datastores");
     set_conf_single("DATASTORE_CAPACITY_CHECK", "YES");
 
@@ -533,52 +568,83 @@ void OpenNebulaTemplate::set_conf_default()
     set_conf_single("DEFAULT_IMAGE_PERSISTENT_NEW", "");
 
     set_conf_single("DEFAULT_DEVICE_PREFIX", "hd");
-    set_conf_single("DEFAULT_CDROM_DEVICE_PREFIX", "hd");
 
-/*
-#*******************************************************************************
-# Auth Manager Configuration
-#*******************************************************************************
-# DEFAULT_AUTH
-# SESSION_EXPIRATION_TIME
-# ENABLE_OTHER_PERMISSIONS
-# DEFAULT_UMASK
-#*******************************************************************************
-*/
+    set_conf_single("VM_SNAPSHOT_FACTOR", "0");
+    /*
+    #*******************************************************************************
+    # Auth Manager Configuration
+    #*******************************************************************************
+    # DEFAULT_AUTH
+    # SESSION_EXPIRATION_TIME
+    # ENABLE_OTHER_PERMISSIONS
+    # DEFAULT_UMASK
+    #*******************************************************************************
+    */
     set_conf_single("DEFAULT_AUTH", "default");
     set_conf_single("SESSION_EXPIRATION_TIME", "0");
     set_conf_single("ENABLE_OTHER_PERMISSIONS", "YES");
     set_conf_single("DEFAULT_UMASK", "177");
 
-/*
-#*******************************************************************************
-# VM Operations Permissions
-#*******************************************************************************
-# VM_ADMIN_OPERATIONS
-# VM_MANAGE_OPERATIONS
-# VM_USE_OPERATIONS
-#*******************************************************************************
-*/
+    /*
+    #*******************************************************************************
+    # VM Operations Permissions
+    #*******************************************************************************
+    # VM_ADMIN_OPERATIONS
+    # VM_MANAGE_OPERATIONS
+    # VM_USE_OPERATIONS
+    #*******************************************************************************
+    */
     set_conf_single("VM_ADMIN_OPERATIONS", "migrate, delete, recover, retry, "
-            "deploy, resched");
+                    "deploy, resched, backup, restore");
 
     set_conf_single("VM_MANAGE_OPERATIONS", "undeploy, hold, release, stop, "
-            "suspend, resume, reboot, poweroff, disk-attach, nic-attach, "
-            "disk-snapshot, terminate, disk-resize, snapshot, updateconf, "
-            "rename, resize, update, disk-saveas");
+                    "suspend, resume, reboot, poweroff, disk-attach, nic-attach, "
+                    "disk-snapshot, terminate, disk-resize, snapshot, updateconf, "
+                    "rename, resize, update, disk-saveas, sched-action, sg-attach, "
+                    "pci-attach, exec, vmgroup");
 
     set_conf_single("VM_USE_OPERATIONS", "");
-/*/
-#*******************************************************************************
-# Hook Log Configuration
-#*******************************************************************************
-*/
+    /*/
+    #*******************************************************************************
+    # Hook Log Configuration
+    #*******************************************************************************
+    */
     vvalue.clear();
 
-    vvalue.insert(make_pair("LOG_RETENTION","10"));
+    vvalue.insert(make_pair("LOG_RETENTION", "10"));
     vattribute = new VectorAttribute("HOOK_LOG_CONF", vvalue);
 
-    conf_default.insert(make_pair(vattribute->name(),vattribute));
+    conf_default.insert(make_pair(vattribute->name(), vattribute));
+
+    /*/
+    #*******************************************************************************
+    # Scheduler + PlanManager
+    #  SCHED_MAD
+    #  SCHED_MAX_WND_TIME
+    #  SCHED_MAX_WND_LENGTH
+    #  SCHED_RETRY_TIME
+    #*******************************************************************************
+    */
+    vvalue.clear();
+
+    vvalue.insert(make_pair("EXECUTABLE", "one_sched"));
+    vvalue.insert(make_pair("ARGUMENTS", "-t 15 -p rank -o one_drs"));
+    vattribute = new VectorAttribute("SCHED_MAD", vvalue);
+
+    conf_default.insert(make_pair(vattribute->name(), vattribute));
+
+    set_conf_single("SCHED_MAX_WND_TIME", "30");
+    set_conf_single("SCHED_MAX_WND_LENGTH", "7");
+    set_conf_single("SCHED_RETRY_TIME", "60");
+
+    set_conf_single("MAX_ACTIONS_PER_HOST", "2");
+    set_conf_single("MAX_ACTIONS_PER_CLUSTER", "10");
+    set_conf_single("ACTION_TIMEOUT", "120");
+
+    set_conf_single("LIVE_RESCHEDS", "0");
+    set_conf_single("COLD_MIGRATE_MODE", "0");
+
+    set_conf_single("DRS_INTERVAL", "600");
 }
 
 /* -------------------------------------------------------------------------- */
@@ -641,10 +707,6 @@ int OpenNebulaTemplate::load_key()
         }
     }
 
-
-    SingleAttribute * attribute = new SingleAttribute("ONE_KEY", key);
-    attributes.insert(make_pair(attribute->name(),attribute));
-
-    return 0;
+    // The master key file takes precedence over any ONE_KEY entries in oned.conf.
+    return replace("ONE_KEY", std::move(key));
 }
-

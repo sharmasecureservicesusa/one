@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -16,7 +16,6 @@
 
 #include "Datastore.h"
 #include "DatastorePool.h"
-#include "GroupPool.h"
 #include "NebulaLog.h"
 #include "Nebula.h"
 #include "VirtualMachineDisk.h"
@@ -36,22 +35,22 @@ Datastore::Datastore(
         int                 umask,
         unique_ptr<DatastoreTemplate>  ds_template,
         const set<int>      &cluster_ids):
-            PoolObjectSQL(-1,DATASTORE,"",uid,gid,uname,gname,one_db::ds_table),
-            Clusterable(cluster_ids),
-            ds_mad(""),
-            tm_mad(""),
-            base_path(""),
-            type(IMAGE_DS),
-            disk_type(Image::FILE),
-            total_mb(0),
-            free_mb(0),
-            used_mb(0),
-            state(READY),
-            images("IMAGES")
+    PoolObjectSQL(-1, DATASTORE, "", uid, gid, uname, gname, one_db::ds_table),
+    Clusterable(cluster_ids),
+    ds_mad(""),
+    tm_mad(""),
+    base_path(""),
+    type(IMAGE_DS),
+    disk_type(Image::FILE),
+    total_mb(0),
+    free_mb(0),
+    used_mb(0),
+    state(READY),
+    images("IMAGES")
 {
     if (ds_template)
     {
-        obj_template = move(ds_template);
+        obj_template = std::move(ds_template);
     }
     else
     {
@@ -61,6 +60,12 @@ Datastore::Datastore(
     set_umask(umask);
 
     group_u = 1;
+
+    //-------------------- Init search xpath routes ---------------------------
+    ObjectXML::paths  = {
+        "/DATASTORE/TEMPLATE/",
+        "/DATASTORE/"
+    };
 }
 
 /* ------------------------------------------------------------------------ */
@@ -94,9 +99,8 @@ void Datastore::disk_attribute(
         VirtualMachineDisk *    disk,
         const vector<string>&   inherit_attrs)
 {
-    string st, tm_mad;
+    string st, tm_mad_system;
     string inherit_val;
-    string current_val;
 
     disk->replace("DATASTORE", get_name());
     disk->replace("DATASTORE_ID", oid);
@@ -106,17 +110,17 @@ void Datastore::disk_attribute(
 
     disk->replace("CLUSTER_ID", one_util::join(cluster_ids, ','));
 
-    tm_mad = disk->get_tm_mad_system();
+    tm_mad_system = disk->get_tm_mad_system();
 
-    if (!tm_mad.empty())
+    if (!tm_mad_system.empty())
     {
-        string tm_mad_t = one_util::trim(tm_mad);
-        tm_mad = one_util::toupper(tm_mad_t);
+        tm_mad_system = one_util::trim(tm_mad_system);
+        one_util::toupper(tm_mad_system);
     }
 
-    if (!tm_mad.empty())
+    if (!tm_mad_system.empty())
     {
-        get_template_attribute("CLONE_TARGET_" + tm_mad, st);
+        get_template_attribute("CLONE_TARGET_" + tm_mad_system, st);
 
         if (st.empty())
         {
@@ -133,9 +137,9 @@ void Datastore::disk_attribute(
         disk->replace("CLONE_TARGET", st);
     }
 
-    if (!tm_mad.empty())
+    if (!tm_mad_system.empty())
     {
-        get_template_attribute("LN_TARGET_" + tm_mad, st);
+        get_template_attribute("LN_TARGET_" + tm_mad_system, st);
 
         if (st.empty())
         {
@@ -182,9 +186,9 @@ void Datastore::disk_attribute(
         }
     }
 
-    if (!tm_mad.empty())
+    if (!tm_mad_system.empty())
     {
-        get_template_attribute("DISK_TYPE_" + tm_mad, st);
+        get_template_attribute("DISK_TYPE_" + tm_mad_system, st);
 
         if (!st.empty())
         {
@@ -203,15 +207,15 @@ void Datastore::disk_attribute(
      *  4. Default set to "raw"
      */
 
-    string type = disk->vector_value("TYPE");
+    string type_disk = disk->vector_value("TYPE");
 
-    one_util::toupper(type);
+    one_util::toupper(type_disk);
 
-    if (type!= "CDROM" && disk->is_volatile())
+    if (type_disk!= "CDROM" && disk->is_volatile())
     {
         string driver = get_ds_driver();
 
-        if (type == "FS") /* Volatile Datablock */
+        if (type_disk == "FS") /* Volatile Datablock */
         {
             if (!driver.empty()) /* DRIVER in TM_MAD_CONF or DS Template */
             {
@@ -286,6 +290,10 @@ Datastore::DatastoreType Datastore::str_to_type(string& str_type)
     {
         dst = FILE_DS;
     }
+    else if ( str_type == "BACKUP_DS" )
+    {
+        dst = BACKUP_DS;
+    }
 
     return dst;
 }
@@ -312,7 +320,7 @@ static int check_tm_target_type(string& tm_tt)
 
 /* -------------------------------------------------------------------------- */
 
-int Datastore::set_ds_mad(std::string &mad, std::string &error_str)
+int Datastore::set_ds_mad(const std::string &mad, std::string &error_str)
 {
     const VectorAttribute* vatt;
     std::vector <std::string> vrequired_attrs;
@@ -332,6 +340,15 @@ int Datastore::set_ds_mad(std::string &mad, std::string &error_str)
     if ( rc != 0 )
     {
         goto error_conf;
+    }
+
+    bool capacity_check;
+
+    rc = vatt->vector_value("DATASTORE_CAPACITY_CHECK", capacity_check);
+
+    if ( rc != -1 )
+    {
+        replace_template_attribute("DATASTORE_CAPACITY_CHECK", capacity_check);
     }
 
     rc = vatt->vector_value("REQUIRED_ATTRS", required_attrs);
@@ -371,16 +388,21 @@ error_common:
 
 /* -------------------------------------------------------------------------- */
 
-int Datastore::set_tm_mad(string &tm_mad, string &error_str)
+int Datastore::set_tm_mad(const string &tm_mad, string &error_str)
 {
+    if ( type == BACKUP_DS )
+    {
+        return 0;
+    }
+
+    if (tm_mad.empty())
+    {
+        error_str = "No TM_MAD in template.";
+        return -1;
+    }
+
     const VectorAttribute* vatt;
-
-    std::vector<std::string> modes;
-
     ostringstream oss;
-    std::stringstream ss;
-
-    string orph;
 
     if ( Nebula::instance().get_tm_conf_attribute(tm_mad, vatt) != 0 )
     {
@@ -389,83 +411,79 @@ int Datastore::set_tm_mad(string &tm_mad, string &error_str)
 
     if (type == SYSTEM_DS)
     {
+        // System datastore attributes
         bool shared_type;
         bool ds_migrate;
+
+        bool ds_live_migrate = false;
+        bool ds_migrate_snap = false;
 
         if (vatt->vector_value("SHARED", shared_type) == -1)
         {
             goto error;
         }
 
-        if (shared_type)
-        {
-            replace_template_attribute("SHARED", "YES");
-        }
-        else
-        {
-            replace_template_attribute("SHARED", "NO");
-        }
+        replace_template_attribute("SHARED", shared_type);
 
         if (vatt->vector_value("DS_MIGRATE", ds_migrate) == -1)
         {
             ds_migrate = true;
         }
 
-        if (ds_migrate)
-        {
-            replace_template_attribute("DS_MIGRATE", "YES");
-        }
-        else
-        {
-            replace_template_attribute("DS_MIGRATE", "NO");
-        }
+        vatt->vector_value("DS_LIVE_MIGRATE", ds_live_migrate);
+        vatt->vector_value("DS_MIGRATE_SNAP", ds_migrate_snap);
+
+        replace_template_attribute("DS_MIGRATE", ds_migrate);
+        replace_template_attribute("DS_LIVE_MIGRATE", ds_live_migrate);
+        replace_template_attribute("DS_MIGRATE_SNAP", ds_migrate_snap);
 
         remove_template_attribute("LN_TARGET");
         remove_template_attribute("CLONE_TARGET");
     }
     else
     {
+        // Image datastore attributes
         string st = vatt->vector_value("TM_MAD_SYSTEM");
 
         if (!st.empty())
         {
+            std::vector<std::string> modes;
+
             replace_template_attribute("TM_MAD_SYSTEM", st);
 
             modes = one_util::split(st, ',', true);
 
-            string s;
-
             for (const auto &mode : modes)
             {
-                string tm_mad_t = one_util::trim(mode);
-                string tm_mad = one_util::toupper(tm_mad_t);
+                string tm = one_util::trim(mode);
+                one_util::toupper(tm);
 
-                st = vatt->vector_value("LN_TARGET_" + tm_mad);
-
-                if (check_tm_target_type(st) == -1)
-                {
-                    goto error;
-                }
-
-                replace_template_attribute("LN_TARGET_" + tm_mad, st);
-
-                st = vatt->vector_value("CLONE_TARGET_" + tm_mad);
+                st = vatt->vector_value("LN_TARGET_" + tm);
 
                 if (check_tm_target_type(st) == -1)
                 {
                     goto error;
                 }
 
-                replace_template_attribute("CLONE_TARGET_" + tm_mad, st);
+                replace_template_attribute("LN_TARGET_" + tm, st);
 
-                st = vatt->vector_value("DISK_TYPE_" + tm_mad);
+                st = vatt->vector_value("CLONE_TARGET_" + tm);
+
+                if (check_tm_target_type(st) == -1)
+                {
+                    goto error;
+                }
+
+                replace_template_attribute("CLONE_TARGET_" + tm, st);
+
+                st = vatt->vector_value("DISK_TYPE_" + tm);
 
                 if (st.empty())
                 {
                     goto error;
                 }
 
-                replace_template_attribute("DISK_TYPE_" + tm_mad, st);
+                replace_template_attribute("DISK_TYPE_" + tm, st);
             }
         }
 
@@ -494,15 +512,44 @@ int Datastore::set_tm_mad(string &tm_mad, string &error_str)
             replace_template_attribute("DRIVER", st);
         }
 
+        st = vatt->vector_value("DISK_TYPE");
+
+        if (!st.empty())
+        {
+            replace_template_attribute("DISK_TYPE", st);
+        }
+
         remove_template_attribute("SHARED");
     }
 
-    if ( vatt->vector_value("ALLOW_ORPHANS", orph) == -1 )
+    if ( type != BACKUP_DS )
     {
-        orph = "NO";
-    }
+        //Common attributes
+        string orph;
 
-    replace_template_attribute("ALLOW_ORPHANS", orph);
+        if ( vatt->vector_value("ALLOW_ORPHANS", orph) == -1 )
+        {
+            orph = "NO";
+        }
+
+        replace_template_attribute("ALLOW_ORPHANS", orph);
+
+        bool ps;
+
+        if (vatt->vector_value("PERSISTENT_SNAPSHOTS", ps) == -1)
+        {
+            ps = true;
+        }
+
+        if (ps)
+        {
+            replace_template_attribute("PERSISTENT_SNAPSHOTS", "YES");
+        }
+        else
+        {
+            replace_template_attribute("PERSISTENT_SNAPSHOTS", "NO");
+        }
+    }
 
     return 0;
 
@@ -526,11 +573,11 @@ int Datastore::set_ds_disk_type(string& s_dt, string& error)
 {
     if (s_dt.empty())
     {
-       disk_type = Image::FILE;
+        disk_type = Image::FILE;
     }
     else
     {
-       disk_type = Image::str_to_disk_type(s_dt);
+        disk_type = Image::str_to_disk_type(s_dt);
     }
 
     switch(type)
@@ -545,6 +592,7 @@ int Datastore::set_ds_disk_type(string& s_dt, string& error)
                 case Image::RBD:
                 case Image::GLUSTER:
                 case Image::SHEEPDOG:
+                case Image::FILE_SYSTEM:
                     break;
 
                 case Image::CD_ROM:
@@ -566,11 +614,12 @@ int Datastore::set_ds_disk_type(string& s_dt, string& error)
                 //Valid disk types for System DS
                 case Image::FILE:
                 case Image::RBD:
+                case Image::BLOCK:
+                case Image::FILE_SYSTEM:
                     break;
 
                 case Image::GLUSTER:
                 case Image::SHEEPDOG:
-                case Image::BLOCK:
                 case Image::ISCSI:
                 case Image::CD_ROM:
                 case Image::RBD_CDROM:
@@ -586,6 +635,7 @@ int Datastore::set_ds_disk_type(string& s_dt, string& error)
             break;
 
         case FILE_DS:
+        case BACKUP_DS:
             disk_type = Image::FILE;
             break;
     }
@@ -597,6 +647,7 @@ int Datastore::set_ds_disk_type(string& s_dt, string& error)
             add_template_attribute("DISK_TYPE", Image::disk_type_to_str(disk_type));
             break;
         case FILE_DS:
+        case BACKUP_DS:
             break;
     }
 
@@ -609,7 +660,6 @@ int Datastore::insert(SqlDB *db, string& error_str)
 {
     string s_disk_type;
     string s_ds_type;
-    string datastore_location;
 
     string safe_dirs;
     string restricted_dirs;
@@ -648,14 +698,16 @@ int Datastore::insert(SqlDB *db, string& error_str)
 
     get_template_attribute("TM_MAD", tm_mad);
 
-    if ( tm_mad.empty() == true )
+    if ( type != BACKUP_DS )
     {
-        goto error_empty_tm;
+        if (set_tm_mad(tm_mad, error_str) != 0)
+        {
+            goto error_common;
+        }
     }
-
-    if (set_tm_mad(tm_mad, error_str) != 0)
+    else
     {
-        goto error_common;
+        tm_mad = "-";
     }
 
     remove_template_attribute("BASE_PATH");
@@ -676,11 +728,6 @@ int Datastore::insert(SqlDB *db, string& error_str)
     if (set_ds_disk_type(s_disk_type, error_str) == -1)
     {
         goto error_common;
-    }
-
-    if ( tm_mad.empty() == true )
-    {
-        goto error_empty_tm;
     }
 
     //--------------------------------------------------------------------------
@@ -709,10 +756,6 @@ error_exclusive:
 
 error_ds:
     error_str = "No DS_MAD in template.";
-    goto error_common;
-
-error_empty_tm:
-    error_str = "No TM_MAD in template.";
     goto error_common;
 
 error_common:
@@ -830,7 +873,7 @@ string& Datastore::to_xml(string& xml) const
     string          perms_xml;
 
     oss <<
-    "<DATASTORE>"               <<
+        "<DATASTORE>"               <<
         "<ID>"                  << oid          << "</ID>"        <<
         "<UID>"                 << uid          << "</UID>"       <<
         "<GID>"                 << gid          << "</GID>"       <<
@@ -850,7 +893,7 @@ string& Datastore::to_xml(string& xml) const
         "<USED_MB>"             << used_mb      << "</USED_MB>"   <<
         images.to_xml(images_xml)               <<
         obj_template->to_xml(template_xml)      <<
-    "</DATASTORE>";
+        "</DATASTORE>";
 
     xml = oss.str();
 
@@ -883,10 +926,10 @@ int Datastore::from_xml(const string& xml)
     rc += xpath(ds_mad,       "/DATASTORE/DS_MAD",    "not_found");
     rc += xpath(tm_mad,       "/DATASTORE/TM_MAD",    "not_found");
     rc += xpath(int_ds_type,  "/DATASTORE/TYPE",      -1);
-    rc += xpath(int_disk_type,"/DATASTORE/DISK_TYPE", -1);
+    rc += xpath(int_disk_type, "/DATASTORE/DISK_TYPE", -1);
     rc += xpath(int_state,    "/DATASTORE/STATE",     0);
 
-    rc += xpath<long long>(total_mb,"/DATASTORE/TOTAL_MB",0);
+    rc += xpath<long long>(total_mb, "/DATASTORE/TOTAL_MB", 0);
     rc += xpath<long long>(free_mb, "/DATASTORE/FREE_MB", 0);
     rc += xpath<long long>(used_mb, "/DATASTORE/USED_MB", 0);
 
@@ -937,14 +980,12 @@ int Datastore::from_xml(const string& xml)
 /* ------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------ */
 
-int Datastore::post_update_template(string& error_str)
+int Datastore::post_update_template(string& error_str, Template *old_tmpl)
 {
     string new_ds_mad;
     string new_tm_mad;
     string s_ds_type;
     string new_disk_type;
-    string new_base_path;
-    string vcenter_password;
 
     DatastoreType new_ds_type;
 
@@ -952,6 +993,40 @@ int Datastore::post_update_template(string& error_str)
     Image::DiskType old_disk_type = disk_type;
     string          old_tm_mad    = tm_mad;
     string          old_ds_mad    = ds_mad;
+
+    static std::vector<std::string> ro_options = {
+        "LVM_THIN_ENABLE",
+        "NFS_AUTO_ENABLE",
+        "NFS_AUTO_HOST",
+        "NFS_AUTO_PATH",
+        "NFS_AUTO_OPTS"
+    };
+
+    /* ---------------------------------------------------------------------- */
+    /* Check read-only values (for images > 0)                                */
+    /* ---------------------------------------------------------------------- */
+    if ( images_size() > 0 && old_tmpl != nullptr)
+    {
+        for (const auto& opt : ro_options)
+        {
+            string old_v, new_v;
+
+            get_template_attribute(opt, new_v);
+
+            old_tmpl->get(opt, old_v);
+
+            if ( old_v != new_v )
+            {
+                ostringstream oss;
+
+                oss << "Cannot update option " << opt
+                    << " in a datastore with existing images";
+
+                error_str = oss.str();
+                return -1;
+            }
+        }
+    }
 
     /* ---------------------------------------------------------------------- */
     /* Set the TYPE of the Datastore (class & template)                       */
@@ -968,15 +1043,11 @@ int Datastore::post_update_template(string& error_str)
         new_ds_type = type;
     }
 
-    /* ---------------------------------------------------------------------- */
-    /* Set the TYPE of the Datastore (class & template)                       */
-    /* ---------------------------------------------------------------------- */
-
     if ( oid == DatastorePool::SYSTEM_DS_ID )
     {
         type = SYSTEM_DS;
     }
-    else
+    else if ( type != BACKUP_DS ) // Do not change BACKUP DS types
     {
         type = new_ds_type;
     }
@@ -1007,7 +1078,7 @@ int Datastore::post_update_template(string& error_str)
 
     get_template_attribute("TM_MAD", new_tm_mad);
 
-    if ( !new_tm_mad.empty() )
+    if (!new_tm_mad.empty() && (type != BACKUP_DS))
     {
         // System DS are monitored by the TM mad, reset information
         if ( type == SYSTEM_DS && new_tm_mad != tm_mad )
@@ -1058,7 +1129,7 @@ int Datastore::post_update_template(string& error_str)
     }
 
     /* ---------------------------------------------------------------------- */
-    /* Verify that the template has the required attributees                  */
+    /* Verify that the template has the required attributes                   */
     /* ---------------------------------------------------------------------- */
 
     if ( set_ds_mad(ds_mad, error_str) !=  0 )
@@ -1079,20 +1150,14 @@ int Datastore::post_update_template(string& error_str)
 
 bool Datastore::get_avail_mb(long long &avail) const
 {
-    long long   limit_mb;
-    long long   free_limited;
-    bool        check;
+    long long limit_mb;
+    bool      check;
 
     avail = free_mb;
 
     if (get_template_attribute("LIMIT_MB", limit_mb))
     {
-        free_limited = limit_mb - used_mb;
-
-        if (free_limited < free_mb)
-        {
-            avail = free_limited;
-        }
+        avail = limit_mb - used_mb;
     }
 
     if (avail < 0)
@@ -1113,59 +1178,147 @@ bool Datastore::get_avail_mb(long long &avail) const
 /* ------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------ */
 
-bool Datastore::is_persistent_only() const
+template <typename T>
+static T ds_conf_value(const string& mad, const string& name, const T& defval)
 {
-    int rc;
-    bool persistent_only = false;
-
     const VectorAttribute* vatt;
 
-    rc = Nebula::instance().get_ds_conf_attribute(ds_mad, vatt);
+    int rc = Nebula::instance().get_ds_conf_attribute(mad, vatt);
 
     if ( rc != 0 )
     {
         // No DS_MAD_CONF is available for this DS_MAD.
-        // Assuming this DS is not PERSISTENT_ONLY
-        return false;
+        return defval;
     }
 
-    vatt->vector_value("PERSISTENT_ONLY", persistent_only);
+    T value;
 
-    return persistent_only;
-};
+    rc = vatt->vector_value(name, value);
 
-/* ------------------------------------------------------------------------ */
-/* ------------------------------------------------------------------------ */
+    if ( rc != 0 )
+    {
+        // Attribute missing in DS_MAD_CONF
+        return defval;
+    }
+
+    return value;
+}
+
+/* -------------------------------------------------------------------------- */
+
+bool Datastore::is_persistent_only() const
+{
+    return ds_conf_value(ds_mad, "PERSISTENT_ONLY", false);
+}
+
+bool Datastore::is_concurrent_forget() const
+{
+    return ds_conf_value(ds_mad, "CONCURRENT_FORGET", false);
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
 
 int Datastore::get_tm_mad_targets(const string &tm_mad, string& ln_target,
-        string& clone_target, string& disk_type) const
+                                  string& clone_target, string& disk_type) const
 {
-    if (!tm_mad.empty())
+    if (tm_mad.empty())
     {
-        string tm_mad_t = one_util::trim(tm_mad);
-        one_util::toupper(tm_mad_t);
+        return 0;
+    }
 
-        get_template_attribute("CLONE_TARGET_" + tm_mad_t, clone_target);
+    string tm_mad_t = one_util::trim(tm_mad);
+    one_util::toupper(tm_mad_t);
 
-        if (clone_target.empty())
-        {
-            return -1;
-        }
+    get_template_attribute("CLONE_TARGET_" + tm_mad_t, clone_target);
 
-        get_template_attribute("LN_TARGET_" + tm_mad_t, ln_target);
+    if (clone_target.empty())
+    {
+        return -1;
+    }
 
-        if (ln_target.empty())
-        {
-            return -1;
-        }
+    get_template_attribute("LN_TARGET_" + tm_mad_t, ln_target);
 
-        get_template_attribute("DISK_TYPE_" + tm_mad_t, disk_type);
+    if (ln_target.empty())
+    {
+        return -1;
+    }
 
-        if (disk_type.empty())
-        {
-            return -1;
-        }
+    get_template_attribute("DISK_TYPE_" + tm_mad_t, disk_type);
+
+    if (disk_type.empty())
+    {
+        return -1;
     }
 
     return 0;
+}
+
+/* ------------------------------------------------------------------------ */
+/* ------------------------------------------------------------------------ */
+
+Image::DiskType Datastore::context_disk_type() const
+{
+    Image::DiskType ctxt_dt = Image::FILE;
+    string          ctxt_dt_s;
+
+    get_template_attribute("CONTEXT_DISK_TYPE", ctxt_dt_s);
+
+    if (!ctxt_dt_s.empty())
+    {
+        ctxt_dt = Image::str_to_disk_type(ctxt_dt_s);
+    }
+
+    switch(ctxt_dt)
+    {
+        //Valid disk types for context devices
+        case Image::FILE:
+        case Image::BLOCK:
+            return ctxt_dt;
+
+        case Image::NONE:
+        case Image::ISCSI:
+        case Image::RBD:
+        case Image::GLUSTER:
+        case Image::SHEEPDOG:
+        case Image::CD_ROM:
+        case Image::RBD_CDROM:
+        case Image::SHEEPDOG_CDROM:
+        case Image::GLUSTER_CDROM:
+        case Image::FILE_SYSTEM:
+            break;
+    }
+
+    return Image::FILE;
+}
+
+/* ------------------------------------------------------------------------ */
+/* ------------------------------------------------------------------------ */
+
+string Datastore::bridge(int vm_id) const
+{
+    std::string bridges_str;
+
+    if (!get_template_attribute("BRIDGE_LIST", bridges_str))
+    {
+        return "";
+    }
+
+    bridges_str = one_util::gsub(bridges_str, "'", "");
+    bridges_str = one_util::gsub(bridges_str, "\"", "");
+    bridges_str = one_util::trim(bridges_str);
+
+    if (bridges_str.empty())
+    {
+        return "";
+    }
+
+    auto bridges = one_util::split(bridges_str, ' ', true);
+
+    if (bridges.empty())
+    {
+        return "";
+    }
+
+    return bridges[vm_id % bridges.size()];
 }

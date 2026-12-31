@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -38,8 +38,6 @@ public:
     {
     }
 
-    virtual ~SyncRequest() = default;
-
     /**
      *  The result of the request, true if the operation succeeded
      */
@@ -71,9 +69,9 @@ public:
     /**
      *  Wait for the AuthRequest to be completed
      */
-    void wait()
+    void wait(time_t tout = 90)
     {
-        time_out = time(0) + 90;//Requests will expire in 1.5 minutes
+        time_out = time(0) + tout;//Requests will expire in 1.5 minutes
 
         loop();
     }

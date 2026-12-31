@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -61,9 +61,11 @@ void MarketPlaceManager::_undefined(unique_ptr<market_msg_t> msg)
 
 void MarketPlaceManager::_import(unique_ptr<market_msg_t> msg)
 {
-    string str_msg;
-    msg->write_to(str_msg);
-    NebulaLog::ddebug("MKP", "Message received: " + str_msg);
+    NebulaLog::ddebug("MKP", [&](std::ostream& log)
+    {
+        log << "Message received: ";
+        msg->write_to(log);
+    });
 
     bool rc;
     int  rci;
@@ -84,7 +86,7 @@ void MarketPlaceManager::_import(unique_ptr<market_msg_t> msg)
     if (msg->status() == "FAILURE")
     {
         app_failure_action(apppool, id, "Error importing app into marketplace: "
-            + msg->payload());
+                           + msg->payload());
         return;
     }
 
@@ -97,7 +99,7 @@ void MarketPlaceManager::_import(unique_ptr<market_msg_t> msg)
     if (rci != 0)
     {
         app_failure_action(apppool, id,
-            "Error importing app into marketplace. Parse error: " + error);
+                           "Error importing app into marketplace. Parse error: " + error);
         return;
     }
 
@@ -109,7 +111,7 @@ void MarketPlaceManager::_import(unique_ptr<market_msg_t> msg)
     if ( source.empty() || checksum.empty() || format.empty() || rc == false )
     {
         app_failure_action(apppool, id,
-            "Error importing app into marketplace. Missing app attributes.");
+                           "Error importing app into marketplace. Missing app attributes.");
         return;
     }
 
@@ -118,7 +120,7 @@ void MarketPlaceManager::_import(unique_ptr<market_msg_t> msg)
     if (app == nullptr)
     {
         NebulaLog::error("MKP", "Marketplace app successfully imported "
-            "but it no longer exists. You may need to manually remove: " + source);
+                         "but it no longer exists. You may need to manually remove: " + source);
         return;
     }
 
@@ -138,9 +140,11 @@ void MarketPlaceManager::_import(unique_ptr<market_msg_t> msg)
 
 void MarketPlaceManager::_delete(unique_ptr<market_msg_t> msg)
 {
-    string str_msg;
-    msg->write_to(str_msg);
-    NebulaLog::ddebug("MKP", "Message received: " + str_msg);
+    NebulaLog::ddebug("MKP", [&](std::ostream& log)
+    {
+        log << "Message received: ";
+        msg->write_to(log);
+    });
 
     int rc;
 
@@ -193,9 +197,11 @@ void MarketPlaceManager::_delete(unique_ptr<market_msg_t> msg)
 
 void MarketPlaceManager::_monitor(unique_ptr<market_msg_t> msg)
 {
-    string str_msg;
-    msg->write_to(str_msg);
-    NebulaLog::ddebug("MKP", "Message received: " + str_msg);
+    NebulaLog::ddebug("MKP", [&](std::ostream& log)
+    {
+        log << "Message received: ";
+        msg->write_to(log);
+    });
 
     ostringstream oss;
 
@@ -234,6 +240,11 @@ void MarketPlaceManager::_monitor(unique_ptr<market_msg_t> msg)
 
     if ( auto market = mppool->get(id) )
     {
+        if (market->get_state() == MarketPlace::DISABLED)
+        {
+            return;
+        }
+
         apps_mp = market->get_marketapp_ids();
         name = market->get_name();
 
@@ -253,8 +264,13 @@ void MarketPlaceManager::_monitor(unique_ptr<market_msg_t> msg)
 
     for (int i=0; i< num; i++)
     {
+        if (terminate)
+        {
+            return; // Prevent crash on exit, while processing long msg
+        }
+
         int app_id;
-        int rc = apppool->import(apps[i]->value(), id, name, app_id, err);
+        rc = apppool->import(apps[i]->value(), id, name, app_id, err);
 
         if (rc == -1)
         {

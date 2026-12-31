@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -28,9 +28,9 @@ class SqlDB
 {
 public:
 
-    SqlDB(){};
+    SqlDB() {};
 
-    virtual ~SqlDB(){};
+    virtual ~SqlDB() {};
 
     enum SqlError
     {
@@ -45,8 +45,9 @@ public:
     {
         MULTIPLE_VALUE, // syntax INSERT VALUES (data), (data), (data)
         LIMIT,          // LIMIT in queries with DELETE and UPDATE
-        FTS,            // Full Text Search
-        COMPARE_BINARY  // Use BINARY for comparing name in DB
+        JSON_QUERY,     // JSON queries Search
+        COMPARE_BINARY, // Use BINARY for comparing name in DB
+        JSON_TABLE      // Expand JSON arrays into rows
     };
 
     /* ---------------------------------------------------------------------- */
@@ -94,12 +95,12 @@ public:
         return exec_ext(cmd, obj, false);
     }
 
-   /**
-     *  This function returns a legal SQL string that can be used in an SQL
-     *  statement.
-     *    @param str the string to be escaped
-     *    @return a valid SQL string or NULL in case of failure
-     */
+    /**
+      *  This function returns a legal SQL string that can be used in an SQL
+      *  statement.
+      *    @param str the string to be escaped
+      *    @return a valid SQL string or NULL in case of failure
+      */
     virtual char * escape_str(const std::string& str) const = 0;
 
     /**
@@ -186,6 +187,15 @@ protected:
     int exec(std::ostringstream& cmd, Callbackable* obj, bool quiet);
 
     /**
+     *  SQL command as it can be written to the log. Commands with a private key,
+     *  and logdb records (any command, compressed), are cut at the first value
+     *  in quotes.
+     *    @param sql the SQL command
+     *    @return the command, without secrets
+     */
+    static std::string loggable_sql(const std::string& sql);
+
+    /**
      *  This function performs a DB transaction and returns and extended error code
      *    @return SqlError enum
      */
@@ -194,10 +204,12 @@ protected:
     /**
      *  Feature set
      */
-    std::map<SqlFeature, bool> features = {
+    std::map<SqlFeature, bool> features =
+    {
         {SqlFeature::MULTIPLE_VALUE, false},
         {SqlFeature::LIMIT, false},
-        {SqlFeature::FTS, false},
+        {SqlFeature::JSON_QUERY, false},
+        {SqlFeature::JSON_TABLE, false},
         {SqlFeature::COMPARE_BINARY, false}
     };
 

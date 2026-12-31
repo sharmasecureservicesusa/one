@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -28,27 +28,18 @@ template <typename T>
 class ActionSet
 {
 public:
-    ActionSet():action_set(0UL){};
-    ActionSet(const T * actions, int actions_len):action_set(0)
-    {
-        for (int i=0; i<actions_len; i++)
-        {
-            set(actions[i]);
-        }
-    };
-
-    ~ActionSet(){};
+    ActionSet():action_set(0) {}
 
     /* Set the action in the set */
     void set(T action)
     {
-        action_set |= 1UL << static_cast<int>(action);
-    };
+        action_set |= static_cast<__int128>(1) << static_cast<int>(action);
+    }
 
     void clear(T action)
     {
-        action_set &= (~ (1UL << static_cast<int>(action)));
-    };
+        action_set &= (~ (static_cast<__int128>(1) << static_cast<int>(action)));
+    }
 
     /**
      *  Check if action is included in the set
@@ -57,11 +48,11 @@ public:
      */
     bool is_set(T action) const
     {
-        return (action_set & (1UL << static_cast<int>(action))) != 0;
-    };
+        return (action_set & (static_cast<__int128>(1) << static_cast<int>(action))) != 0;
+    }
 
 private:
-    long long action_set;
+    __int128 action_set;
 };
 
 #endif /*ACTION_SET_H*/

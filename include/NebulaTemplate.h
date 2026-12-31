@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -28,23 +28,33 @@ class NebulaTemplate : public Template
 {
 public:
     NebulaTemplate(const std::string& etc_location, const char * _conf_name,
-            const char * root_name) : Template(false, '=', root_name)
+                   const char * root_name)
+        : Template(false, '=', root_name)
     {
-        conf_file = etc_location + _conf_name;
+        if (_conf_name[0] == '/')
+        {
+            conf_file =  _conf_name;
+        }
+        else
+        {
+            conf_file = etc_location + _conf_name;
+        }
     }
-
-    virtual ~NebulaTemplate() = default;
 
     /**
      *  Parse and loads the configuration in the template
      */
     virtual int load_configuration();
 
+    std::string& to_str(std::string& str) const override;
+
+    std::string& to_xml_hidden(std::string& str) const;
+
 protected:
     /**
      *  Full path to the configuration file
      */
-    std::string                  conf_file;
+    std::string conf_file;
 
     /**
      *  Defaults for the configuration file

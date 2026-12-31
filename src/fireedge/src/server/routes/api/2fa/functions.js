@@ -1,280 +1,231 @@
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
-/*                                                                            */
-/* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
-/* not use this file except in compliance with the License. You may obtain    */
-/* a copy of the License at                                                   */
-/*                                                                            */
-/* http://www.apache.org/licenses/LICENSE-2.0                                 */
-/*                                                                            */
-/* Unless required by applicable law or agreed to in writing, software        */
-/* distributed under the License is distributed on an "AS IS" BASIS,          */
-/* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.   */
-/* See the License for the specific language governing permissions and        */
-/* limitations under the License.                                             */
-/* -------------------------------------------------------------------------- */
+/* ------------------------------------------------------------------------- *
+ * Copyright 2002-2026, OpenNebula Project, OpenNebula Systems               *
+ *                                                                           *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may   *
+ * not use this file except in compliance with the License. You may obtain   *
+ * a copy of the License at                                                  *
+ *                                                                           *
+ * http://www.apache.org/licenses/LICENSE-2.0                                *
+ *                                                                           *
+ * Unless required by applicable law or agreed to in writing, software       *
+ * distributed under the License is distributed on an "AS IS" BASIS,         *
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  *
+ * See the License for the specific language governing permissions and       *
+ * limitations under the License.                                            *
+ * ------------------------------------------------------------------------- */
 
-const speakeasy = require('speakeasy')
-const qrcode = require('qrcode')
-const { Map } = require('immutable')
-const { httpResponse } = require('server/utils/server') // '../../../utils/server'
-const { getConfig } = require('server/utils/yml') // '../../../utils/yml'
-const {
-  httpMethod,
-  defaultMethodUserInfo,
-  defaultMethodUserUpdate,
-  default2FAIssuer,
-  default2FAOpennebulaVar,
-  default2FAOpennebulaTmpVar
-} = require('server/utils/constants/defaults')
-
-const { POST, GET } = httpMethod
+const { defaults, httpCodes } = require('server/utils/constants')
+const { httpResponse } = require('server/utils/server')
+const { Actions } = require('server/utils/constants/commands/user')
 const {
   responseOpennebula,
-  checkOpennebulaCommand,
-  generateNewTemplate,
-  check2Fa
+  getDefaultParamsOfOpennebulaCommand,
+  generateNewResourceTemplate,
 } = require('server/utils/opennebula')
-const { from: fromData } = require('server/utils/constants/defaults')
+
+const { writeInLogger } = require('server/utils/logger')
+const { validate2FA } = require('server/utils/jwt')
 const {
-  ok,
-  unauthorized,
-  internalServerError
-} = require('server/utils/constants/http-codes')
+  generateQr2FA,
+  setup2FASecret,
+  verifyUserExists,
+  AUTH_TYPES,
+} = require('server/routes/api/auth/utils')
 
 // user config
-const appConfig = getConfig()
+const {
+  httpMethod,
+  defaultEmptyFunction,
+  default2FAOpennebulaVar,
+  default2FAOpennebulaTmpVar,
+} = defaults
+const { ok, internalServerError } = httpCodes
+const { GET } = httpMethod
 
-const twoFactorAuthIssuer =
-  appConfig.TWO_FACTOR_AUTH_ISSUER || default2FAIssuer
-
-const getUserInfoAuthenticated = (connect, userId, callback, next) => {
-  if (
-    connect &&
-    !!userId &&
-    callback &&
-    next &&
-    typeof connect === 'function' &&
-    typeof callback === 'function' &&
-    typeof next === 'function' &&
-    defaultMethodUserInfo
-  ) {
-    const connectOpennebula = connect()
-    const dataUser = {}
-    // empty positions for validate...
-    dataUser[fromData.resource] = {}
-    dataUser[fromData.query] = {}
-    dataUser[fromData.postBody] = {}
-    dataUser[fromData.resource].id = userId
-    const getOpennebulaMethod = checkOpennebulaCommand(
-      defaultMethodUserInfo,
-      GET
-    )
-    connectOpennebula(
-      defaultMethodUserInfo,
-      getOpennebulaMethod(dataUser),
-      (err, value) => {
-        responseOpennebula(
-          () => undefined,
-          err,
-          value,
-          info => {
-            if (info !== undefined && info !== null) {
-              callback(info)
-            } else {
-              next()
-            }
-          },
-          next
-        )
-      }
-    )
-  }
+/**
+ * Get information for opennebula authenticated user.
+ *
+ * @param {Function} oneConnect - xmlrpc function
+ * @param {Function} next - express stepper
+ * @param {Function} callback - run if have user information
+ */
+const getUserInfoAuthenticated = (
+  oneConnect = defaultEmptyFunction,
+  next = defaultEmptyFunction,
+  callback = defaultEmptyFunction
+) => {
+  oneConnect({
+    action: Actions.USER_INFO,
+    parameters: getDefaultParamsOfOpennebulaCommand(Actions.USER_INFO, GET),
+    callback: (err, value) => {
+      responseOpennebula(
+        () => undefined,
+        err,
+        value,
+        (info) => {
+          if (info !== undefined && info !== null) {
+            callback(info)
+          } else {
+            next()
+          }
+        },
+        next
+      )
+    },
+  })
 }
 
-const generateQR = (req, res, next, connect, userId) => {
-  const secret = speakeasy.generateSecret({
-    length: 10,
-    name: twoFactorAuthIssuer
-  })
-  if (secret && secret.otpauth_url && secret.base32) {
-    const { otpauth_url: otpURL, base32 } = secret
-    qrcode.toDataURL(otpURL, (err, dataURL) => {
-      if (err) {
-        res.locals.httpCode = httpResponse(internalServerError)
-        next()
-      } else {
-        const connectOpennebula = connect()
-        getUserInfoAuthenticated(
-          connect,
-          userId,
-          info => {
-            if (info && info.USER && info.USER.TEMPLATE && req) {
-              const dataUser = Map(req).toObject()
-              const emptyTemplate = {}
-              emptyTemplate[default2FAOpennebulaTmpVar] = base32
-
-              dataUser[fromData.resource].id = userId
-              dataUser[fromData.postBody].template = generateNewTemplate(
-                info.USER.TEMPLATE.SUNSTONE || {},
-                emptyTemplate,
-                [default2FAOpennebulaVar]
-              )
-              const getOpennebulaMethod = checkOpennebulaCommand(
-                defaultMethodUserUpdate,
-                POST
-              )
-              connectOpennebula(
-                defaultMethodUserUpdate,
-                getOpennebulaMethod(dataUser),
-                (error, value) => {
-                  responseOpennebula(
-                    () => undefined,
-                    error,
-                    value,
-                    pass => {
-                      if (pass !== undefined && pass !== null) {
-                        res.locals.httpCode = httpResponse(ok, {
-                          img: dataURL
-                        })
-                        next()
-                      } else {
-                        next()
-                      }
-                    },
-                    next
-                  )
-                }
-              )
-            } else {
-              next()
-            }
-          },
-          next
-        )
-      }
+/**
+ * Add 2FA user.
+ *
+ * @param {object} res - http response
+ * @param {Function} next - express stepper
+ * @param {object} params - params of http request
+ * @param {string} [params.token] - params of http request
+ * @param {object} userData - user of http request
+ * @param {Function} oneConnection - function of xmlrpc
+ */
+const setup = async (
+  res = {},
+  next = defaultEmptyFunction,
+  params = {},
+  userData = {},
+  oneConnection = defaultEmptyFunction
+) => {
+  try {
+    const verifiedUser = await verifyUserExists({
+      user: userData.user,
+      token: userData.password,
+      connect: oneConnection,
+      protocol: AUTH_TYPES.CORE,
     })
-  } else {
+    const ID = verifiedUser?.USER?.ID
+
+    if (!ID) throw new Error('User ID not found')
+
+    global.pending2FA ??= new Map()
+    const { secret } = global.pending2FA.get(ID)
+
+    if (!secret) throw new Error('No pending 2FA entry for user')
+
+    if (!validate2FA(secret, params.token)) {
+      throw new Error('Invalid 2FA token')
+    }
+
+    await setup2FASecret(verifiedUser, { connect: oneConnection })
+
+    res.locals.httpCode = httpResponse(ok)
+  } catch (err) {
+    writeInLogger(err)
+    res.locals.httpCode = httpResponse(internalServerError)
+  } finally {
     next()
   }
 }
 
-const twoFactorSetup = (req, res, next, connect, userId) => {
-  const connectOpennebula = connect()
-  getUserInfoAuthenticated(
-    connect,
-    userId,
-    info => {
-      if (
-        info &&
-        info.USER &&
-        info.USER.TEMPLATE &&
-        info.USER.TEMPLATE.SUNSTONE &&
-        info.USER.TEMPLATE.SUNSTONE[default2FAOpennebulaTmpVar] &&
-        fromData &&
-        fromData.postBody &&
-        req &&
-        req[fromData.postBody] &&
-        req[fromData.postBody].token
-      ) {
-        const sunstone = info.USER.TEMPLATE.SUNSTONE
-        const token = req[fromData.postBody].token
-        const secret = sunstone[default2FAOpennebulaTmpVar]
-        if (check2Fa(secret, token)) {
-          const emptyTemplate = {}
-          emptyTemplate[default2FAOpennebulaVar] = secret
+/**
+ * Generate QR.
+ *
+ * @param {object} res - http response
+ * @param {Function} next - express stepper
+ * @param {object} params - params of http request
+ * @param {object} userData - user of http request
+ * @param {Function} oneConnection - function of xmlrpc
+ */
+const qr = async (
+  res = {},
+  next = defaultEmptyFunction,
+  params = {},
+  userData = {},
+  oneConnection = defaultEmptyFunction
+) => {
+  try {
+    const verifiedUser = await verifyUserExists({
+      user: userData.user,
+      token: userData.password,
+      connect: oneConnection,
+      protocol: AUTH_TYPES.CORE,
+    })
 
-          const dataUser = Map(req).toObject()
-          dataUser[fromData.resource].id = userId
-          dataUser[fromData.postBody].template = generateNewTemplate(
-            sunstone || {},
-            emptyTemplate,
-            [default2FAOpennebulaTmpVar]
-          )
-          const getOpennebulaMethodUpdate = checkOpennebulaCommand(
-            defaultMethodUserUpdate,
-            POST
-          )
-          connectOpennebula(
-            defaultMethodUserUpdate,
-            getOpennebulaMethodUpdate(dataUser),
-            (err, value) => {
-              responseOpennebula(
-                () => undefined,
-                err,
-                value,
-                pass => {
-                  if (pass !== undefined && pass !== null) {
-                    res.locals.httpCode = httpResponse(ok)
-                  }
-                  next()
-                },
-                next
-              )
-            }
-          )
-        } else {
-          res.locals.httpCode = httpResponse(unauthorized)
-          next()
-        }
-      } else {
-        next()
+    const qrCode = await generateQr2FA(verifiedUser)
+
+    res.locals.httpCode = httpResponse(ok, { img: qrCode.imgUrl })
+  } catch (err) {
+    res.locals.httpCode = httpResponse(internalServerError)
+  } finally {
+    next()
+  }
+}
+
+/**
+ * Delete 2fa.
+ *
+ * @param {object} res - http response
+ * @param {Function} next - express stepper
+ * @param {object} params - params of http request
+ * @param {object} userData - user of http request
+ * @param {Function} oneConnection - function of xmlrpc
+ */
+const del = (
+  res = {},
+  next = defaultEmptyFunction,
+  params = {},
+  userData = {},
+  oneConnection = defaultEmptyFunction
+) => {
+  const { user, password } = userData
+  if (!(user && password)) {
+    next()
+
+    return
+  }
+
+  const oneConnect = oneConnection(user, password)
+  getUserInfoAuthenticated(oneConnect, next, (data) => {
+    const template = data?.USER?.TEMPLATE
+    const fireedge = template?.FIREEDGE
+    const sunstone = template?.SUNSTONE
+
+    if (fireedge || sunstone) {
+      let newTemplate = generateNewResourceTemplate(
+        sunstone || {},
+        {},
+        [default2FAOpennebulaTmpVar, default2FAOpennebulaVar],
+        'SUNSTONE=[%1$s]'
+      )
+
+      if (fireedge) {
+        newTemplate = generateNewResourceTemplate(fireedge || {}, {}, [
+          default2FAOpennebulaTmpVar,
+          default2FAOpennebulaVar,
+        ])
       }
-    },
-    next
-  )
+
+      oneConnect({
+        action: Actions.USER_UPDATE,
+        parameters: [parseInt(data.USER.ID, 10), newTemplate, 1],
+        callback: (err, value) => {
+          responseOpennebula(
+            () => undefined,
+            err,
+            value,
+            (pass) => {
+              if (pass !== undefined && pass !== null) {
+                res.locals.httpCode = httpResponse(ok)
+              }
+              next()
+            },
+            next
+          )
+        },
+      })
+    }
+  })
 }
-const twoFactorDelete = (req, res, next, connect, userId) => {
-  const connectOpennebula = connect()
-  getUserInfoAuthenticated(
-    connect,
-    userId,
-    info => {
-      if (
-        info &&
-        info.USER &&
-        info.USER.TEMPLATE &&
-        info.USER.TEMPLATE.SUNSTONE
-      ) {
-        const emptyTemplate = {}
-        const dataUser = Map(req).toObject()
-        dataUser[fromData.resource].id = userId
-        dataUser[fromData.postBody].template = generateNewTemplate(
-          info.USER.TEMPLATE.SUNSTONE || {},
-          emptyTemplate,
-          [default2FAOpennebulaTmpVar, default2FAOpennebulaVar]
-        )
-        const getOpennebulaMethodUpdate = checkOpennebulaCommand(
-          defaultMethodUserUpdate,
-          POST
-        )
-        connectOpennebula(
-          defaultMethodUserUpdate,
-          getOpennebulaMethodUpdate(dataUser),
-          (err, value) => {
-            responseOpennebula(
-              () => undefined,
-              err,
-              value,
-              pass => {
-                if (pass !== undefined && pass !== null) {
-                  res.locals.httpCode = httpResponse(ok)
-                }
-                next()
-              },
-              next
-            )
-          }
-        )
-      } else {
-        next()
-      }
-    },
-    next
-  )
+
+const tfaApi = {
+  setup,
+  qr,
+  del,
 }
-module.exports = {
-  getUserInfoAuthenticated,
-  generateQR,
-  twoFactorSetup,
-  twoFactorDelete
-}
+module.exports = tfaApi

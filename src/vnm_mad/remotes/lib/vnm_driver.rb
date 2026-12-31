@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -14,8 +14,12 @@
 # limitations under the License.                                             #
 #--------------------------------------------------------------------------- #
 
-require 'shellwords'
+require 'json'
 require 'open3'
+require 'resolv'
+require 'shellwords'
+
+require_relative 'vf'
 
 ################################################################################
 # The VNMMAD module provides the basic abstraction to implement custom
@@ -23,6 +27,7 @@ require 'open3'
 #   - VNMNetwork with base classes and main functionality to manage Virtual Nets
 #   - SGIPTables a module with a SG implementation based in iptables/ipset
 ################################################################################
+# rubocop:disable Naming/VariableNumber
 module VNMMAD
 
     ############################################################################
@@ -33,12 +38,14 @@ module VNMMAD
 
         attr_reader :vm
 
+        include VirtualFunction
+
         # Creates new driver using:
         #   @param vm_tpl [String] XML String from oned
         #   @param xpath_filter [String] to get relevant NICs for the driver
         #   @param deploy_id [String]
         def initialize(vm_tpl, xpath_filter, deploy_id = nil)
-            @locking ||= false
+            @locking = false
 
             @vm = VNMNetwork::VM.new(REXML::Document.new(vm_tpl).root,
                                      xpath_filter, deploy_id)
@@ -54,12 +61,14 @@ module VNMMAD
         end
 
         # Locking function to serialized driver operations if needed. Similar
-        # to flock. File is created as /tmp/onevnm-<driver>-lock
+        # to flock. File is created as /var/lock/one/onevnm-<driver>-lock
         def lock
             return unless @locking
 
             driver_name = self.class.name.downcase
-            @locking_file = File.open("/tmp/onevnm-#{driver_name}-lock", 'w')
+            @locking_file = File.open(
+                "/var/lock/one/onevnm-#{driver_name}-lock", 'w'
+            )
             @locking_file.flock(File::LOCK_EX)
         end
 
@@ -71,6 +80,14 @@ module VNMMAD
         # Executes the given block on each NIC
         def process
             @vm.each_nic do |nic|
+                nic_confs(nic)
+                yield(nic)
+            end
+        end
+
+        # Executes the given block on each NIC_ALIAS
+        def process_alias
+            @vm.each_nic_alias do |nic|
                 nic_confs(nic)
                 yield(nic)
             end
@@ -211,13 +228,32 @@ module VNMMAD
         def create_bridge(nic)
             return if @bridges.key?(nic[:bridge])
 
-            OpenNebula.exec_and_log("#{command(:ip)} link add name " \
-                "#{nic[:bridge]} type bridge #{list_bridge_options(nic)}", nil, 2)
+            LocalCommand.run_sh("#{command(:ip)} link add name " \
+                "'#{nic[:bridge]}' type bridge #{list_bridge_options(nic)}", :ok_rcs => 2)
 
             @bridges[nic[:bridge]] = []
 
-            OpenNebula.exec_and_log("#{command(:ip)} " \
-                                    "link set #{nic[:bridge]} up")
+            LocalCommand.run_sh("#{command(:ip)} " \
+                                    "link set '#{nic[:bridge]}' up")
+        end
+
+        # Deletes all vlan filters on bridge ports (VLAN range, 12bits 1-4094)
+        # VLAN 1 is preserved as it is configured by default.
+        def clean_vlan_filters(nic)
+            @bridges[nic[:bridge]].each do |dev|
+                LocalCommand.run_sh("#{command(:bridge)} vlan del dev #{dev}"\
+                            ' vid 2-4094', :ok_rcs => 2)
+            end
+        end
+
+        def set_vlan_filter(dev, pvid, vlans)
+            LocalCommand.run_sh("#{command(:bridge)} vlan add dev #{dev}"\
+                " vid #{pvid} pvid untagged", :ok_rcs => 2) if pvid
+
+            vlans.each do |vid|
+                LocalCommand.run_sh("#{command(:bridge)} vlan add dev #{dev}"\
+                    " vid #{vid}", :ok_rcs => 2)
+            end
         end
 
         # Reads config and return str with switches
@@ -269,8 +305,6 @@ module VNMMAD
             bridge_options_str.strip
         end
 
-
-
         # Returns a filter object based on the contents of the template
         #
         # @return SGDriver object
@@ -318,7 +352,7 @@ module VNMMAD
             return 0 if Dir["#{dir}/*"].empty?
 
             programs(dir).each do |file|
-                OpenNebula.log "Running #{file}"
+                OpenNebula::DriverLogger.log "Running #{file}"
 
                 cmd = "#{file} #{args.join(' ')}"
 
@@ -326,7 +360,7 @@ module VNMMAD
 
                 raise "Error running #{file}\n#{e}" unless s.exitstatus.zero?
 
-                OpenNebula.log o
+                OpenNebula::DriverLogger.log o
             end
 
             0
@@ -336,10 +370,18 @@ module VNMMAD
             hostname = args[0]
 
             cmd = "run-parts #{$PROGRAM_NAME}.d".gsub('/var/lib/one/remotes',
-                                                      '/var/tmp/one')
+                                                      '/var/lib/one-remotes')
             args.each {|arg| cmd << " --arg=\"#{arg}\"" }
 
             SSHCommand.run(cmd, hostname, nil, stdin, 60)
+        end
+
+        def special_hotplug?
+            ['NIC_ALIAS', 'PCI'].each do |nic_type|
+                return true if @vm["TEMPLATE/#{nic_type}[ATTACH='YES']/NIC_ID"]
+            end
+
+            false
         end
 
         private
@@ -364,3 +406,4 @@ module VNMMAD
     end
 
 end
+# rubocop:enable Naming/VariableNumber

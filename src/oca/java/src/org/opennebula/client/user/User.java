@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright 2002-2021, OpenNebula Project, OpenNebula Systems
+ * Copyright 2002-2026, OpenNebula Project, OpenNebula Systems
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -39,6 +39,7 @@ public class User extends PoolElement{
     private static final String ADDGROUP        = METHOD_PREFIX + "addgroup";
     private static final String DELGROUP        = METHOD_PREFIX + "delgroup";
     private static final String LOGIN           = METHOD_PREFIX + "login";
+    private static final String ENABLE          = METHOD_PREFIX + "enable";
 
     /**
      * Creates a new User representation.
@@ -244,6 +245,7 @@ public class User extends PoolElement{
     /**
      * Sets the LOGIN_TOKEN for the user
      *
+     * @param client XML-RPC Client.
      * @param username of the user
      * @param token the login token, if empty OpenNebula will
      *   generate one
@@ -262,6 +264,7 @@ public class User extends PoolElement{
     /**
      * Sets the LOGIN_TOKEN for the user
      *
+     * @param client XML-RPC Client.
      * @param username of the user
      * @param token the login token, if empty OpenNebula will
      *   generate one
@@ -278,6 +281,21 @@ public class User extends PoolElement{
                                     int egid)
     {
         return client.call(LOGIN, username, token, expire, egid);
+    }
+
+    /**
+     * Enables or disables a User
+     *
+     * @param client XML-RPC Client.
+     * @param id The user id of the target user we want to modify.
+     * @param enable True for enabling, false for disabling.
+     * @return If successful the message contains the User id.
+     */
+    public static OneResponse enable(Client client,
+                                     int id,
+                                     boolean enable)
+    {
+        return client.call(ENABLE, id, enable);
     }
 
     // =================================
@@ -422,7 +440,7 @@ public class User extends PoolElement{
      */
     public OneResponse login(String token, int expire)
     {
-        return client.call(LOGIN, getName(), token, expire);
+        return login(client, getName(), token, expire);
     }
 
     /**
@@ -438,7 +456,18 @@ public class User extends PoolElement{
      */
     public OneResponse login(String token, int expire, int egid)
     {
-        return client.call(LOGIN, getName(), token, expire, egid);
+        return login(client, getName(), token, expire, egid);
+    }
+
+    /**
+     * Enables or disables a User
+     *
+     * @param enable True for enabling, false for disabling.
+     * @return If successful the message contains the User id.
+     */
+    public OneResponse enable(boolean enable)
+    {
+        return enable(client, id, enable);
     }
 
     // =================================

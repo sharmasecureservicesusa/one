@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -33,7 +33,7 @@ class AddressRange
 {
 public:
 
-    virtual ~AddressRange(){};
+    virtual ~AddressRange() {};
 
     // *************************************************************************
     // Address Range types
@@ -71,6 +71,12 @@ public:
     static std::string type_to_str(AddressType ob);
 
     /**
+     *  MAC to string
+     *    @param mac in array form
+     */
+    static std::string mac_to_s(const unsigned int mac[]);
+
+    /**
      *  Return the string representation of an AddressType
      *    @param ob the type
      *    @return the string
@@ -105,6 +111,13 @@ public:
     bool is_ipam() const
     {
         return !attr->vector_value("IPAM_MAD").empty() && attr->vector_value("IPAM_MAD") != "internal";
+    }
+
+    bool is_reservation() const
+    {
+        int parent_id;
+
+        return get_attribute("PARENT_NETWORK_AR_ID", parent_id) == 0;
     }
 
     // *************************************************************************
@@ -146,7 +159,8 @@ public:
      * implementation may contact an external IPAM to complete or validate
      * the AR allocation request.
      */
-    virtual int from_vattr(VectorAttribute * attr, std::string& error_msg) = 0;
+    virtual int from_vattr(VectorAttribute * attr, bool reservation,
+                           std::string& error_msg) = 0;
 
     /**
      *  Builds an Address Range from a vector attribute stored in the DB
@@ -166,7 +180,7 @@ public:
      *      A vector containing just -1 means all VRouters.
      */
     void to_xml(std::ostringstream &oss, const std::vector<int>& vms,
-        const std::vector<int>& vnets, const std::vector<int>& vrs) const;
+                const std::vector<int>& vnets, const std::vector<int>& vrs) const;
 
     /**
      *  Same as above but without the LEASES section
@@ -179,6 +193,12 @@ public:
     // *************************************************************************
 
     /**
+     * Generate a random L2 lease for a NIC, this address is not actually
+     * allocated in any AR
+     */
+    static int allocate_random_addr(VectorAttribute *nic);
+
+    /**
      *  Returns an unused address, which becomes used and fills a NIC attribute
      *  with the configuration parameters from the address range.
      *    @param ot the type of the object allocating the address
@@ -188,7 +208,7 @@ public:
      *    @return 0 if success
      */
     int allocate_addr(PoolObjectSQL::ObjectType ot, int obid,
-        VectorAttribute * nic, const std::vector<std::string> &inherit);
+                      VectorAttribute * nic, const std::set<std::string> &inherit);
 
     /**
      *  Returns the specific address by mac/ip if is not allocated. The NIC attr
@@ -201,13 +221,13 @@ public:
      *    @return 0 if success
      */
     int allocate_by_mac(const std::string& mac, PoolObjectSQL::ObjectType ot,
-        int obid, VectorAttribute * nic, const std::vector<std::string> &inherit);
+                        int obid, VectorAttribute * nic, const std::set<std::string> &inherit);
 
     int allocate_by_ip(const std::string& ip, PoolObjectSQL::ObjectType ot,
-        int obid, VectorAttribute * nic, const std::vector<std::string> &inherit);
+                       int obid, VectorAttribute * nic, const std::set<std::string> &inherit);
 
     int allocate_by_ip6(const std::string& ip6, PoolObjectSQL::ObjectType ot,
-        int obid, VectorAttribute * nic, const std::vector<std::string> &inherit);
+                        int obid, VectorAttribute * nic, const std::set<std::string> &inherit);
 
     /**
      *  Sets the given ip/mac on hold, the address is associated to a VM of
@@ -224,14 +244,14 @@ public:
      *  Frees a previous allocated address, referenced by its MAC/IP address
      *  @param ot the object type of the owner of the address
      *  @param obid the id of the owner of the address
-     *  @param mac/ip the MAC/IP address in string form
+     *  @param addr_s the MAC/IP address in string form
      *  @return 0 if the address was freed
      */
     int free_addr(PoolObjectSQL::ObjectType ot, int obid, const std::string& mac);
 
     int free_addr_by_ip(PoolObjectSQL::ObjectType ot, int id, const std::string& ip);
 
-    int free_addr_by_ip6(PoolObjectSQL::ObjectType ot, int id,const std::string& ip);
+    int free_addr_by_ip6(PoolObjectSQL::ObjectType ot, int id, const std::string& ip);
 
     /**
      *  Frees all previous allocated address to the given object
@@ -251,7 +271,7 @@ public:
      *  @return the number of addresses freed
      */
     int free_addr_by_range(PoolObjectSQL::ObjectType ot, int obid,
-        const std::string& mac, unsigned int rsize);
+                           const std::string& mac, unsigned int rsize);
 
     /**
      * Adds the relevant AR definition attributes to the Security Group rule
@@ -282,13 +302,13 @@ public:
      *    @return 0 on success
      */
     int reserve_addr_by_mac(int vid, unsigned int rsize, const std::string& mac,
-        AddressRange *rar);
+                            AddressRange *rar);
 
     int reserve_addr_by_ip(int vid, unsigned int rsize, const std::string& ip,
-        AddressRange *rar);
+                           AddressRange *rar);
 
     int reserve_addr_by_ip6(int vid, unsigned int rsize, const std::string& ip,
-        AddressRange *rar);
+                            AddressRange *rar);
 
     // *************************************************************************
     // Helpers
@@ -305,7 +325,7 @@ public:
     /**
      *  Return the number of used addresses
      */
-    unsigned int get_used_addr() const
+    unsigned long int get_used_addr() const
     {
         return allocated.size();
     }
@@ -313,15 +333,29 @@ public:
     /**
      *  Return the number of free addresses
      */
-    unsigned int get_free_addr() const
+    unsigned long int get_free_addr() const
     {
         return size - allocated.size();
+    }
+
+    void get_ids(std::set<int>& ids, PoolObjectSQL::ObjectType ob) const
+    {
+        for (const auto& lease: allocated)
+        {
+            for (const long long owner : lease.second)
+            {
+                if (owner & ob)
+                {
+                    ids.emplace(owner & 0x00000000FFFFFFFFLL);
+                }
+            }
+        }
     }
 
     /**
      *  Return the total number of addresses
      */
-    unsigned int get_size() const
+    unsigned long int get_size() const
     {
         return size;
     }
@@ -337,12 +371,13 @@ public:
     }
 
     /**
-     *  Returns the int value of an Address Range Attribute
+     *  Returns the value of an Address Range Attribute
      *    @param name of the attribute
      *    @param value of the attribute
      *    @return 0 on success
      */
-    int get_attribute(const std::string& name, int& value) const
+    template<typename T>
+    int get_attribute(const std::string& name, T& value) const
     {
         return attr->vector_value(name, value);
     }
@@ -352,19 +387,30 @@ public:
      *  CANNOT be updated: TYPE, SIZE, IP, MAC (plus the internal AR_ID and
      *  ALLOCATED)
      *    @param vup the new vector attributes for the address range
+     *    @param update_attr Updated attributes with old values. Caller must
+     *      release the pointer.
      *    @param error_msg If the action fails, this message contains
      *    the reason.
      *    @return 0 on success
      */
     int update_attributes(
-            VectorAttribute *   vup,
-            bool                keep_restricted,
-            std::string&        error_msg);
+            VectorAttribute *  vup,
+            bool               keep_restricted,
+            std::set<int>&     ids,
+            std::unique_ptr<VectorAttribute>& update_attr,
+            std::string&       error_msg);
 
     /**
-     *  Helper function to initialize restricte attributes of an AddressRange
+     *  Helper function to initialize restricted attributes of an AddressRange
      */
     static void set_restricted_attributes(std::vector<const SingleAttribute *>& ras);
+
+    /**
+     *  Checks for restricted attributes in a vector attribute, returns the
+     *  first one found.
+     */
+    static bool check_restricted(const VectorAttribute* va,
+                                 std::string& rs_attr);
 
     /**
      *  Get the security groups for this AR.
@@ -410,12 +456,38 @@ public:
      */
     friend int AddressRangePool::rm_ars(std::string& error_msg);
 
+    /*
+     *  release_mac_ids from AddressRangePool needs to access the global MAC ID.
+     */
+    friend void AddressRangePool::release_mac_ids();
+
+    /*
+     *  get_ar from AddressRangePool needs to access the internal
+     *  representation of the AR.
+     */
+    friend const VectorAttribute * AddressRangePool::get_ar(int ar_id) const;
+
+    // *************************************************************************
+    // Global MAC address space definition
+    // *************************************************************************
+    /**
+     *  +----------------+------------------+---------------+------------------+
+     *  | Prefix (8bits) | VNET ID (16bits) | AR ID (4bits) | HOST ID (20bits) |
+     *  +----------------+------------------+---------------+------------------+
+     *                   |          MAC_GLOBAL_BITS         |
+     *                   +----------------------------------+
+     */
+    static constexpr int MAC_GLOBAL_BITS = 20; // assumes equal to HOST ID bits
+    static constexpr int MAC_GLOBAL_SIZE = 1u << MAC_GLOBAL_BITS;
+    static constexpr int MAC_GLOBAL_HOST_MASK = MAC_GLOBAL_SIZE - 1;
+
 protected:
     /**
      *  Base constructor it cannot be called directly but from the
      *  AddressRange factory constructor.
      */
-    AddressRange(unsigned int _id):id(_id){};
+    AddressRange(unsigned int _vnet_id, unsigned int _id)
+        : vnet_id(_vnet_id), id(_id) {};
 
     /* ---------------------------------------------------------------------- */
     /* Address/AR helper functions to build/parse driver messages             */
@@ -423,7 +495,8 @@ protected:
     /**
      * Builds the AddressRange from its vector attribute representation
      */
-    int from_attr(VectorAttribute * attr, std::string& error_msg);
+    int from_attr(VectorAttribute * attr, bool reservation,
+                  std::string& error_msg);
 
     /**
      *  Builds an address request representation in XML form:
@@ -440,7 +513,7 @@ protected:
      *    @param oss string stream to write the request to
      */
     void addr_to_xml(unsigned int index, unsigned int size,
-            std::ostringstream& oss) const;
+                     std::ostringstream& oss) const;
 
     /**
      *  Check if the given MAC is valid for this address range by verifying:
@@ -533,7 +606,12 @@ protected:
      *
      *  Address = First Address + index
      */
-    std::map<unsigned int, long long> allocated;
+    std::map<unsigned int, std::set<long long>> allocated;
+
+    /**
+     *  Lookup index for the next free address lease
+     */
+    unsigned int next = 0;
 
 private:
     /* ---------------------------------------------------------------------- */
@@ -544,27 +622,21 @@ private:
      *    @param mac in string form 00:02:01:02:03:04
      *    @return 0 on success
      */
-    int mac_to_i(std::string mac, unsigned int i_mac[]) const;
-
-    /**
-     *  MAC to string
-     *    @param mac in array form
-     */
-    std::string mac_to_s(const unsigned int mac[]) const;
+    static int mac_to_i(std::string mac, unsigned int i_mac[]);
 
     /**
      *  IP version 4 to binary (32 bits)
      *    @param ip in string form 192.168.0.2
      *    @return 0 on success
      */
-    int ip_to_i(const std::string& _ip, unsigned int& i_ip) const;
+    static int ip_to_i(const std::string& _ip, unsigned int& i_ip);
 
     /**
      *  IP version 6 to binary (32 bits)
      *    @param ip string form 2a00:1bc0:b001:A::3
      *    @return 0 on success
      */
-    int ip6_to_i(const std::string& _ip, unsigned int i_ip[]) const;
+    static int ip6_to_i(const std::string& _ip, unsigned int i_ip[]);
 
     /**
      * IP version 4 to dot notation
@@ -572,14 +644,14 @@ private:
      * @param i_ip Numeric (32 bits) IP
      * @return dot notation
      */
-    std::string ip_to_s(unsigned int i_ip) const;
+    static std::string ip_to_s(unsigned int i_ip);
 
     /**
      *  IPv6 64bits prefix conversion
      *    @param prefix in string form 2a00:1bc0:b001:A::
      *    @return 0 on success
      */
-    int prefix6_to_i(const std::string& prefix, unsigned int ip[]) const;
+    static int prefix6_to_i(const std::string& prefix, unsigned int ip[]);
 
     /**
      * IPv6 to string
@@ -588,14 +660,35 @@ private:
      * @param ip6_s Will contain the resulting IPv6 string
      * @return 0 on success
      */
-    int ip6_to_s(const unsigned int prefix[], const unsigned int mac[],
-        std::string& ip6_s) const;
+    static int ip6_to_s(const unsigned int prefix[], const unsigned int mac[],
+                        std::string& ip6_s);
 
-    int ip6_to_s(const unsigned int ip6_i[], std::string& ip6_s) const;
+    static int ip6_to_s(const unsigned int ip6_i[], std::string& ip6_s);
+
+    /* ---------------------------------------------------------------------- */
+    /* MAC global address space helper functions                              */
+    /* ---------------------------------------------------------------------- */
+    /**
+     * Returns the id coded in a global MAC, -1 if not used
+     */
+    int gmac_id() const;
+
+    /**
+     * Initializes the MAC address for the AR in the global MAC address space
+     */
+    int gmac_init(int mac_prefix);
 
     /* ---------------------------------------------------------------------- */
     /* NIC setup functions                                                    */
     /* ---------------------------------------------------------------------- */
+
+    /**
+     *  Writes EXTERNAL_PORT_RANGE and INTERNAL_PORT_RANGE to allocate Forward
+     *  ports to an address lease.
+     *    @param addr_index internal index for the lease
+     *    @param nic attribute of a VMTemplate
+     */
+    void set_port_ranges(unsigned int addr_index, VectorAttribute * nic) const;
 
     /**
      *  Writes MAC address to the given NIC attribute
@@ -632,7 +725,7 @@ private:
      *    @param nic attribute of a VMTemplate
      */
     void set_vnet(VectorAttribute *nic,
-                  const std::vector<std::string> &inherit) const;
+                  const std::set<std::string> &inherit) const;
 
     /* ---------------------------------------------------------------------- */
     /* Address index map helper functions                                     */
@@ -656,7 +749,7 @@ private:
      *  Adds a new allocated address to the map. Updates the ALLOCATED attribute
      */
     void set_allocated_addr(PoolObjectSQL::ObjectType ot, int obid,
-        unsigned int addr_index);
+                            unsigned int addr_index);
 
     /**
      *  Sets the address lease as used and fills a NIC attribute with the
@@ -669,16 +762,16 @@ private:
      *    @return 0 if success
      */
     void allocate_by_index(unsigned int index,
-        PoolObjectSQL::ObjectType       ot,
-        int                             obid,
-        VectorAttribute*                nic,
-        const std::vector<std::string>& inherit);
+                           PoolObjectSQL::ObjectType       ot,
+                           int                             obid,
+                           VectorAttribute*                nic,
+                           const std::set<std::string>&    inherit);
 
     /**
      *  Frees an address from the map. Updates the ALLOCATED attribute
      */
     int free_allocated_addr(PoolObjectSQL::ObjectType ot, int obid,
-        unsigned int addr_index);
+                            unsigned int addr_index);
 
     /**
      *  Reserve a set of addresses from an starting one
@@ -689,11 +782,8 @@ private:
      *    @return 0 on success
      */
     int reserve_addr_by_index(int vid, unsigned int rsize, unsigned int sindex,
-        AddressRange *rar);
+                              AddressRange *rar);
 
-    /* ---------------------------------------------------------------------- */
-    /* Restricted Attributes functions                                        */
-    /* ---------------------------------------------------------------------- */
     /**
      *  Function to parse the IPv4 attribute ("IP") for IP4 and IP4_6 ARs
      *    @param error_msg if any
@@ -722,8 +812,11 @@ private:
      *    @param error_msg if any
      *    @return 0 on success
      */
-    int init_mac(std::string& error_msg);
+    int init_mac(bool reservation, std::string& error_msg);
 
+    /* ---------------------------------------------------------------------- */
+    /* Restricted Attributes functions                                        */
+    /* ---------------------------------------------------------------------- */
     /**
      *  Checks for restricted attributes, returns the first one found
      */
@@ -732,20 +825,30 @@ private:
     /**
      * Deletes all restricted attributes
      */
-    void remove_restricted(VectorAttribute* va);
+    static void remove_restricted(VectorAttribute* va);
+
+    /**
+     * Checks if an update changes any restricted attribute
+     */
+    bool restricted_changed(const VectorAttribute* update, std::string& rs_attr) const;
 
     /**
      * Deletes all the attributes, except the restricted ones
      */
-    void remove_all_except_restricted(VectorAttribute* va);
+    static void remove_all_except_restricted(VectorAttribute* va);
 
     /* ---------------------------------------------------------------------- */
     /* Address Range data                                                     */
     /* ---------------------------------------------------------------------- */
     /**
+     *  The parent VNET ID
+     */
+    unsigned int vnet_id;
+
+    /**
      *  The type of addresses defined in the range
      */
-    AddressType type;
+    AddressType type = NONE;
 
     /**
      *  ID for this range, unique within the Virtual Network
@@ -755,12 +858,12 @@ private:
     /**
      *  Number of addresses in the range
      */
-    unsigned int size;
+    unsigned long int size = 0;
 
     /**
      *  First IP4 in the range
      */
-    unsigned int ip;
+    unsigned int ip = 0;
 
     /**
      *  First MAC in the range
@@ -783,6 +886,16 @@ private:
     unsigned int ip6[4] = {0};
 
     /**
+     *  Port range definition parameters. First port available in the range
+     */
+    unsigned int port_start = 0;
+
+    /**
+     *  Port block size, each lease will have a block of port_size ports
+     */
+    unsigned int port_size  = 0;
+
+    /**
      *  Security Group IDs for this Address Range
      */
     std::set<int> security_groups;
@@ -791,7 +904,12 @@ private:
      *  The Address Range attributes as a Template VectorAttribute. This is
      *  used to generate XML or a template representation of the AR.
      */
-    VectorAttribute * attr;
+    VectorAttribute * attr = nullptr;
+
+    /**
+     *  Boolean to indicate if the AR is shared (contians VIP addresses) or not
+     */
+    bool _shared = false;
 
     /* ---------------------------------------------------------------------- */
     /* Restricted Attributes                                                  */

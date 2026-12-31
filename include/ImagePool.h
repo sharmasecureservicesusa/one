@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -39,12 +39,9 @@ public:
             SqlDB *                          db,
             const std::string&                    __default_type,
             const std::string&                    __default_dev_prefix,
-            const std::string&                    __default_cdrom_dev_prefix,
-            std::vector<const SingleAttribute *>& restricted_attrs,
-            std::vector<const SingleAttribute *>& encrypted_attrs,
+            const std::vector<const SingleAttribute *>& restricted_attrs,
+            const std::vector<const SingleAttribute *>& encrypted_attrs,
             const std::vector<const SingleAttribute *>& inherit_attrs);
-
-    ~ImagePool(){};
 
     /**
      *  Function to allocate a new Image object
@@ -69,26 +66,26 @@ public:
      *                  -2 in case of template parse failure
      */
     int allocate (
-        int                      uid,
-        int                      gid,
-        const std::string&       uname,
-        const std::string&       gname,
-        int                      umask,
-        std::unique_ptr<ImageTemplate> img_template,
-        int                      ds_id,
-        const std::string&       ds_name,
-        Image::DiskType          disk_type,
-        const std::string&       ds_data,
-        Datastore::DatastoreType ds_type,
-        const std::string&       ds_mad,
-        const std::string&       tm_mad,
-        const std::string&       extra_data,
-        int                      source_img_id,
-        int *                    oid,
-        std::string&             error_str);
+            int                      uid,
+            int                      gid,
+            const std::string&       uname,
+            const std::string&       gname,
+            int                      umask,
+            std::unique_ptr<ImageTemplate> img_template,
+            int                      ds_id,
+            const std::string&       ds_name,
+            Image::DiskType          disk_type,
+            const std::string&       ds_data,
+            Datastore::DatastoreType ds_type,
+            const std::string&       ds_mad,
+            const std::string&       tm_mad,
+            const std::string&       extra_data,
+            int                      source_img_id,
+            int *                    oid,
+            std::string&             error_str);
 
     /**
-     *  Updates an Image in the data base. It also updates the previous state 
+     *  Updates an Image in the data base. It also updates the previous state
      *  after executing the hooks.
      *    @param objsql a pointer to the VM
      *
@@ -130,7 +127,7 @@ public:
      */
     std::unique_ptr<Image> get(const std::string& name, int uid)
     {
-        return PoolSQL::get<Image>(name,uid);
+        return PoolSQL::get<Image>(name, uid);
     }
 
     /**
@@ -167,7 +164,7 @@ public:
      *  @return 0 on success
      */
     int dump(std::string& oss, const std::string& where, int sid, int eid,
-        bool desc)
+             bool desc) override
     {
         return PoolSQL::dump(oss, "IMAGE_POOL", "body", one_db::image_table,
                              where, sid, eid, desc);
@@ -222,11 +219,6 @@ public:
         return _default_dev_prefix;
     };
 
-    static const std::string& default_cdrom_dev_prefix()
-    {
-        return _default_cdrom_dev_prefix;
-    };
-
 private:
     //--------------------------------------------------------------------------
     // Configuration Attributes for Images
@@ -243,11 +235,6 @@ private:
     static std::string  _default_dev_prefix;
 
     /**
-     * Default device prefix for cdrom disks
-     **/
-    static std::string _default_cdrom_dev_prefix;
-
-    /**
      * Image attributes to be inherited into the VM disk
      */
     std::vector<std::string> inherit_attrs;
@@ -259,9 +246,9 @@ private:
      *  Factory method to produce Image objects
      *    @return a pointer to the new Image
      */
-    PoolObjectSQL * create()
+    PoolObjectSQL * create() override
     {
-        return new Image(-1,-1,"","",0,0);
+        return new Image(-1, -1, "", "", 0, 0);
     };
 };
 

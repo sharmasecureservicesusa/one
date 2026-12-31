@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -105,7 +105,10 @@ class OneFlowHelper < OpenNebulaHelper::OneHelper
             elsif options[:yaml]
                 [0, array_list.to_yaml(:indent => 4)]
             else
-                format_service_pool.show(array_list)
+                table = format_service_pool
+
+                table.show(array_list, options)
+                table.describe_columns if options[:describe]
 
                 0
             end
@@ -297,7 +300,7 @@ class OneFlowHelper < OpenNebulaHelper::OneHelper
 
         CLIHelper.print_header(str_h1 % 'PERMISSIONS', false)
 
-        %w[OWNER GROUP OTHER].each do |e|
+        ['OWNER', 'GROUP', 'OTHER'].each do |e|
             mask = '---'
             permissions_hash = document['PERMISSIONS']
             mask[0] = 'u' if permissions_hash["#{e}_U"] == '1'

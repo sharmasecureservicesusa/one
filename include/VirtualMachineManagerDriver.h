@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -29,6 +29,8 @@
 #include "Cluster.h"
 #include "VirtualMachine.h"
 
+#include "NebulaLog.h"
+
 /**
  *  VirtualMachineManagerDriver provides a base class to implement VM Manager
  *  Drivers. This class implements the protocol and recover functions
@@ -41,7 +43,7 @@ class VirtualMachineManagerDriver : public Driver<vm_msg_t>
 public:
 
     VirtualMachineManagerDriver(const std::string& mad_location,
-            const std::map<std::string,std::string>& attrs);
+                                const std::map<std::string, std::string, std::less<>>& attrs);
 
     virtual ~VirtualMachineManagerDriver() = default;
 
@@ -52,11 +54,11 @@ public:
      *    @return 0 on success
      */
     virtual int deployment_description(
-        const VirtualMachine *  vm,
-        const std::string&      file_name) const = 0;
+            const VirtualMachine *  vm,
+            const std::string&      file_name) const = 0;
 
     /**
-     *  Validates de VM raws section
+     *  Validates the VM raws section
      *    @param raw_section raw section of the VM.
      *    @param error description on error
      *    @return 0 on success
@@ -65,14 +67,17 @@ public:
     {
         return 0;
     }
+
     /**
-     *  Check if action is supported for imported VMs
-     *    @param action
-     *    @return True if it is supported
+     *  Validates driver specific attributes in VM Template
+     *    @param tmpl Virtual Machine Template
+     *    @param error description on error
+     *    @return 0 on success
      */
-    bool is_imported_action_supported(VMActions::Action action) const
+    virtual int validate_template(const VirtualMachine* vm, int hid, int cluster_id,
+                                  std::string& error) const
     {
-        return imported_actions.is_set(action);
+        return 0;
     }
 
     /**
@@ -81,14 +86,6 @@ public:
     bool is_keep_snapshots() const
     {
         return keep_snapshots;
-    }
-
-    /**
-     *  @return true if datastore live migration
-     */
-    bool is_ds_live_migration() const
-    {
-        return ds_live_migration;
     }
 
     /**
@@ -249,30 +246,16 @@ protected:
 private:
     friend class VirtualMachineManager;
 
-    static const std::string imported_actions_default;
-    static const std::string imported_actions_default_public;
-
     /**
      *  Configuration file for the driver
      */
     Template    driver_conf;
 
     /**
-     *  List of available actions for imported VMs. Each bit is an action
-     *  as defined in History.h, 1=supported and 0=not supported
-     */
-    ActionSet<VMActions::Action> imported_actions;
-
-    /**
      * Set to true if the hypervisor can keep system snapshots across
      * create/delete cycles and live migrations.
      */
     bool keep_snapshots;
-
-    /**
-     * Set to true if live migration between datastores is allowed.
-     */
-    bool ds_live_migration;
 
     /**
     * Set to true if cold nic attach/detach calls (pre, post, clean scripts)
@@ -295,8 +278,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void deploy(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::DEPLOY, oid, drv_msg);
     }
@@ -307,8 +290,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void shutdown(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::SHUTDOWN, oid, drv_msg);
     }
@@ -319,8 +302,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void reset(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::RESET, oid, drv_msg);
     }
@@ -331,8 +314,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void reboot(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::REBOOT, oid, drv_msg);
     }
@@ -343,8 +326,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void cancel(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::CANCEL, oid, drv_msg);
     }
@@ -355,8 +338,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void cleanup(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::CLEANUP, oid, drv_msg);
     }
@@ -367,8 +350,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void checkpoint(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::CHECKPOINT, oid, drv_msg);
     }
@@ -379,8 +362,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void save(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::SAVE, oid, drv_msg);
     }
@@ -400,8 +383,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void restore(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::RESTORE, oid, drv_msg);
     }
@@ -413,8 +396,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void migrate(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::MIGRATE, oid, drv_msg);
     }
@@ -425,8 +408,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void attach(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::ATTACHDISK, oid, drv_msg);
     }
@@ -437,8 +420,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void detach(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::DETACHDISK, oid, drv_msg);
     }
@@ -449,8 +432,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void attach_nic(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::ATTACHNIC, oid, drv_msg);
     }
@@ -461,8 +444,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void detach_nic(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::DETACHNIC, oid, drv_msg);
     }
@@ -474,8 +457,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void snapshot_create(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::SNAPSHOTCREATE, oid, drv_msg);
     }
@@ -487,8 +470,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void snapshot_revert(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::SNAPSHOTREVERT, oid, drv_msg);
     }
@@ -500,8 +483,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void snapshot_delete(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::SNAPSHOTDELETE, oid, drv_msg);
     }
@@ -513,8 +496,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void disk_snapshot_create(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::DISKSNAPSHOTCREATE, oid, drv_msg);
     }
@@ -526,8 +509,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void disk_resize(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::RESIZEDISK, oid, drv_msg);
     }
@@ -538,8 +521,8 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void update_conf(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::UPDATECONF, oid, drv_msg);
     }
@@ -551,10 +534,75 @@ private:
      *    @param drv_msg xml data for the mad operation
      */
     void updatesg(
-        const int          oid,
-        const std::string& drv_msg) const
+            const int          oid,
+            const std::string& drv_msg) const
     {
         write_drv(VMManagerMessages::UPDATESG, oid, drv_msg);
+    }
+
+    /**
+     *  Sends a backup create request to the MAD:
+     *  "BACKUP ID XML_DRV_MSG"
+     *    @param oid the virtual machine id.
+     *    @param drv_msg xml data for the mad operation
+     */
+    void backup(
+            const int          oid,
+            const std::string& drv_msg) const
+    {
+        write_drv(VMManagerMessages::BACKUP, oid, drv_msg);
+    }
+
+    /**
+     *  Sends a backup cancel create request to the MAD:
+     *  "BACKUPCANCEL ID XML_DRV_MSG"
+     *    @param oid the virtual machine id.
+     *    @param drv_msg xml data for the mad operation
+     */
+    void backup_cancel(
+            const int          oid,
+            const std::string& drv_msg) const
+    {
+        write_drv(VMManagerMessages::BACKUPCANCEL, oid, drv_msg);
+    }
+
+    /**
+     *  Sends a request to update the VM nic:
+     *  "UPDATENIC ID XML_DRV_MSG"
+     *    @param oid the virtual machine id.
+     *    @param drv_msg xml data for the mad operation
+     */
+    void updatenic(
+            const int          oid,
+            const std::string& drv_msg) const
+    {
+        write_drv(VMManagerMessages::UPDATENIC, oid, drv_msg);
+    }
+
+    /**
+     * Sends a request to execute a command on the VM:
+     * "EXECUTE ID XML_DRV_MSG"
+     *    @param oid the virtual machine id.
+     *    @param drv_msg xml data for the mad operation
+     */
+    void exec(
+            const int          oid,
+            const std::string& drv_msg) const
+    {
+        write_drv(VMManagerMessages::EXEC, oid, drv_msg);
+    }
+
+    /**
+     * Sends a request to cancel the command being executed on the VM:
+     * "EXEC_CANCEL ID XML_DRV_MSG"
+     *    @param oid the virtual machine id.
+     *    @param drv_msg xml data for the mad operation
+     */
+    void exec_cancel(
+            const int          oid,
+            const std::string& drv_msg) const
+    {
+        write_drv(VMManagerMessages::EXEC_CANCEL, oid, drv_msg);
     }
 
     /**

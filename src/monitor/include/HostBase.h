@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -92,6 +92,9 @@ public:
     time_t last_state_vm() const { return _last_state_vm; }
     void last_state_vm(time_t lsv) { _last_state_vm = lsv; }
 
+    time_t last_exec_vm() const { return _last_exec_vm; }
+    void last_exec_vm(time_t lev) { _last_exec_vm = lev; }
+
     time_t last_monitor_vm() const { return _last_monitor_vm; }
     void last_monitor_vm(time_t lmv) { _last_monitor_vm = lmv; }
 
@@ -123,6 +126,7 @@ private:
     bool   _monitor_in_progress = false;
 
     time_t _last_state_vm     = 0;
+    time_t _last_exec_vm      = 0;
     time_t _last_monitor_vm   = 0;
 
     time_t _last_monitor_host = 0;

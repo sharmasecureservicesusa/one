@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -26,8 +26,6 @@ class MarketPlaceAppPool : public PoolSQL
 {
 public:
     MarketPlaceAppPool(SqlDB * db):PoolSQL(db, one_db::mp_app_table) {};
-
-    ~MarketPlaceAppPool(){};
 
     /* ---------------------------------------------------------------------- */
     /* Methods for DB management                                              */
@@ -67,7 +65,7 @@ public:
      *    @param error_msg Error reason, if any
      *    @return 0 on success, -1 DB error
      */
-    int drop(PoolObjectSQL * objsql, std::string& error_msg);
+    int drop(PoolObjectSQL * objsql, std::string& error_msg) override;
 
     /**
      *  Imports an app into the marketplace, as reported by the monitor driver
@@ -81,7 +79,7 @@ public:
      *    already imported
      */
     int import(const std::string& t64, int mp_id, const std::string& mp_name,
-            int& app_id, std::string& error_str);
+               int& app_id, std::string& error_str);
 
     /**
      *  Gets an object from the pool (if needed the object is loaded from the
@@ -154,7 +152,7 @@ public:
      *  @return 0 on success
      */
     int dump(std::string& oss, const std::string& where, int sid, int eid,
-        bool desc)
+             bool desc) override
     {
         return PoolSQL::dump(oss, "MARKETPLACEAPP_POOL", "body",
                              one_db::mp_app_table, where, sid, eid, desc);
@@ -164,15 +162,15 @@ public:
      *    @param zone pointer to Zone
      *    @return 0 on success
      */
-    int update(PoolObjectSQL * objsql);
+    int update(PoolObjectSQL * objsql) override;
 
     /**
      *  Factory method to produce objects
      *    @return a pointer to the new object
      */
-    PoolObjectSQL * create()
+    PoolObjectSQL * create() override
     {
-        return new MarketPlaceApp(-1,-1,"","", 0, 0);
+        return new MarketPlaceApp(-1, -1, "", "", 0, 0);
     };
 
     /**

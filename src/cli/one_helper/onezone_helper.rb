@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -19,45 +19,48 @@ require 'tempfile'
 require 'CommandManager'
 
 require 'one_helper'
+require 'opennebula/system'
+require 'opennebula/zone'
+require 'opennebula/zone_pool'
 
 # Check differences between files and copy them
 class Replicator
 
     SSH_OPTIONS = '-o stricthostkeychecking=no -o passwordauthentication=no'
     ONE_AUTH    = '/var/lib/one/.one/one_auth'
-    FED_ATTRS   = %w[MODE ZONE_ID SERVER_ID MASTER_ONED]
+    FED_ATTRS   = ['MODE', 'ZONE_ID', 'SERVER_ID', 'MASTER_ONED',
+                   'MASTER_ONED_GRPC']
+    HA_ATTRS    = {
+        'RAFT' => ['LIMIT_PURGE', 'LOG_RETENTION', 'LOG_PURGE_TIMEOUT',
+                   'ELECTION_TIMEOUT_MS', 'BROADCAST_TIMEOUT_MS',
+                   'XMLRPC_TIMEOUT_MS'],
+        'RAFT_LEADER_HOOK'   => ['COMMAND', 'ARGUMENTS'],
+        'RAFT_FOLLOWER_HOOK' => ['COMMAND', 'ARGUMENTS']
+    }
 
     FILES = [
-        { :name    => 'az_driver.conf',
-          :service => 'opennebula' },
-        { :name    => 'az_driver.default',
-          :service => 'opennebula' },
-        { :name    => 'ec2_driver.conf',
-          :service => 'opennebula' },
-        { :name    => 'ec2_driver.default',
-          :service => 'opennebula' },
         { :name    => 'monitord.conf',
           :service => 'opennebula' },
         { :name    => 'oneflow-server.conf',
           :service => 'opennebula-flow' },
+        { :name     => 'oneform-server.conf',
+          :service  => 'opennebula-form',
+          :optional => true },
         { :name    => 'onegate-server.conf',
           :service => 'opennebula-gate' },
-        { :name    => 'sched.conf',
-          :service => 'opennebula' },
-        { :name    => 'sunstone-logos.yaml',
-          :service => 'opennebula-sunstone' },
-        { :name    => 'sunstone-server.conf',
-          :service => 'opennebula-sunstone' },
-        { :name    => 'vcenter_driver.default',
-          :service => 'opennebula' }
+        { :name     => 'oneks-server.conf',
+          :service  => 'opennebula-ks',
+          :optional => true },
+        { :name     => 'fireedge-server.conf',
+          :service  => 'opennebula-fireedge',
+          :optional => true }
     ]
 
     FOLDERS = [
-        { :name => 'sunstone-views', :service => 'opennebula-sunstone' },
         { :name => 'auth', :service => 'opennebula' },
         { :name => 'hm', :service => 'opennebula' },
-        { :name => 'sunstone-views', :service => 'opennebula' },
-        { :name => 'vmm_exec', :service => 'opennebula' }
+        { :name => 'vmm_exec', :service => 'opennebula' },
+        { :name => 'schedulers', :service => 'opennebula' }
     ]
 
     # Class constructor
@@ -73,9 +76,15 @@ class Replicator
         l_endpoint    = 'http://localhost:2633/RPC2'
         local_client  = Client.new(l_credentials, l_endpoint)
 
-        @l_config = OpenNebula::System.new(local_client).get_configuration
+        @l_config = System.new(local_client).get_configuration
         @l_config_elements = { :raw => @l_config }
         @l_fed_elements    = { :raw => @l_config }
+
+        if OpenNebula.is_error?(@l_config)
+            STDERR.puts 'Unable to read local OpenNebula configuration. ' \
+                        'Is OpenNebula running?'
+            exit(-1)
+        end
 
         fetch_db_config(@l_config_elements)
         fetch_fed_config(@l_fed_elements)
@@ -85,16 +94,21 @@ class Replicator
         r_endpoint    = "http://#{server}:2633/RPC2"
         remote_client = Client.new(r_credentials, r_endpoint)
 
-        @r_config = OpenNebula::System.new(remote_client).get_configuration
+        @r_config = System.new(remote_client).get_configuration
         @r_config_elements = { :raw => @r_config }
         @r_fed_elements    = { :raw => @r_config }
+
+        if OpenNebula.is_error?(@r_config)
+            STDERR.puts 'Unable to read remote OpenNebula configuration. ' \
+                        "Is OpenNebula running on #{@remote_server}?"
+            exit(-1)
+        end
 
         fetch_db_config(@r_config_elements)
         fetch_fed_config(@r_fed_elements)
 
         # Set OpenNebula services to not restart
         @opennebula_services = { 'opennebula'          => false,
-                                 'opennebula-sunstone' => false,
                                  'opennebula-gate'     => false,
                                  'opennebula-flow'     => false }
     end
@@ -102,12 +116,13 @@ class Replicator
     # Process files and folders
     #
     # @param sync_database [Boolean] True to sync database
-    def process_files(sync_database)
+    # @param keep_ha       [Boolean] True to keep local HA configuration
+    def process_files(sync_database, keep_ha = false)
         # Files to be copied
-        copy_onedconf
+        copy_onedconf(keep_ha)
 
         FILES.each do |file|
-            copy_and_check(file[:name], file[:service])
+            copy_and_check(file[:name], file[:service], file.fetch(:optional, false))
         end
 
         # Folders to be copied
@@ -155,10 +170,35 @@ class Replicator
     # Replaces a file with the version located on a remote server
     # Only replaces the file if it's different from the remote one
     #
-    # @param file    [String] File to check
-    # @param service [String] Service to restart
-    def copy_and_check(file, service)
+    # @param file     [String] File to check
+    # @param service  [String] Service to restart
+    # @param optional [Boolean] Skip files missing locally or remotely
+    def copy_and_check(file, service, optional)
         puts "Checking #{file}"
+
+        if !File.exist?("/etc/one/#{file}")
+            if optional
+                puts "Optional file #{file} not found locally, skipping"
+                return
+            else
+                STDERR.puts "File #{file} not found"
+                exit(-1)
+            end
+        end
+
+        if optional
+            # Quote the command so the tests run remotely. An inaccessible
+            # directory is an error, not an absent optional file.
+            result = ssh("'test -x /etc/one && " \
+                         "{ test -e /etc/one/#{file} || " \
+                         "test -L /etc/one/#{file} || echo missing; }'")
+
+            if result.stdout.strip == 'missing'
+                puts "Optional file #{file} not found on " \
+                     "#{@remote_server}, skipping"
+                return
+            end
+        end
 
         temp_file = Tempfile.new("#{file}-temp")
 
@@ -172,7 +212,7 @@ class Replicator
             @opennebula_services[service] = true
         end
     ensure
-        temp_file.unlink
+        temp_file.unlink if temp_file
     end
 
     # Copy folders
@@ -189,14 +229,12 @@ class Replicator
             "/etc/one/#{folder}/"
         )
 
-        unless rc
-            rc = run_command(
-                "rsync -ai\
+        rc ||= run_command(
+            "rsync -ai\
                 -e \"ssh #{SSH_OPTIONS} -i #{@oneadmin_identity_file}\" " \
-                "oneadmin@#{@remote_server}:/etc/one/#{folder}/ " \
-                "/etc/one/#{folder}/"
-            )
-        end
+            "oneadmin@#{@remote_server}:/etc/one/#{folder}/ " \
+            "/etc/one/#{folder}/"
+        )
 
         unless rc
             STDERR.puts 'ERROR'
@@ -216,8 +254,10 @@ class Replicator
     # oned.conf file on distributed environments will always be different,
     # due to the federation section.
     # Replace oned.conf based on a remote server's version maintaining
-    # the old FEDERATION section
-    def copy_onedconf
+    # the old FEDERATION section and, optionally, the local HA parameters.
+    #
+    # @param keep_ha [Boolean] True to keep local HA configuration
+    def copy_onedconf(keep_ha)
         puts 'Checking oned.conf'
 
         # Create temporarhy files
@@ -266,6 +306,19 @@ class Replicator
             fed_attrs << l_aug.get("FEDERATION/#{attr}")
         end
 
+        ha_attrs = {}
+
+        if keep_ha
+            HA_ATTRS.each do |section, attrs|
+                ha_attrs[section] = attrs.map do |attr|
+                    l_aug.get("#{section}/#{attr}")
+                end
+
+                l_aug.rm(section)
+                r_aug.rm(section)
+            end
+        end
+
         # Remove federation section
         l_aug.rm('FEDERATION')
         r_aug.rm('FEDERATION')
@@ -284,6 +337,12 @@ class Replicator
 
         FED_ATTRS.zip(fed_attrs) do |name, value|
             r_aug.set("FEDERATION/#{name}", value)
+        end
+
+        ha_attrs.each do |section, values|
+            HA_ATTRS[section].zip(values) do |name, value|
+                r_aug.set("#{section}/#{name}", value) unless value.nil?
+            end
         end
 
         r_aug.save
@@ -305,7 +364,8 @@ class Replicator
              'this could take a while'
 
         ssh(
-            "onedb backup -f -u #{@r_config_elements[:user]} " \
+            "onedb backup -f -t #{@r_config_elements[:backend]} " \
+            "-u #{@r_config_elements[:user]} " \
             "-p #{@r_config_elements[:password]} " \
             "-d #{@r_config_elements[:dbname]} " \
             "-P #{@r_config_elements[:port]} /tmp/one_db_dump.sql"
@@ -320,7 +380,8 @@ class Replicator
         puts 'Restoring database'
 
         run_command(
-            "onedb restore -f -u #{@l_config_elements[:user]} " \
+            "onedb restore -f -t #{@l_config_elements[:backend]}" \
+            "-u #{@l_config_elements[:user]} " \
             "-p #{@l_config_elements[:password]} " \
             "-d #{@l_config_elements[:dbname]} " \
             "-P #{@l_config_elements[:port]} " \
@@ -363,13 +424,11 @@ class Replicator
         )
 
         # if default users doesn't work, try with oneadmin
-        unless rc
-            rc = run_command(
-                "ssh -i #{@oneadmin_identity_file} " \
-                "#{SSH_OPTIONS} oneadmin@#{@remote_server} " \
-                "#{cmd}"
-            )
-        end
+        rc ||= run_command(
+            "ssh -i #{@oneadmin_identity_file} " \
+            "#{SSH_OPTIONS} oneadmin@#{@remote_server} " \
+            "#{cmd}"
+        )
 
         # if oneadmin doesn't work neither, fail
         unless rc
@@ -392,17 +451,15 @@ class Replicator
         )
 
         # if default users doesn't work, try with oneadmin
-        unless rc
-            rc = run_command(
-                "scp -i #{@oneadmin_identity_file} " \
-                "#{SSH_OPTIONS} oneadmin@#{@remote_server}:#{src} #{dest}"
-            )
-        end
+        rc ||= run_command(
+            "scp -i #{@oneadmin_identity_file} " \
+            "#{SSH_OPTIONS} oneadmin@#{@remote_server}:#{src} #{dest}"
+        )
 
         # if oneadmin doesn't work neither, fail
         unless rc
             STDERR.puts 'ERROR'
-            STDERR.puts "Couldn't execute command #{cmd} on remote host"
+            STDERR.puts "Couldn't copy #{src} from remote host"
             exit(-1)
         end
     end
@@ -440,22 +497,31 @@ class Replicator
 
 end
 
+# Helper class for Zone commands
 class OneZoneHelper < OpenNebulaHelper::OneHelper
 
     SERVER_NAME={
-        :name => "server_name",
-        :short => "-n server_name",
-        :large => "--name",
+        :name => 'server_name',
+        :short => '-n server_name',
+        :large => '--name',
         :format => String,
-        :description => "Zone server name"
+        :description => 'Zone server name'
     }
 
     SERVER_ENDPOINT={
-        :name => "server_rpc",
-        :short => "-r rpc endpoint",
-        :large => "--rpc",
+        :name => 'server_rpc',
+        :short => '-r xml-rpc endpoint',
+        :large => '--rpc',
         :format => String,
-        :description => "Zone server RPC endpoint"
+        :description => 'Zone server XML-RPC endpoint'
+    }
+
+    SERVER_ENDPOINT_GRPC={
+        :name => 'server_grpc',
+        :short => '-g gRPC endpoint',
+        :large => '--grpc-endpoint',
+        :format => String,
+        :description => 'Zone server gRPC endpoint'
     }
 
     def show_resource(id, options)
@@ -484,11 +550,11 @@ class OneZoneHelper < OpenNebulaHelper::OneHelper
     end
 
     def self.rname
-        "ZONE"
+        'ZONE'
     end
 
     def self.conf_file
-        "onezone.yaml"
+        'onezone.yaml'
     end
 
     def self.state_to_str(id)
@@ -498,29 +564,45 @@ class OneZoneHelper < OpenNebulaHelper::OneHelper
         Zone::SHORT_ZONE_STATES[state_str]
     end
 
-    def format_pool(options)
+    def retrieve_server_id(zone_id, id)
+        return [0, id.to_i] if id =~ /\A\d+\z/
+
+        zone = retrieve_resource(zone_id)
+        zone.info
+
+        ids = zone.retrieve_elements(
+            "/ZONE/SERVER_POOL/SERVER[NAME='#{id}']/ID"
+        )
+
+        return [-1, "#{id} not found or duplicated"] \
+                if ids.nil? || ids.size > 1
+
+        [0, ids[0].to_i]
+    end
+
+    def format_pool(_options)
         config_file = self.class.table_conf
 
-        table = CLIHelper::ShowTable.new(config_file, self) do
-            column :CURRENT, "Active Zone", :size=>1 do |d|
-                "*" if helper.client.one_endpoint.strip ==
-                       d["TEMPLATE"]['ENDPOINT'].strip
+        CLIHelper::ShowTable.new(config_file, self) do
+            column :CURRENT, 'Active Zone', :size=>1 do |d|
+                '*' if helper.client.one_endpoint.strip ==
+                       d['TEMPLATE']['ENDPOINT'].strip
             end
 
-            column :ID, "ONE identifier for the Zone", :size=>5 do |d|
-                d["ID"]
+            column :ID, 'ONE identifier for the Zone', :size=>5 do |d|
+                d['ID']
             end
 
-            column :NAME, "Name of the Zone", :left, :size=>25 do |d|
-                d["NAME"]
+            column :NAME, 'Name of the Zone', :left, :size=>25 do |d|
+                d['NAME']
             end
 
-            column :ENDPOINT, "Endpoint of the Zone", :left, :size=>45 do |d|
-                d["TEMPLATE"]['ENDPOINT']
+            column :ENDPOINT, 'Endpoint of the Zone', :left, :size=>45 do |d|
+                d['TEMPLATE']['ENDPOINT']
             end
 
-            column :FED_INDEX, "Federation index", :left, :size=>10 do |d|
-                helper.get_fed_index(d["TEMPLATE"]['ENDPOINT'])
+            column :FED_INDEX, 'Federation index', :left, :size=>10 do |d|
+                helper.get_fed_index(d['TEMPLATE']['ENDPOINT'])
             end
 
             column :STAT, 'Zone status', :left, :size => 6 do |d|
@@ -529,8 +611,6 @@ class OneZoneHelper < OpenNebulaHelper::OneHelper
 
             default :CURRENT, :ID, :NAME, :ENDPOINT, :FED_INDEX, :STAT
         end
-
-        table
     end
 
     def get_fed_index(endpoint)
@@ -563,18 +643,34 @@ class OneZoneHelper < OpenNebulaHelper::OneHelper
         if temporary_zone
             puts "Type: export ONE_XMLRPC=#{zone['TEMPLATE/ENDPOINT']}"
         else
-            File.open(ENV['HOME']+"/.one/one_endpoint", 'w'){|f|
+            File.open(Dir.home+'/.one/one_endpoint', 'w') do |f|
                 f.puts zone['TEMPLATE/ENDPOINT']
-            }
+            end
             puts "Endpoint changed to \"#{zone['TEMPLATE/ENDPOINT']}\" in " <<
-                "#{ENV['HOME']}/.one/one_endpoint"
+                "#{Dir.home}/.one/one_endpoint"
         end
-        return 0
+
+        return 0 unless zone['TEMPLATE/ONEFLOW_ENDPOINT']
+
+        # Set ONEFLOW_ENDPOINT
+        if temporary_zone
+            puts "Type: export ONEFLOW_URL=#{zone['TEMPLATE/ONEFLOW_ENDPOINT']}"
+        else
+            File.open(Dir.home + '/.one/oneflow_endpoint', 'w') do |f|
+                f.puts zone['TEMPLATE/ONEFLOW_ENDPOINT']
+            end
+
+            puts 'OneFlow Endpoint changed to ' \
+                 "\"#{zone['TEMPLATE/ONEFLOW_ENDPOINT']}\" in " <<
+                 "#{Dir.home}/.one/oneflow_endpoint"
+        end
+
+        0
     end
 
     private
 
-    def factory(id=nil)
+    def factory(id = nil)
         if id
             OpenNebula::Zone.new_with_id(id, @client)
         else
@@ -583,92 +679,90 @@ class OneZoneHelper < OpenNebulaHelper::OneHelper
         end
     end
 
-    def factory_pool(user_flag=-2)
+    def factory_pool(_user_flag = -2)
         OpenNebula::ZonePool.new(@client)
     end
 
-    def format_resource(zone, options = {})
-        str="%-18s: %-20s"
-        str_h1="%-80s"
+    def format_resource(zone, _options = {})
+        str='%-18s: %-20s'
+        str_h1='%-80s'
 
         CLIHelper.print_header(str_h1 % "ZONE #{zone['ID']} INFORMATION")
-        puts str % ["ID",   zone.id.to_s]
-        puts str % ["NAME", zone.name]
-        puts str % ["STATE",zone.state_str]
+        puts format(str, 'ID', zone.id.to_s)
+        puts format(str, 'NAME', zone.name)
+        puts format(str, 'STATE', zone.state_str)
         puts
 
         zone_hash=zone.to_hash
 
-        if zone.has_elements?("/ZONE/SERVER_POOL/SERVER")
+        if zone.has_elements?('/ZONE/SERVER_POOL/SERVER')
 
             puts
-            CLIHelper.print_header(str_h1 % "ZONE SERVERS",false)
+            CLIHelper.print_header(str_h1 % 'ZONE SERVERS', false)
 
             CLIHelper::ShowTable.new(nil, self) do
-
-                column :"ID", "", :size=>2 do |d|
-                    d["ID"] if !d.nil?
+                column :ID, '', :size=>2 do |d|
+                    d['ID'] unless d.nil?
                 end
 
-                column :"NAME", "", :left, :size=>15 do |d|
-                    d["NAME"] if !d.nil?
+                column :NAME, '', :left, :size=>15 do |d|
+                    d['NAME'] unless d.nil?
                 end
 
-                column :"ENDPOINT", "", :left, :size=>63 do |d|
-                    d["ENDPOINT"] if !d.nil?
+                column :ENDPOINT, '', :left, :size=>63 do |d|
+                    d['ENDPOINT'] unless d.nil?
                 end
             end.show([zone_hash['ZONE']['SERVER_POOL']['SERVER']].flatten, {})
 
             puts
-            CLIHelper.print_header(str_h1 % "HA & FEDERATION SYNC STATUS",false)
+            CLIHelper.print_header(str_h1 % 'HA & FEDERATION SYNC STATUS', false)
 
             CLIHelper::ShowTable.new(nil, self) do
-
-                column :"ID", "", :size=>2 do |d|
-                    d["ID"] if !d.nil?
+                column :ID, '', :size=>2 do |d|
+                    d['ID'] unless d.nil?
                 end
 
-                column :"NAME", "", :left, :size=>15 do |d|
-                    d["NAME"] if !d.nil?
+                column :NAME, '', :left, :size=>15 do |d|
+                    d['NAME'] unless d.nil?
                 end
 
-                column :"STATE", "", :left, :size=>10 do |d|
-                    d["STATE"] = case d["STATE"]
-                        when "0" then "solo"
-                        when "1" then "candidate"
-                        when "2" then "follower"
-                        when "3" then "leader"
-                        else "error"
-                    end
-                    d["STATE"] if !d.nil?
+                column :STATE, '', :left, :size=>10 do |d|
+                    d['STATE'] = case d['STATE']
+                                 when '0' then 'solo'
+                                 when '1' then 'candidate'
+                                 when '2' then 'follower'
+                                 when '3' then 'leader'
+                                 else 'error'
+                                 end
+                    d['STATE'] unless d.nil?
                 end
 
-                column :"TERM", "", :left, :size=>10 do |d|
-                    d["TERM"] if !d.nil?
+                column :TERM, '', :left, :size=>10 do |d|
+                    d['TERM'] unless d.nil?
                 end
 
-                column :"INDEX", "", :left, :size=>10 do |d|
-                    d["LOG_INDEX"] if !d.nil?
+                column :INDEX, '', :left, :size=>10 do |d|
+                    d['LOG_INDEX'] unless d.nil?
                 end
 
-                column :"COMMIT", "", :left, :size=>10 do |d|
-                    d["COMMIT"] if !d.nil?
+                column :COMMIT, '', :left, :size=>10 do |d|
+                    d['COMMIT'] unless d.nil?
                 end
 
-                column :"VOTE", "", :left, :size=>5 do |d|
-                    d["VOTEDFOR"] if !d.nil?
+                column :VOTE, '', :left, :size=>5 do |d|
+                    d['VOTEDFOR'] unless d.nil?
                 end
 
-                column :"FED_INDEX", "", :left, :size=>10 do |d|
-                    d["FEDLOG_INDEX"] if !d.nil?
+                column :FED_INDEX, '', :left, :size=>10 do |d|
+                    d['FEDLOG_INDEX'] unless d.nil?
                 end
-
             end.show([zone_hash['ZONE']['SERVER_POOL']['SERVER']].flatten, {})
         end
 
         puts
 
-        CLIHelper.print_header(str_h1 % "ZONE TEMPLATE", false)
+        CLIHelper.print_header(str_h1 % 'ZONE TEMPLATE', false)
         puts zone.template_str
     end
+
 end

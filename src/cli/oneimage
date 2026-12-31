@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -26,14 +26,9 @@ else
     GEMS_LOCATION     = ONE_LOCATION + '/share/gems'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 $LOAD_PATH << RUBY_LIB_LOCATION + '/cli'
@@ -77,10 +72,38 @@ CommandParser::CmdParser.new(ARGV) do
         :description => 'lock all actions'
     }
 
-    NO_CONTEXT = {
-        :name => 'no_context',
-        :large => '--no-context',
-        :description => 'Do not add context when building from Dockerfile'
+    NO_IP = {
+        :name => 'no_ip',
+        :large => '--no_ip',
+        :description => 'Do not keep NIC addresses (MAC, IP and IP6)'
+    }
+
+    NO_NIC = {
+        :name => 'no_nic',
+        :large => '--no_nic',
+        :description => 'Do not keep network mappings'
+    }
+
+    INCREMENT = {
+        :name => 'increment',
+        :large => '--increment increment_id',
+        :format => Integer,
+        :description => 'Use the given increment ID to restore the backup.'\
+            ' If not provided the last one will be used'
+    }
+
+    NAME = {
+        :name => 'name',
+        :large => '--name name',
+        :format => String,
+        :description => 'Name of the new image'
+    }
+
+    DISK_ID = {
+        :name   => 'disk_id',
+        :large  => '--disk-id disk_id',
+        :format => Integer,
+        :description => 'Restore only selected disk ID'
     }
 
     ########################################################################
@@ -92,10 +115,11 @@ CommandParser::CmdParser.new(ARGV) do
     list_options += OpenNebulaHelper::FORMAT
     list_options << OpenNebulaHelper::NUMERIC
     list_options << OpenNebulaHelper::DESCRIBE
+    list_options << OneImageHelper::FILTERS
 
     CREATE_OPTIONS = [OneDatastoreHelper::DATASTORE,
                       OneImageHelper::IMAGE,
-                      NO_CONTEXT]
+                      NAME]
 
     ########################################################################
     # Formatters for arguments
@@ -109,7 +133,9 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     set :format, :imageid, OneImageHelper.to_id_desc do |arg|
-        helper.to_id(arg)
+        tmp = helper.to_id(arg)
+        @current_image = tmp[1]
+        tmp
     end
 
     set :format, :imageid_list, OneImageHelper.list_to_id_desc do |arg|
@@ -130,6 +156,10 @@ CommandParser::CmdParser.new(ARGV) do
         end
     end
 
+    set :format, :snapshot_id, 'Snapshot name or id' do |arg|
+        helper.retrieve_snapshot_id(@current_image, arg)
+    end
+
     ########################################################################
     # Commands
     ########################################################################
@@ -141,6 +171,8 @@ CommandParser::CmdParser.new(ARGV) do
 
             oneimage create -d default centOS.tmpl
 
+            #{OpenNebulaHelper::TEMPLATE_INPUT}
+
           - new image "arch" using a path:
 
             oneimage create -d default --name arch --path /tmp/arch.img
@@ -148,9 +180,9 @@ CommandParser::CmdParser.new(ARGV) do
           - new persistent image, OS type and qcow2 format:
 
             oneimage create -d 1 --name ubuntu --path /tmp/ubuntu.qcow2 \\
-                            --prefix sd --type OS --driver qcow2 \\
-                            --description "A OS plain installation \\
-                            --persistent"
+                            --prefix sd --type OS --format qcow2 \\
+                            --description "A OS plain installation" \\
+                            --persistent
 
           - a datablock image of 400MB:
 
@@ -168,31 +200,24 @@ CommandParser::CmdParser.new(ARGV) do
             exit(-1)
         end
 
-        if options[:no_check_capacity].nil?
-            check_capacity = false
-        else
-            check_capacity = true
-        end
+        no_check_capacity = !options[:no_check_capacity].nil?
 
-        if args[0] && OpenNebulaHelper.create_template_options_used?(options)
-            STDERR.puts 'You can not use both template file and template' \
-                        ' creation options.'
+        conflicting_opts = []
+        if (args[0] || !(stdin = OpenNebulaHelper.read_stdin).empty?) &&
+            OneImageHelper.create_template_options_used?(options, conflicting_opts)
+
+            STDERR.puts 'You cannot pass template on STDIN and use template creation options, ' <<
+                        "conflicting options: #{conflicting_opts.join(', ')}."
+
             next -1
-        end
-
-        # Add context information when building image (just working on Docker)
-        if (options.key? :no_context) && options[:path]
-            if options[:path].include?('?')
-                options[:path] << '&context=no'
-            else
-                options[:path] << '?context=no'
-            end
         end
 
         helper.create_resource(options) do |image|
             begin
                 if args[0]
                     template = File.read(args[0])
+                elsif !stdin.empty?
+                    template = stdin
                 else
                     res = OneImageHelper.create_image_template(options)
 
@@ -209,7 +234,7 @@ CommandParser::CmdParser.new(ARGV) do
                     exit 0
                 end
 
-                image.allocate(template, options[:datastore], check_capacity)
+                image.allocate(template, options[:datastore], no_check_capacity)
             rescue StandardError => e
                 STDERR.puts e.message
                 exit(-1)
@@ -223,14 +248,14 @@ CommandParser::CmdParser.new(ARGV) do
 
     command :clone, clone_desc, :imageid, :name,
             :options => [OneDatastoreHelper::DATASTORE] do
-        helper.perform_action(args[0], options, 'cloned') do |image|
+        helper.perform_action(args[0], options, 'cloning') do |image|
             ds_id = options[:datastore] || -1 # -1 clones to self
             res   = image.clone(args[1], ds_id)
 
             if !OpenNebula.is_error?(res)
                 puts "ID: #{res}"
             else
-                puts res.message
+                STDERR.puts res.message
                 exit(-1)
             end
         end
@@ -240,9 +265,11 @@ CommandParser::CmdParser.new(ARGV) do
         Deletes the given Image
     EOT
 
-    command :delete, delete_desc, [:range, :imageid_list] do
-        helper.perform_actions(args[0], options, 'deleted') do |image|
-            image.delete
+    command :delete, delete_desc, [:range, :imageid_list],
+            :options => [OpenNebulaHelper::FORCE] do
+        force = (options[:force] == true)
+        helper.perform_actions(args[0], options, 'deleting') do |image|
+            image.delete(force)
         end
     end
 
@@ -352,7 +379,7 @@ CommandParser::CmdParser.new(ARGV) do
     command :chmod, chmod_desc, [:range, :imageid_list], :octet do
         helper.perform_actions(args[0], options,
                                'Permissions changed') do |image|
-            image.chmod_octet(args[1])
+            image.chmod_octet(OpenNebulaHelper.to_octet(args[1]))
         end
     end
 
@@ -371,7 +398,7 @@ CommandParser::CmdParser.new(ARGV) do
     EOT
 
     command :'snapshot-delete', snapshot_delete_desc, :imageid, :snapshot_id do
-        helper.perform_action(args[0], options, 'snapshot deleted') do |o|
+        helper.perform_action(args[0], options, 'deleting snapshot') do |o|
             o.snapshot_delete(args[1].to_i)
         end
     end
@@ -381,7 +408,7 @@ CommandParser::CmdParser.new(ARGV) do
     EOT
 
     command :'snapshot-revert', snapshot_revert_desc, :imageid, :snapshot_id do
-        helper.perform_action(args[0], options, 'image state reverted') do |o|
+        helper.perform_action(args[0], options, 'reverting image state') do |o|
             o.snapshot_revert(args[1].to_i)
         end
     end
@@ -394,16 +421,64 @@ CommandParser::CmdParser.new(ARGV) do
             snapshot_flatten_desc,
             :imageid,
             :snapshot_id do
-        helper.perform_action(args[0], options, 'snapshot flattened') do |o|
+        helper.perform_action(args[0], options, 'flattening snapshot') do |o|
             o.snapshot_flatten(args[1].to_i)
         end
     end
 
+    restore_desc = <<-EOT.unindent
+        Restore a backup image. It will restore the associated VM template to the VM template pool and
+        the disk images to the selected image datastore.
+    EOT
+
+    command :restore,
+            restore_desc,
+            :imageid,
+            :options => [OneDatastoreHelper::DATASTORE, NO_NIC, NO_IP, NAME, INCREMENT, DISK_ID] do
+        helper.perform_action(args[0], options, 'vm backup restored') do |o|
+            if options[:datastore].nil?
+                STDERR.puts 'Datastore to restore the backup is mandatory: '
+                STDERR.puts "\t -d datastore_id | name"
+                exit(-1)
+            end
+
+            restore_opts = ''
+
+            restore_opts << "NO_NIC=\"YES\"\n" if options[:no_nic]
+            restore_opts << "NO_IP=\"YES\"\n" if options[:no_ip]
+            restore_opts << "NAME=\"#{options[:name]}\"\n" if options[:name]
+            restore_opts << "INCREMENT_ID=\"#{options[:increment]}\"\n" if options[:increment]
+            restore_opts << "DISK_ID=\"#{options[:disk_id]}\"\n" if options[:disk_id]
+
+            rc = o.restore(options[:datastore].to_i, restore_opts)
+
+            if !OpenNebula.is_error?(rc)
+                ids = rc.split(' ')
+
+                puts "VM Template: #{ids[0]}" if ids[0] && ids[0] != '-1'
+                puts "Images: #{ids[1..-1].join(' ')}" if ids.length > 1
+            else
+                puts rc.message
+                exit(-1)
+            end
+        end
+    end
+
     list_desc = <<-EOT.unindent
-        Lists Images in the pool
+        Lists Images in the pool. #{OneImageHelper.list_layout_help}
     EOT
 
     command :list, list_desc, [:filterflag, nil], :options => list_options do
+        if options.key?(:backup)
+            filter = 'TYPE=BK'
+
+            if options[:filter]
+                options[:filter] << filter
+            else
+                options[:filter] = [filter]
+            end
+            options.delete(:backup)
+        end
         helper.list_pool(options, false, args[0])
     end
 
@@ -425,8 +500,8 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     lock_desc = <<-EOT.unindent
-        Locks a VM with differents levels for lock any actions with this VM, show and
-        monitoring never will be locked.
+        Locks an Image to prevent certain actions defined by different levels.
+        The show action will never be locked.
         Valid states are: All.
         Levels:
         [Use]: locks Admin, Manage and Use actions.
@@ -434,9 +509,9 @@ CommandParser::CmdParser.new(ARGV) do
         [Admin]: locks only Admin actions.
     EOT
 
-    command :lock, lock_desc, :imageid,
+    command :lock, lock_desc, [:range, :imageid_list],
             :options => [USE, MANAGE, ADMIN, ALL] do
-        helper.perform_action(args[0], options, 'Image locked') do |i|
+        helper.perform_actions(args[0], options, 'Image locked') do |i|
             if !options[:use].nil?
                 level = 1
             elsif !options[:manage].nil?
@@ -453,12 +528,12 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     unlock_desc = <<-EOT.unindent
-        Unlocks a VM for unlock any actions with this VM.
+        Unlocks an Image.
         Valid states are: All.
     EOT
 
-    command :unlock, unlock_desc, :imageid do
-        helper.perform_action(args[0], options, 'Image unlocked') do |i|
+    command :unlock, unlock_desc, [:range, :imageid_list] do
+        helper.perform_actions(args[0], options, 'Image unlocked') do |i|
             i.unlock
         end
     end
@@ -468,77 +543,13 @@ CommandParser::CmdParser.new(ARGV) do
     EOT
 
     command :orphans, show_desc do
-        puts helper.check_orphans
+        orphans = helper.check_orphans
+        if OpenNebula.is_error?(orphans)
+            STDERR.puts orphans.message
+            return -1
+        end
 
+        puts orphans
         return 0
-    end
-
-    dockerfile_desc = <<-EOT.unindent
-        Create an image based on a Dockerfile
-    EOT
-
-    command :dockerfile,
-            dockerfile_desc,
-            :options => CREATE_OPTIONS +
-                        OneImageHelper::TEMPLATE_OPTIONS do
-        # Check user options
-        unless options[:datastore]
-            STDERR.puts 'Datastore to save the image is mandatory: '
-            STDERR.puts "\t -d datastore_id"
-            exit(-1)
-        end
-
-        unless options[:name]
-            STDERR.puts 'No name provided'
-            exit(-1)
-        end
-
-        unless options[:size]
-            STDERR.puts 'No size given'
-            exit(-1)
-        end
-
-        # Prepare editor
-        tmp = Tempfile.new('dockerfile')
-
-        if ENV['EDITOR']
-            editor_path = ENV['EDITOR']
-        else
-            editor_path = EDITOR_PATH
-        end
-
-        system("#{editor_path} #{tmp.path}")
-
-        unless $CHILD_STATUS.exitstatus.zero?
-            STDERR.puts('Editor not defined')
-            exit(-1)
-        end
-
-        tmp.close
-
-        # Create image
-        helper.create_resource(options) do |image|
-            begin
-                b64            = Base64.strict_encode64(File.read(tmp.path))
-                options[:path] = "dockerfile:///?fileb64=#{b64}&" \
-                                 "size=#{options[:size]}"
-
-                options[:path] << '&context=no' if options.key?(:no_context)
-
-                res = OneImageHelper.create_image_template(options)
-
-                if res.first != 0
-                    STDERR.puts res.last
-                    next -1
-                end
-
-                template = res.last
-
-                image.allocate(template, options[:datastore], false)
-            rescue StandardError => e
-                STDERR.puts e.message
-                exit(-1)
-            end
-        end
     end
 end

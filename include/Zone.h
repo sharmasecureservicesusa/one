@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -35,7 +35,7 @@ public:
     };
 
     /**
-     *  Functions to convert to/from string the Host states
+     *  Functions to convert to/from string the Zone states
      */
     static int str_to_state(std::string& st, ZoneState& state)
     {
@@ -43,9 +43,12 @@ public:
 
         state = ENABLED;
 
-        if ( st == "ENABLED" ) {
+        if ( st == "ENABLED" )
+        {
             state = ENABLED;
-        } else if ( st == "DISABLED" ) {
+        }
+        else if ( st == "DISABLED" )
+        {
             state = DISABLED;
         }
         else
@@ -73,7 +76,10 @@ public:
         return st;
     }
 
-    virtual ~Zone();
+    Zone(const Zone&) = delete;
+    Zone& operator=(const Zone&) = delete;
+
+    ~Zone() override;
 
     /**
      * Function to print the Zone object into a string in XML format
@@ -100,7 +106,9 @@ public:
      *    @return 0 on success, -1 otherwise
      */
     int add_server(Template& tmpl, int& sid,
-                   std::string& xmlep, std::string& error);
+                   std::string& xmlep,
+                   std::string& grpcep,
+                   std::string& error);
 
     /**
      *  Delete a server from this zone
@@ -120,10 +128,10 @@ public:
     }
 
     /**
-	 *  @param server_id
+     *  @param server_id
      *  @return the server
      */
-	ZoneServer * get_server(int server_id) const;
+    ZoneServer * get_server(int server_id) const;
 
     /**
      *  @return the number of servers in this zone
@@ -222,7 +230,7 @@ private:
      *    @param error string describing the error if any
      *    @return 0 on success
      */
-    int post_update_template(std::string& error) override;
+    int post_update_template(std::string& error, Template *_old_tmpl) override;
 };
 
 #endif /*ZONE_H_*/

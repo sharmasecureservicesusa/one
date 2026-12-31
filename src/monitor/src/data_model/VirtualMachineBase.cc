@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -52,7 +52,6 @@ string VirtualMachineBase::to_xml() const
 int VirtualMachineBase::init_attributes()
 {
     std::vector<xmlNodePtr> nodes;
-    std::vector<VectorAttribute*> attrs;
 
     int rc;
     int action;
@@ -77,7 +76,7 @@ int VirtualMachineBase::init_attributes()
 
     xpath(action, "/VM/HISTORY_RECORDS/HISTORY/ACTION", -1);
     resume = (action == VMActions::STOP_ACTION || action == VMActions::UNDEPLOY_ACTION
-            || action == VMActions::UNDEPLOY_HARD_ACTION );
+              || action == VMActions::UNDEPLOY_HARD_ACTION );
 
     xpath(hid, "/VM/HISTORY_RECORDS/HISTORY/HID", -1);
     xpath(dsid, "/VM/HISTORY_RECORDS/HISTORY/DS_ID", -1);
@@ -104,10 +103,8 @@ int VirtualMachineBase::init_attributes()
     }
     else
     {
-        vm_template = 0;
+        vm_template = nullptr;
     }
-
-    nodes.clear();
 
     if (get_nodes("/VM/USER_TEMPLATE", nodes) > 0)
     {
@@ -119,18 +116,10 @@ int VirtualMachineBase::init_attributes()
     }
     else
     {
-        user_template = 0;
+        user_template = nullptr;
     }
 
-    public_cloud = (user_template->get("PUBLIC_CLOUD", attrs) > 0);
-
-    if (public_cloud == false)
-    {
-        attrs.clear();
-        public_cloud = (user_template->get("EC2", attrs) > 0);
-    }
-
-    if (vm_template != 0)
+    if (vm_template != nullptr)
     {
         init_storage_usage();
     }
@@ -139,7 +128,7 @@ int VirtualMachineBase::init_attributes()
         system_ds_usage = 0;
     }
 
-    return 0;
+    return rc;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -158,7 +147,7 @@ static bool isVolatile(const VectorAttribute * disk)
 
 void VirtualMachineBase::init_storage_usage()
 {
-    vector<Attribute  *>            disks;
+    vector<unique_ptr<VectorAttribute>> disks;
 
     long long   size;
     long long   snapshot_size;
@@ -168,17 +157,10 @@ void VirtualMachineBase::init_storage_usage()
 
     system_ds_usage = 0;
 
-    int num = vm_template->remove("DISK", disks);
+    vm_template->remove("DISK", disks);
 
-    for (auto d : disks)
+    for (const auto& disk : disks)
     {
-        const VectorAttribute * disk = dynamic_cast<const VectorAttribute*>(d);
-
-        if (disk == 0)
-        {
-            continue;
-        }
-
         if (disk->vector_value("SIZE", size) != 0)
         {
             continue;
@@ -189,7 +171,7 @@ void VirtualMachineBase::init_storage_usage()
             size += snapshot_size;
         }
 
-        if (isVolatile(disk))
+        if (isVolatile(disk.get()))
         {
             system_ds_usage += size;
         }
@@ -200,10 +182,7 @@ void VirtualMachineBase::init_storage_usage()
                 continue;
             }
 
-            if (ds_usage.count(ds_id) == 0)
-            {
-                ds_usage[ds_id] = 0;
-            }
+            ds_usage.emplace(ds_id, 0); // no-op if element already exists
 
             if (disk->vector_value("CLONE", clone) != 0)
             {
@@ -230,11 +209,6 @@ void VirtualMachineBase::init_storage_usage()
                 system_ds_usage += size;
             } // else st == NONE
         }
-    }
-
-    for (int i = 0; i < num ; i++)
-    {
-        delete disks[i];
     }
 }
 

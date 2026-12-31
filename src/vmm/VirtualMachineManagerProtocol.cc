@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -16,6 +16,7 @@
 
 #include "VirtualMachineManager.h"
 #include "VirtualMachinePool.h"
+#include "VirtualNetworkPool.h"
 #include "SecurityGroupPool.h"
 #include "LifeCycleManager.h"
 #include "Nebula.h"
@@ -34,7 +35,7 @@ static void log_message(vm_msg_t* msg)
     oss << "Message received: ";
     msg->write_to(oss);
 
-    NebulaLog::log("IPM", Log::DEBUG, oss);
+    NebulaLog::log("VMM", Log::DEBUG, oss);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -213,7 +214,7 @@ void VirtualMachineManager::_reset(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(id, msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::RESET));
+                  vm_msg_t::type_str(VMManagerMessages::RESET));
     }
 }
 
@@ -265,7 +266,7 @@ void VirtualMachineManager::_cancel(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(msg->oid(), msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::CANCEL));
+                  vm_msg_t::type_str(VMManagerMessages::CANCEL));
 
         lcm->trigger_shutdown_failure(id);
     }
@@ -295,7 +296,7 @@ void VirtualMachineManager::_cleanup(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(id, msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::CLEANUP));
+                  vm_msg_t::type_str(VMManagerMessages::CLEANUP));
     }
 
     lcm->trigger_cleanup_callback(id);
@@ -329,7 +330,7 @@ void VirtualMachineManager::_save(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(id, msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::SAVE));
+                  vm_msg_t::type_str(VMManagerMessages::SAVE));
 
         lcm->trigger_save_failure(id);
     }
@@ -356,7 +357,7 @@ void VirtualMachineManager::_restore(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(id, msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::RESTORE));
+                  vm_msg_t::type_str(VMManagerMessages::RESTORE));
 
         lcm->trigger_deploy_failure(id);
     }
@@ -383,7 +384,7 @@ void VirtualMachineManager::_migrate(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(msg->oid(), msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::MIGRATE));
+                  vm_msg_t::type_str(VMManagerMessages::MIGRATE));
 
         lcm->trigger_deploy_failure(id);
     }
@@ -415,7 +416,7 @@ void VirtualMachineManager::_attachdisk(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(id, msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::ATTACHDISK));
+                  vm_msg_t::type_str(VMManagerMessages::ATTACHDISK));
 
         lcm->trigger_attach_failure(id);
     }
@@ -439,7 +440,7 @@ void VirtualMachineManager::_detachdisk(unique_ptr<vm_msg_t> msg)
     {
         if ( auto vm = vmpool->get_ro(id) )
         {
-            vm->log("VMM",Log::INFO,"VM Disk successfully detached.");
+            vm->log("VMM", Log::INFO, "VM Disk successfully detached.");
 
             lcm->trigger_detach_success(id);
         }
@@ -447,7 +448,7 @@ void VirtualMachineManager::_detachdisk(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(id, msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::DETACHDISK));
+                  vm_msg_t::type_str(VMManagerMessages::DETACHDISK));
 
         lcm->trigger_detach_failure(id);
     }
@@ -479,7 +480,7 @@ void VirtualMachineManager::_attachnic(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(id, msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::ATTACHNIC));
+                  vm_msg_t::type_str(VMManagerMessages::ATTACHNIC));
 
         lcm->trigger_attach_nic_failure(id);
     }
@@ -503,7 +504,7 @@ void VirtualMachineManager::_detachnic(unique_ptr<vm_msg_t> msg)
     {
         if ( auto vm = vmpool->get_ro(id) )
         {
-            vm->log("VMM",Log::INFO, "VM NIC Successfully detached.");
+            vm->log("VMM", Log::INFO, "VM NIC Successfully detached.");
 
             lcm->trigger_detach_nic_success(id);
         }
@@ -511,7 +512,7 @@ void VirtualMachineManager::_detachnic(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(id, msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::DETACHNIC));
+                  vm_msg_t::type_str(VMManagerMessages::DETACHNIC));
 
         lcm->trigger_detach_nic_failure(id);
     }
@@ -553,7 +554,7 @@ void VirtualMachineManager::_snapshotcreate(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(msg->oid(), msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::SNAPSHOTCREATE));
+                  vm_msg_t::type_str(VMManagerMessages::SNAPSHOTCREATE));
 
         lcm->trigger_snapshot_create_failure(id);
     }
@@ -577,7 +578,7 @@ void VirtualMachineManager::_snapshotrevert(unique_ptr<vm_msg_t> msg)
     {
         if ( auto vm = vmpool->get_ro(id) )
         {
-            vm->log("VMM",Log::INFO,"VM Snapshot successfully reverted.");
+            vm->log("VMM", Log::INFO, "VM Snapshot successfully reverted.");
 
             lcm->trigger_snapshot_revert_success(id);
         }
@@ -585,7 +586,7 @@ void VirtualMachineManager::_snapshotrevert(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(id, msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::SNAPSHOTREVERT));
+                  vm_msg_t::type_str(VMManagerMessages::SNAPSHOTREVERT));
 
         lcm->trigger_snapshot_revert_failure(id);
     }
@@ -609,7 +610,7 @@ void VirtualMachineManager::_snapshotdelete(unique_ptr<vm_msg_t> msg)
     {
         if ( auto vm = vmpool->get_ro(id) )
         {
-            vm->log("VMM",Log::INFO,"VM Snapshot successfully deleted.");
+            vm->log("VMM", Log::INFO, "VM Snapshot successfully deleted.");
 
             lcm->trigger_snapshot_delete_success(id);
         }
@@ -617,7 +618,7 @@ void VirtualMachineManager::_snapshotdelete(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(id, msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::SNAPSHOTDELETE));
+                  vm_msg_t::type_str(VMManagerMessages::SNAPSHOTDELETE));
 
         lcm->trigger_snapshot_delete_failure(id);
     }
@@ -649,7 +650,7 @@ void VirtualMachineManager::_disksnapshotcreate(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(id, msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::DISKSNAPSHOTCREATE));
+                  vm_msg_t::type_str(VMManagerMessages::DISKSNAPSHOTCREATE));
 
         lcm->trigger_disk_snapshot_failure(id);
     }
@@ -681,7 +682,7 @@ void VirtualMachineManager::_disksnapshotrevert(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(id, msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::DISKSNAPSHOTREVERT));
+                  vm_msg_t::type_str(VMManagerMessages::DISKSNAPSHOTREVERT));
 
         lcm->trigger_disk_snapshot_failure(id);
     }
@@ -713,7 +714,7 @@ void VirtualMachineManager::_resizedisk(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(id, msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::RESIZEDISK));
+                  vm_msg_t::type_str(VMManagerMessages::RESIZEDISK));
 
         lcm->trigger_disk_resize_failure(id);
     }
@@ -745,7 +746,7 @@ void VirtualMachineManager::_updateconf(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(id, msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::UPDATECONF));
+                  vm_msg_t::type_str(VMManagerMessages::UPDATECONF));
 
         lcm->trigger_update_conf_failure(id);
     }
@@ -769,12 +770,12 @@ void VirtualMachineManager::_updatesg(unique_ptr<vm_msg_t> msg)
 
     istringstream is(msg->payload());
 
-    is >> sgid >> ws;
+    is >> sgid;
 
     if (is.fail())
     {
         NebulaLog::log("VMM", Log::ERROR, "Missing or wrong security group"
-                " id in driver message");
+                       " id in driver message");
         return;
     }
 
@@ -782,18 +783,21 @@ void VirtualMachineManager::_updatesg(unique_ptr<vm_msg_t> msg)
 
     if (auto sg = sgpool->get(sgid))
     {
-        sg->del_updating(id);
-
-        if (msg->status() == "SUCCESS")
+        if (sg->is_updating(id))
         {
-            sg->add_vm(id);
-        }
-        else
-        {
-            sg->add_error(id);
-        }
+            sg->del_updating(id);
 
-        sgpool->update(sg.get());
+            if (msg->status() == "SUCCESS")
+            {
+                sg->add_vm(id);
+            }
+            else
+            {
+                sg->add_error(id);
+            }
+
+            sgpool->update(sg.get());
+        }
     }
 
     if (auto vm = vmpool->get(id))
@@ -805,7 +809,7 @@ void VirtualMachineManager::_updatesg(unique_ptr<vm_msg_t> msg)
         else
         {
             log_error(vm.get(), msg->payload(),
-                vm_msg_t::type_str(VMManagerMessages::UPDATESG));
+                      vm_msg_t::type_str(VMManagerMessages::UPDATESG));
 
             vmpool->update(vm.get());
         }
@@ -848,7 +852,7 @@ void VirtualMachineManager::_resize(unique_ptr<vm_msg_t> msg)
     else
     {
         log_error(id, msg->payload(),
-            vm_msg_t::type_str(VMManagerMessages::RESIZE));
+                  vm_msg_t::type_str(VMManagerMessages::RESIZE));
 
         lcm->trigger_resize_failure(id);
     }
@@ -858,7 +862,211 @@ void VirtualMachineManager::_resize(unique_ptr<vm_msg_t> msg)
 
 void VirtualMachineManager::_log(unique_ptr<vm_msg_t> msg)
 {
-    NebulaLog::log("VMM", log_type(msg->status()[0]), msg->payload());
+    if (msg->oid() < 0)
+    {
+        NebulaLog::log("VMM", log_type(msg->status()[0]), msg->payload());
+    }
+    else if (auto vm = vmpool->get_ro(msg->oid()))
+    {
+        vm->log("VMM", log_type(msg->status()[0]), msg->payload());
+    }
 }
 
 /* -------------------------------------------------------------------------- */
+
+void VirtualMachineManager::_backup(unique_ptr<vm_msg_t> msg)
+{
+    log_message(msg.get());
+
+    int id = msg->oid();
+
+    auto lcm = Nebula::instance().get_lcm();
+
+    if (msg->status() == "SUCCESS")
+    {
+        string backup_id;
+        string backup_size;
+        string backup_format;
+
+        istringstream is(msg->payload());
+
+        is >> backup_id;
+
+        is >> backup_size;
+
+        if (!(is >> backup_format)) //Default to raw if not provided by driver
+        {
+            backup_format = "raw";
+        }
+
+        if ( auto vm = vmpool->get(id) )
+        {
+            vm->backups().last_backup_id(backup_id);
+
+            vm->backups().last_backup_size(backup_size);
+
+            vm->backups().last_backup_format(backup_format);
+
+            vmpool->update(vm.get());
+
+            vm->log("VMM", Log::INFO, "VM backup successfully created.");
+
+            lcm->trigger_backup_success(id);
+        }
+    }
+    else
+    {
+        log_error(msg->oid(), msg->payload(),
+                  vm_msg_t::type_str(VMManagerMessages::BACKUP));
+
+        lcm->trigger_backup_failure(id);
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+
+void VirtualMachineManager::_updatenic(unique_ptr<vm_msg_t> msg)
+{
+    log_message(msg.get());
+
+    int id = msg->oid();
+    auto lcm = Nebula::instance().get_lcm();
+
+    if (!check_vm_state(id, msg.get()))
+    {
+        return;
+    }
+
+    int vnid;
+
+    istringstream is(msg->payload());
+
+    is >> vnid;
+
+    if (is.fail())
+    {
+        NebulaLog::log("VMM", Log::ERROR, "Missing or wrong Virtual Network"
+                       " id in driver message");
+        return;
+    }
+
+    auto vnpool = Nebula::instance().get_vnpool();
+
+    if (auto vn = vnpool->get(vnid))
+    {
+        if (vn->is_updating(id))
+        {
+            vn->del_updating(id);
+
+            if (msg->status() == "SUCCESS")
+            {
+                vn->add_updated(id);
+            }
+            else
+            {
+                vn->add_error(id);
+
+                vn->set_state(VirtualNetwork::UPDATE_FAILURE);
+            }
+
+            vnpool->update(vn.get());
+        }
+    }
+
+    if (auto vm = vmpool->get(id))
+    {
+        if (msg->status() == "SUCCESS")
+        {
+            vm->remove_template_attribute("VNET_UPDATE");
+            vm->log("VMM", Log::INFO, "VM nic updated.");
+        }
+        else
+        {
+            log_error(vm.get(), msg->payload(),
+                      vm_msg_t::type_str(VMManagerMessages::UPDATENIC));
+        }
+
+        if (vm->get_lcm_state() == VirtualMachine::HOTPLUG_NIC)
+        {
+            vm->set_state(VirtualMachine::RUNNING);
+        }
+        else
+        {
+            NebulaLog::warn("VMM", "Received 'update nic' result, but VM "
+                            + to_string(id) + " is in wrong state " + vm->state_str());
+        }
+
+        vmpool->update(vm.get());
+    }
+
+    if (vnid != -1)
+    {
+        lcm->trigger_updatevnet(vnid);
+    }
+
+    return;
+}
+
+/* -------------------------------------------------------------------------- */
+
+void VirtualMachineManager::_exec(unique_ptr<vm_msg_t> msg)
+{
+    log_message(msg.get());
+
+    int id = msg->oid();
+    auto lcm = Nebula::instance().get_lcm();
+
+    if (!check_vm_state(id, msg.get()))
+    {
+        return;
+    }
+
+    if (msg->status() == "SUCCESS" )
+    {
+        if ( auto vm = vmpool->get_ro(id) )
+        {
+            vm->log("VMM", Log::INFO, "VM command execution successful");
+
+            lcm->trigger_exec_success(id);
+        }
+    }
+    else
+    {
+        log_error(id, msg->payload(),
+                  vm_msg_t::type_str(VMManagerMessages::EXEC));
+
+        lcm->trigger_exec_failure(id);
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+
+void VirtualMachineManager::_exec_cancel(unique_ptr<vm_msg_t> msg)
+{
+    log_message(msg.get());
+
+    int id = msg->oid();
+    auto lcm = Nebula::instance().get_lcm();
+
+    if (!check_vm_state(id, msg.get()))
+    {
+        return;
+    }
+
+    if (msg->status() == "SUCCESS" )
+    {
+        if ( auto vm = vmpool->get_ro(id) )
+        {
+            vm->log("VMM", Log::INFO, "VM command execution cancelled successfully");
+
+            lcm->trigger_exec_cancel_success(id);
+        }
+    }
+    else
+    {
+        log_error(id, msg->payload(),
+                  vm_msg_t::type_str(VMManagerMessages::EXEC_CANCEL));
+
+        lcm->trigger_exec_cancel_failure(id);
+    }
+}

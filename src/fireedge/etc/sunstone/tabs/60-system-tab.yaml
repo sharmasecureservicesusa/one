@@ -1,0 +1,65 @@
+- title: System
+  icon: Tools
+  routes:
+    - title: Create User
+      path: /user/create
+      Component: CreateUser
+    - title: Users
+      path: /user
+      sidebar: true
+      icon: User
+      Component: Users
+    - title: User
+      path: /user/:id
+      listPath: /user
+      Component: UserDetail
+    - title: Create Group
+      path: /group/create
+      Component: CreateGroup
+    - title: Update Group
+      path: /group/update
+      Component: CreateGroup
+    - title: Groups
+      path: /group
+      sidebar: true
+      icon: Group
+      Component: Groups
+    - title: Group
+      path: /group/:id
+      listPath: /group
+      Component: GroupDetail
+    - title: Create VDC
+      path: /virtual-data-center/create
+      Component: CreateVDC
+    - title: VDCs
+      path: /virtual-data-center
+      sidebar: true
+      icon: List
+      Component: VDCs
+    - title: VDC
+      path: /virtual-data-center/:id
+      listPath: /virtual-data-center
+      Component: VDCDetail
+    - title: Create ACL
+      path: /acl/create
+      Component: CreateACL
+    - title: ACLs
+      path: /acl
+      sidebar: true
+      icon: KeyAlt
+      Component: ACLs
+    - title: Create hook
+      path: /hook/create
+      Component: CreateHook
+    - title: Update hook
+      path: /hook/update
+      Component: CreateHook
+    - title: Hooks
+      path: /hook
+      sidebar: true
+      icon: Tools
+      Component: Hooks
+    - title: Hook
+      path: /hook/:id
+      listPath: /hook
+      Component: HookDetail

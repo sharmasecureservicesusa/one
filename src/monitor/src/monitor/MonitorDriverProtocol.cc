@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -67,14 +67,13 @@ void MonitorDriverProtocol::_monitor_vm(unique_ptr<monitor_msg_t> msg)
     if (msg->status() != "SUCCESS")
     {
         NebulaLog::warn("MDP", "Failed to monitor VM for host " +
-            to_string(msg->oid()) + ": " + msg->payload());
+                        to_string(msg->oid()) + ": " + msg->payload());
 
-        hm->error_monitor(msg->oid(), msg->payload());
         return;
     }
 
     if (!hm->test_set_timestamp(MonitorDriverMessages::MONITOR_VM, msg->oid(),
-                msg->timestamp()))
+                                msg->timestamp()))
     {
         return;
     }
@@ -111,7 +110,7 @@ void MonitorDriverProtocol::_monitor_vm(unique_ptr<monitor_msg_t> msg)
         string monitor_b64;
         string deploy_id;
 
-        if (vm->vector_value("ID", id) != 0)
+        if (vm->vector_value("ID", id) != 0 || id < 0)
         {
             continue;
         }
@@ -130,30 +129,22 @@ void MonitorDriverProtocol::_monitor_vm(unique_ptr<monitor_msg_t> msg)
         if (rc != 0)
         {
             NebulaLog::error("MDP", "Error parsing VM monitor attribute: "
-                + monitor_plain + ", error: " + error_msg);
+                             + monitor_plain + ", error: " + error_msg);
 
             free(error_msg);
             continue;
         }
 
-        if (id < 0)
+        // OpenNebula VM, merge templates with same ID
+        auto it = vms_templ.find(id);
+
+        if (it == vms_templ.end())
         {
-            // Wild VM, no need to merge storage monitor data
-            hm->monitor_wild_vm(deploy_id, mon_tmpl);
+            vms_templ[id] = move(mon_tmpl);
         }
         else
         {
-            // OpenNebula VM, merge templates with same ID
-            auto it = vms_templ.find(id);
-
-            if (it == vms_templ.end())
-            {
-                vms_templ[id] = move(mon_tmpl);
-            }
-            else
-            {
-                it->second.merge(&mon_tmpl);
-            }
+            it->second.merge(&mon_tmpl);
         }
     }
 
@@ -174,7 +165,7 @@ void MonitorDriverProtocol::_beacon_host(unique_ptr<monitor_msg_t> msg)
     if (msg->status() != "SUCCESS")
     {
         NebulaLog::warn("MDP", "Error condition detected on beacon for host "
-                + to_string(msg->oid()) + ": " + msg->payload());
+                        + to_string(msg->oid()) + ": " + msg->payload());
 
         if (msg->oid() >= 0)
         {
@@ -196,14 +187,14 @@ void MonitorDriverProtocol::_monitor_host(unique_ptr<monitor_msg_t> msg)
     if (msg->status() != "SUCCESS")
     {
         NebulaLog::warn("MDP", "Failed to monitor host " + to_string(msg->oid())
-                + ": " + msg->payload());
+                        + ": " + msg->payload());
 
         hm->error_monitor(msg->oid(), msg->payload());
         return;
     }
 
     if (!hm->test_set_timestamp(MonitorDriverMessages::MONITOR_HOST, msg->oid(),
-                msg->timestamp()))
+                                msg->timestamp()))
     {
         return;
     }
@@ -241,14 +232,14 @@ void MonitorDriverProtocol::_system_host(unique_ptr<monitor_msg_t> msg)
     if (msg->status() != "SUCCESS")
     {
         NebulaLog::warn("MDP", "Failed to get system information for host " +
-            to_string(msg->oid()) + ": " + msg->payload());
+                        to_string(msg->oid()) + ": " + msg->payload());
 
         hm->error_monitor(msg->oid(), msg->payload());
         return;
     }
 
     if (!hm->test_set_timestamp(MonitorDriverMessages::SYSTEM_HOST, msg->oid(),
-                msg->timestamp()))
+                                msg->timestamp()))
     {
         return;
     }
@@ -267,20 +258,50 @@ void MonitorDriverProtocol::_state_vm(unique_ptr<monitor_msg_t> msg)
     if (msg->status() != "SUCCESS")
     {
         NebulaLog::warn("MDP", "Failed to monitor VM state for host " +
-            to_string(msg->oid()) + ": " + msg->payload());
+                        to_string(msg->oid()) + ": " + msg->payload());
 
-        hm->error_monitor(msg->oid(), msg->payload());
         return;
     }
 
     if (!hm->test_set_timestamp(MonitorDriverMessages::STATE_VM, msg->oid(),
-                msg->timestamp()))
+                                msg->timestamp()))
     {
         return;
     }
 
     auto oned = hm->get_oned_driver();
     oned->vm_state(msg->oid(), msg->payload());
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+void MonitorDriverProtocol::_exec_vm(unique_ptr<monitor_msg_t> msg)
+{
+    log_message(*msg);
+
+    if (msg->status() != "SUCCESS")
+    {
+        NebulaLog::warn("MDP", "Failed to monitor VM qemu execution for host " +
+                        to_string(msg->oid()) + ": " + msg->payload());
+
+        return;
+    }
+
+    auto data = one_util::trim(msg->payload());
+    if (data.empty())
+    {
+        return;
+    }
+
+    if (!hm->test_set_timestamp(MonitorDriverMessages::EXEC_VM, msg->oid(),
+                                msg->timestamp()))
+    {
+        return;
+    }
+
+    auto oned = hm->get_oned_driver();
+    oned->vm_exec(msg->oid(), msg->payload());
 }
 
 /* -------------------------------------------------------------------------- */
@@ -303,7 +324,7 @@ void MonitorDriverProtocol::_start_monitor(unique_ptr<monitor_msg_t> msg)
     if (msg->status() != "SUCCESS")
     {
         NebulaLog::warn("MDP", "Start monitor failed for host " +
-            to_string(msg->oid()) + ": " + msg->payload());
+                        to_string(msg->oid()) + ": " + msg->payload());
 
         hm->start_monitor_failure(msg->oid());
         return;
@@ -324,7 +345,7 @@ void MonitorDriverProtocol::_start_monitor(unique_ptr<monitor_msg_t> msg)
         hm->start_monitor_failure(msg->oid());
 
         NebulaLog::warn("MDP", "Error parsing start message for host " +
-            to_string(msg->oid()) + ": " + msg->payload());
+                        to_string(msg->oid()) + ": " + msg->payload());
 
         return;
     }
@@ -333,12 +354,14 @@ void MonitorDriverProtocol::_start_monitor(unique_ptr<monitor_msg_t> msg)
 
     msg_xml.xpath(ts, "/MONITOR_MESSAGES/TIMESTAMP", static_cast<time_t>(0));
 
-    const vector<MonitorDriverMessages> stypes = {
+    const vector<MonitorDriverMessages> stypes =
+    {
         MonitorDriverMessages::MONITOR_VM,
         MonitorDriverMessages::BEACON_HOST,
         MonitorDriverMessages::MONITOR_HOST,
         MonitorDriverMessages::SYSTEM_HOST,
-        MonitorDriverMessages::STATE_VM
+        MonitorDriverMessages::STATE_VM,
+        MonitorDriverMessages::EXEC_VM
     };
 
     for (const auto& it : stypes)
@@ -346,7 +369,7 @@ void MonitorDriverProtocol::_start_monitor(unique_ptr<monitor_msg_t> msg)
         string payload64, payload;
 
         string xpath = "/MONITOR_MESSAGES/" +
-             monitor_msg_t::type_str(it);
+                       monitor_msg_t::type_str(it);
 
         if ( msg_xml.xpath(payload64, xpath.c_str(), "") != 0 )
         {
@@ -384,6 +407,9 @@ void MonitorDriverProtocol::_start_monitor(unique_ptr<monitor_msg_t> msg)
             case MonitorDriverMessages::STATE_VM:
                 _state_vm(move(m));
                 break;
+            case MonitorDriverMessages::EXEC_VM:
+                _exec_vm(move(m));
+                break;
             default:
                 break;
         }
@@ -401,15 +427,15 @@ void MonitorDriverProtocol::_log(unique_ptr<monitor_msg_t> msg)
 
     switch (msg->status()[0])
     {
-            case 'E':
-                log_type = Log::ERROR;
-                break;
-            case 'W':
-                log_type = Log::WARNING;
-                break;
-            case 'D':
-                log_type = Log::DEBUG;
-                break;
+        case 'E':
+            log_type = Log::ERROR;
+            break;
+        case 'W':
+            log_type = Log::WARNING;
+            break;
+        case 'D':
+            log_type = Log::DEBUG;
+            break;
     }
 
     NebulaLog::log("MDP", log_type, msg->payload());

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -17,6 +17,7 @@
 package dynamic
 
 import (
+	"bytes"
 	"encoding/xml"
 	"fmt"
 	"strconv"
@@ -41,10 +42,12 @@ type Pair struct {
 	Value   string `xml:",innerxml"`
 }
 
+type Pairs []Pair
+
 // Vector contains an array of keyvalue pairs
 type Vector struct {
 	XMLName xml.Name
-	Pairs   []Pair
+	Pairs
 }
 
 type TemplateAny struct {
@@ -74,24 +77,47 @@ func (t *Template) String() string {
 
 // String prints a Pair in OpenNebula syntax
 func (p *Pair) String() string {
-	return fmt.Sprintf("%s=\"%s\"", p.XMLName.Local, p.Value)
+
+	if strconv.CanBackquote(p.Value) {
+		return fmt.Sprintf("%s=%s", p.XMLName.Local, strconv.Quote(p.Value))
+	} else {
+		buf := bytes.NewBufferString(p.XMLName.Local)
+		buf.WriteString("=\"")
+		newValue := strings.ReplaceAll(p.Value, `"`, `\"`)
+		newValue = strings.ReplaceAll(newValue, `\`, `\\`)
+		buf.WriteString(newValue)
+		buf.WriteByte('"')
+
+		return buf.String()
+
+	}
 }
 
-func (v *Vector) String() string {
-	s := fmt.Sprintf("%s=[\n", strings.ToUpper(v.XMLName.Local))
+func (v *Pairs) String() string {
+	s := strings.Builder{}
 
 	endToken := ",\n"
-	for i, pair := range v.Pairs {
-		if i == len(v.Pairs)-1 {
+	for i, pair := range *v {
+		if i == len(*v)-1 {
 			endToken = ""
 		}
 
-		s += fmt.Sprintf("    %s%s", pair.String(), endToken)
+		s.WriteString(fmt.Sprintf("    %s%s", pair.String(), endToken))
 
 	}
-	s += " ]"
 
-	return s
+	return s.String()
+}
+
+func (v *Vector) String() string {
+	s := strings.Builder{}
+
+	s.WriteString(fmt.Sprintf("%s=[\n", strings.ToUpper(v.XMLName.Local)))
+
+	s.WriteString(v.Pairs.String())
+	s.WriteString(" ]")
+
+	return s.String()
 }
 
 // GetPair retrieve a pair by it's key
@@ -117,17 +143,17 @@ func (t *Template) GetPairs(key string) []*Pair {
 }
 
 // GetPair retrieve a pair by it's key
-func (v *Vector) GetPairs(key string) []*Pair {
+func (v *Pairs) GetPairs(key string) []*Pair {
 
 	pairs := make([]*Pair, 0, 1)
 
-	for i, _ := range v.Pairs {
+	for i, _ := range *v {
 
-		if v.Pairs[i].XMLName.Local != key {
+		if (*v)[i].XMLName.Local != key {
 			continue
 		}
 
-		pairs = append(pairs, &v.Pairs[i])
+		pairs = append(pairs, &(*v)[i])
 	}
 
 	return pairs
@@ -148,7 +174,7 @@ func (t *Template) GetPair(key string) (*Pair, error) {
 }
 
 // GetPair retrieve a pair by it's key
-func (v *Vector) GetPair(key string) (*Pair, error) {
+func (v *Pairs) GetPair(key string) (*Pair, error) {
 
 	pairs := v.GetPairs(key)
 	switch len(pairs) {
@@ -207,7 +233,7 @@ func (t *Template) GetStr(key string) (string, error) {
 }
 
 // GetStr allow to retrieve the value of a pair
-func (t *Vector) GetStr(key string) (string, error) {
+func (t *Pairs) GetStr(key string) (string, error) {
 	pair, err := t.GetPair(key)
 	if err != nil {
 		return "", err
@@ -229,7 +255,7 @@ func (t *Template) GetStrs(key string) []string {
 }
 
 // GetStrs allow to retrieve a slice of string from pairs with the same key
-func (v *Vector) GetStrs(key string) []string {
+func (v *Pairs) GetStrs(key string) []string {
 
 	pairs := v.GetPairs(key)
 	strs := make([]string, len(pairs))
@@ -255,7 +281,7 @@ func (t *Template) GetInt(key string) (int, error) {
 }
 
 // GetInt returns a pair value as an int
-func (t *Vector) GetInt(key string) (int, error) {
+func (t *Pairs) GetInt(key string) (int, error) {
 
 	pair, err := t.GetPair(key)
 	if err != nil {
@@ -288,7 +314,7 @@ func (t *Template) GetInts(key string) []int {
 }
 
 // GetInts allow to retrieve a slice of int from pairs with the same key
-func (v *Vector) GetInts(key string) []int {
+func (v *Pairs) GetInts(key string) []int {
 
 	pairs := v.GetPairs(key)
 	ints := make([]int, 0, len(pairs))
@@ -320,7 +346,7 @@ func (t *Template) GetFloat(key string) (float64, error) {
 }
 
 // GetFloat returns a pair value as an float
-func (t *Vector) GetFloat(key string) (float64, error) {
+func (t *Pairs) GetFloat(key string) (float64, error) {
 	pair, err := t.GetPair(key)
 	if err != nil {
 		return -1, err
@@ -352,6 +378,13 @@ func NewTemplate() *Template {
 	return &Template{}
 }
 
+// NewTemplate returns a new Template object
+func NewVector(name string) *Vector {
+	return &Vector{
+		XMLName: xml.Name{Local: name},
+	}
+}
+
 // AddVector creates a new vector in the template
 func (t *Template) AddVector(key string) *Vector {
 	vector := &Vector{XMLName: xml.Name{Local: key}}
@@ -370,6 +403,8 @@ func MakePair(key string, v interface{}) (*Pair, error) {
 		val = fmt.Sprintf("%f", v)
 	case int, uint:
 		val = fmt.Sprintf("%d", v)
+	case bool:
+		val = strconv.FormatBool(v)
 	case string:
 		val = v
 	}
@@ -390,14 +425,14 @@ func (t *Template) AddPair(key string, v interface{}) error {
 	return nil
 }
 
-// AddPair adds a new pair to a Template
-func (t *Vector) AddPair(key string, v interface{}) error {
+// AddPair adds a new pair to a Vector
+func (t *Pairs) AddPair(key string, v interface{}) error {
 
 	pair, err := MakePair(key, v)
 	if err != nil {
 		return fmt.Errorf("AddPair: %s", err)
 	}
-	t.Pairs = append(t.Pairs, *pair)
+	(*t) = append((*t), *pair)
 
 	return nil
 }
@@ -420,20 +455,34 @@ func (t *Template) AddPairToVec(vecKey, key string, value interface{}) error {
 
 // Del remove an element from Template objects
 func (t *Template) Del(key string) {
-	for i := 0; i < len(t.Elements); i++ {
+
+	size := len(t.Elements)
+	for i := 0; i < size; {
+
 		if t.Elements[i].Key() != key {
+			i++
 			continue
 		}
+
 		t.Elements = append(t.Elements[:i], t.Elements[i+1:]...)
+		size--
+
 	}
 }
 
 // Del remove a pair from Template
 func (t *Vector) Del(key string) {
-	for i := 0; i < len(t.Pairs); i++ {
-		if t.Pairs[i].XMLName.Local != key {
+
+	size := len(t.Pairs)
+	for i := 0; i < size; {
+
+		if t.Pairs[i].Key() != key {
+			i++
 			continue
 		}
+
 		t.Pairs = append(t.Pairs[:i], t.Pairs[i+1:]...)
+		size--
+
 	}
 }

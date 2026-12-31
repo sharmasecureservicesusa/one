@@ -1,32 +1,33 @@
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
-/*                                                                            */
-/* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
-/* not use this file except in compliance with the License. You may obtain    */
-/* a copy of the License at                                                   */
-/*                                                                            */
-/* http://www.apache.org/licenses/LICENSE-2.0                                 */
-/*                                                                            */
-/* Unless required by applicable law or agreed to in writing, software        */
-/* distributed under the License is distributed on an "AS IS" BASIS,          */
-/* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.   */
-/* See the License for the specific language governing permissions and        */
-/* limitations under the License.                                             */
-/* -------------------------------------------------------------------------- */
+/* ------------------------------------------------------------------------- *
+ * Copyright 2002-2026, OpenNebula Project, OpenNebula Systems               *
+ *                                                                           *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may   *
+ * not use this file except in compliance with the License. You may obtain   *
+ * a copy of the License at                                                  *
+ *                                                                           *
+ * http://www.apache.org/licenses/LICENSE-2.0                                *
+ *                                                                           *
+ * Unless required by applicable law or agreed to in writing, software       *
+ * distributed under the License is distributed on an "AS IS" BASIS,         *
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  *
+ * See the License for the specific language governing permissions and       *
+ * limitations under the License.                                            *
+ * ------------------------------------------------------------------------- */
 
 const {
   from: { resource, postBody, query },
-  httpMethod: { GET, POST, PUT, DELETE }
-} = require('../defaults');
+  httpMethod: { GET, POST, PUT, DELETE },
+} = require('../defaults')
 
-const DATASTORE_ALLOCATE = 'datastore.allocate';
-const DATASTORE_DELETE = 'datastore.delete';
-const DATASTORE_UPDATE = 'datastore.update';
-const DATASTORE_CHMOD = 'datastore.chmod';
-const DATASTORE_CHOWN = 'datastore.chown';
-const DATASTORE_RENAME = 'datastore.rename';
-const DATASTORE_ENABLE = 'datastore.enable';
-const DATASTORE_INFO = 'datastore.info';
-const DATASTORE_POOL_INFO = 'datastorepool.info';
+const DATASTORE_ALLOCATE = 'datastore.allocate'
+const DATASTORE_DELETE = 'datastore.delete'
+const DATASTORE_UPDATE = 'datastore.update'
+const DATASTORE_CHMOD = 'datastore.chmod'
+const DATASTORE_CHOWN = 'datastore.chown'
+const DATASTORE_RENAME = 'datastore.rename'
+const DATASTORE_ENABLE = 'datastore.enable'
+const DATASTORE_INFO = 'datastore.info'
+const DATASTORE_POOL_INFO = 'datastorepool.info'
 
 const Actions = {
   DATASTORE_ALLOCATE,
@@ -37,8 +38,8 @@ const Actions = {
   DATASTORE_RENAME,
   DATASTORE_ENABLE,
   DATASTORE_INFO,
-  DATASTORE_POOL_INFO
-};
+  DATASTORE_POOL_INFO,
+}
 
 module.exports = {
   Actions,
@@ -49,13 +50,13 @@ module.exports = {
       params: {
         template: {
           from: postBody,
-          default: ''
+          default: '',
         },
         cluster: {
           from: postBody,
-          default: -1
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [DATASTORE_DELETE]: {
       // inspected
@@ -63,9 +64,9 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [DATASTORE_UPDATE]: {
       // inspected
@@ -73,17 +74,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         template: {
           from: postBody,
-          default: ''
+          default: '',
         },
         replace: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [DATASTORE_CHMOD]: {
       // inspected
@@ -91,45 +92,45 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
-        user_use: {
+        ownerUse: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        user_manage: {
+        ownerManage: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        user_admin: {
+        ownerAdmin: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        group_use: {
+        groupUse: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        group_manage: {
+        groupManage: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        group_admin: {
+        groupAdmin: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        other_use: {
+        otherUse: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        other_manage: {
+        otherManage: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        other_admin: {
+        otherAdmin: {
           from: postBody,
-          default: -1
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [DATASTORE_CHOWN]: {
       // inspected
@@ -137,17 +138,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         user: {
           from: postBody,
-          default: -1
+          default: -1,
         },
         group: {
           from: postBody,
-          default: -1
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [DATASTORE_RENAME]: {
       // inspected
@@ -155,13 +156,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         name: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [DATASTORE_ENABLE]: {
       // inspected
@@ -169,13 +170,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         enable: {
           from: postBody,
-          default: true
-        }
-      }
+          default: true,
+        },
+      },
     },
     [DATASTORE_INFO]: {
       // inspected
@@ -183,18 +184,23 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         decrypt: {
           from: query,
-          default: false
-        }
-      }
+          default: false,
+        },
+      },
     },
     [DATASTORE_POOL_INFO]: {
       // inspected
       httpMethod: GET,
-      params: {}
-    }
-  }
-};
+      params: {
+        zone: {
+          from: query,
+          default: 0,
+        },
+      },
+    },
+  },
+}

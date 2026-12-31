@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -17,8 +17,9 @@
 #include "VMTemplate.h"
 #include "Nebula.h"
 #include "VirtualMachineManager.h"
-#include "ScheduledAction.h"
 #include "OneDB.h"
+
+#include "ScheduledAction.h"
 
 using namespace std;
 
@@ -33,7 +34,7 @@ VMTemplate::VMTemplate(int id,
                        const string& _gname,
                        int umask,
                        unique_ptr<Template> _template_contents):
-    PoolObjectSQL(id,TEMPLATE,"",_uid,_gid,_uname,_gname,one_db::vm_template_table),
+    PoolObjectSQL(id, TEMPLATE, "", _uid, _gid, _uname, _gname, one_db::vm_template_table),
     regtime(time(0))
 {
     if (_template_contents)
@@ -98,7 +99,7 @@ int VMTemplate::insert_replace(SqlDB *db, bool replace, string& error_str)
     char * sql_name;
     char * sql_xml;
 
-   // Update the Object
+    // Update the Object
 
     sql_name = db->escape_str(name);
 
@@ -188,18 +189,31 @@ int VMTemplate::bootstrap(SqlDB * db)
 
 int VMTemplate::parse_sched_action(string& error_str)
 {
-    SchedActions sactions(obj_template.get());
+    vector<const VectorAttribute*> vas;
 
-    return sactions.parse(error_str, true);
+    if (obj_template->get("SCHED_ACTION", vas) == 0)
+    {
+        return 0;
+    }
+
+    for (const auto& i: vas)
+    {
+        ScheduledAction sa(PoolObjectSQL::VM, 0);
+
+        if ( sa.parse(i, 0, error_str) == -1 )
+        {
+            return -1;
+        }
+    }
+
+    return 0;
 }
 
 /* ------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------ */
 
-int VMTemplate::post_update_template(string& error)
+int VMTemplate::post_update_template(string& error, Template * _old_tmpl)
 {
-    vector<const VectorAttribute *> raw;
-
     int rc = parse_sched_action(error);
 
     if (rc == -1)
@@ -237,16 +251,16 @@ string& VMTemplate::to_xml(string& xml, const Template* tmpl) const
     string          lock_str;
 
     oss << "<VMTEMPLATE>"
-            << "<ID>"       << oid        << "</ID>"
-            << "<UID>"      << uid        << "</UID>"
-            << "<GID>"      << gid        << "</GID>"
-            << "<UNAME>"    << uname      << "</UNAME>"
-            << "<GNAME>"    << gname      << "</GNAME>"
-            << "<NAME>"     << name       << "</NAME>"
-            << lock_db_to_xml(lock_str)
-            << perms_to_xml(perm_str)
-            << "<REGTIME>"  << regtime    << "</REGTIME>"
-            << tmpl->to_xml(template_xml)
+        << "<ID>"       << oid        << "</ID>"
+        << "<UID>"      << uid        << "</UID>"
+        << "<GID>"      << gid        << "</GID>"
+        << "<UNAME>"    << uname      << "</UNAME>"
+        << "<GNAME>"    << gname      << "</GNAME>"
+        << "<NAME>"     << name       << "</NAME>"
+        << lock_db_to_xml(lock_str)
+        << perms_to_xml(perm_str)
+        << "<REGTIME>"  << regtime    << "</REGTIME>"
+        << tmpl->to_xml(template_xml)
         << "</VMTEMPLATE>";
 
     xml = oss.str();

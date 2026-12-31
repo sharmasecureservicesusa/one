@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -17,38 +17,55 @@
 # Holds configuration about sudoers requirements for OpeNebula
 class Sudoers
 
-    NODECMDS = [:NET, :OVS, :LVM, :LXD, :MEM]
+    NODECMDS = [:NET, :NETNS, :OVS, :LVM, :LXC, :MEM, :VGPU, :VTPM, :NFS, :SCSI, :FABRIC,
+                :FS]
 
     attr_accessor :cmds
 
-    def initialize(lib_location)
+    def initialize(lib_location, libexec_location = '/usr/libexec/one')
         # Commands required to be used as root, without password, by oneadmin
         @cmds = {
             :NET => [
-                'ebtables',
                 'iptables',
                 'ip6tables',
                 'ipset',
                 'ip link *',
-                'ip tuntap *',
+                'ip neighbour *',
                 'ip route *',
-                'ip neighbour *'
+                'ip rule *',
+                'ip tuntap *',
+                'nft',
+                "#{libexec_location}/tproxy",
+                'bridge',
+                'devlink',
+                'ethtool'
             ],
-            :LVM    => %w[
-                lvcreate lvremove lvs vgdisplay lvchange lvscan lvextend
+            :NETNS => [
+                'ip netns add *',
+                'ip netns delete *',
+                'ip netns pids *',
+                "#{libexec_location}/ip_netns_exec ip address *",
+                "#{libexec_location}/ip_netns_exec ip link *",
+                "#{libexec_location}/ip_netns_exec ip -j link show *",
+                "#{libexec_location}/ip_netns_exec ip route *",
+                "#{libexec_location}/ip_netns_exec sysctl -w " \
+                'net.ipv4.conf.all.arp_ignore=0 net.ipv4.conf.default.arp_ignore=0'
             ],
-            :OVS    => %w[ovs-ofctl ovs-vsctl],
-            :CEPH   => %w[rbd],
-            :LXD    => %w[
-                /snap/bin/lxc /usr/bin/catfstab mount umount mkdir lsblk losetup
-                kpartx qemu-nbd blkid e2fsck resize2fs xfs_growfs rbd-nbd
-                xfs_admin tune2fs
+            :LVM => [
+                'lvcreate', 'lvremove', 'lvs', 'vgdisplay', 'lvchange', 'lvscan', 'lvextend',
+                'dmsetup'
             ],
+            :OVS => ['ovs-ofctl', 'ovs-vsctl', 'ovs-appctl'],
+            :CEPH => ['rbd'],
             :HA => [
                 'systemctl start opennebula-flow',
                 'systemctl stop opennebula-flow',
                 'systemctl start opennebula-gate',
                 'systemctl stop opennebula-gate',
+                'systemctl start opennebula-form',
+                'systemctl stop opennebula-form',
+                'systemctl start opennebula-ks',
+                'systemctl stop opennebula-ks',
                 'systemctl start opennebula-hem',
                 'systemctl stop opennebula-hem',
                 'systemctl start opennebula-showback.timer',
@@ -57,22 +74,37 @@ class Sudoers
                 'service opennebula-flow stop',
                 'service opennebula-gate start',
                 'service opennebula-gate stop',
+                'service opennebula-form start',
+                'service opennebula-form stop',
+                'service opennebula-ks start',
+                'service opennebula-ks stop',
                 'service opennebula-hem start',
                 'service opennebula-hem stop',
                 'arping',
                 'ip address *'
             ],
-            :MARKET => %W[#{lib_location}/sh/create_container_image.sh
-                          #{lib_location}/sh/create_docker_image.sh  ],
-            :FIRECRACKER => %w[/usr/bin/jailer
-                               /usr/sbin/one-clean-firecracker-domain
-                               /usr/sbin/one-prepare-firecracker-domain],
-            :LXC => %w[
-                mount umount bindfs losetup qemu-nbd lxc-attach lxc-config
-                lxc-create lxc-destroy lxc-info lxc-ls lxc-start lxc-stop
-                lxc-console e2fsck resize2fs xfs_growfs rbd-nbd
+            :LXC => [
+                'mount', 'umount', 'bindfs', 'losetup', 'qemu-nbd', 'lxc-attach', 'lxc-config',
+                'lxc-create', 'lxc-destroy', 'lxc-info', 'lxc-ls', 'lxc-start', 'lxc-stop',
+                'lxc-console', 'e2fsck', 'resize2fs', 'xfs_growfs', 'rbd-nbd', 'lxc-device',
+                'lxc-freeze', 'lxc-unfreeze'
             ],
-            :MEM => ['sysctl vm.drop_caches=3 vm.compact_memory=1']
+            :MARKET => ["#{lib_location}/sh/create_container_image.sh"],
+            :MEM => ['sysctl vm.drop_caches=3 vm.compact_memory=1'],
+            :VGPU => ['sudo', "#{libexec_location}/vgpu"],
+            :VTPM => ['sudo', "#{libexec_location}/vtpm_setup"],
+            :NFS => ['mount', 'umount', '/usr/bin/sed -i -f /proc/self/fd/0 /etc/fstab'],
+            :SCSI => [
+                'blockdev',
+                'multipath',
+                'multipathd',
+                'iscsiadm',
+                'tee',
+                'find',
+                'cat /etc/iscsi/initiatorname.iscsi'
+            ],
+            :FABRIC => ['dmidecode'],
+            :FS => ['mkfs']
         }
     end
 

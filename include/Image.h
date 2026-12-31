@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -21,6 +21,7 @@
 #include "ImageTemplate.h"
 #include "ObjectCollection.h"
 #include "Snapshots.h"
+#include "BackupIncrements.h"
 
 class VirtualMachineDisk;
 
@@ -35,12 +36,14 @@ public:
      */
     enum ImageType
     {
-        OS        = 0, /** < Base OS image */
-        CDROM     = 1, /** < An ISO9660 image */
-        DATABLOCK = 2, /** < User persistent data device */
-        KERNEL    = 3, /** < Kernel files */
-        RAMDISK   = 4, /** < Initrd files */
-        CONTEXT   = 5  /** < Context files */
+        OS         = 0, /** < Base OS image */
+        CDROM      = 1, /** < An ISO9660 image */
+        DATABLOCK  = 2, /** < User persistent data device */
+        KERNEL     = 3, /** < Kernel files */
+        RAMDISK    = 4, /** < Initrd files */
+        CONTEXT    = 5, /** < Context files */
+        BACKUP     = 6, /** < VM Backup reference */
+        FILESYSTEM = 7, /** < Filesystem */
     };
 
     /**
@@ -52,13 +55,15 @@ public:
     {
         switch (ob)
         {
-            case OS:        return "OS" ; break;
-            case CDROM:     return "CDROM" ; break;
-            case DATABLOCK: return "DATABLOCK" ; break;
-            case KERNEL:    return "KERNEL" ; break;
-            case RAMDISK:   return "RAMDISK" ; break;
-            case CONTEXT:   return "CONTEXT" ; break;
-            default:        return "";
+            case OS:         return "OS" ; break;
+            case CDROM:      return "CDROM" ; break;
+            case DATABLOCK:  return "DATABLOCK" ; break;
+            case KERNEL:     return "KERNEL" ; break;
+            case RAMDISK:    return "RAMDISK" ; break;
+            case CONTEXT:    return "CONTEXT" ; break;
+            case BACKUP:     return "BACKUP" ; break;
+            case FILESYSTEM: return "FILESYSTEM" ; break;
+            default:         return "";
         }
     };
 
@@ -85,6 +90,7 @@ public:
         SHEEPDOG       = 7, /** < Sheepdog Block Device */
         SHEEPDOG_CDROM = 8, /** < Sheepdog CDROM Device Device */
         ISCSI          = 9, /** < iSCSI Volume (Devices Datastore) */
+        FILE_SYSTEM    = 10, /** < Filesystem */
         NONE           = 255 /** < No disk type, error situation */
     };
 
@@ -107,6 +113,7 @@ public:
             case SHEEPDOG:       return "SHEEPDOG" ; break;
             case SHEEPDOG_CDROM: return "SHEEPDOG_CDROM" ; break;
             case ISCSI:          return "ISCSI" ; break;
+            case FILE_SYSTEM:    return "FILESYSTEM" ; break;
             default:             return "";
         }
     };
@@ -166,8 +173,6 @@ public:
     // Image Public Methods
     // *************************************************************************
 
-    virtual ~Image() = default;
-
     /**
      * Function to print the Image object into a string in XML format
      *  @param xml the resulting XML string
@@ -210,7 +215,7 @@ public:
      *    @return true if the image is set to persistent, false otherwise
      */
     static bool test_set_persistent(Template * image_template, int uid, int gid,
-            bool is_allocate);
+                                    bool is_allocate);
 
     /**
      *  Returns the source path of the image
@@ -440,6 +445,11 @@ public:
         return static_cast<ImageTemplate*>(obj_template.get())->is_saving();
     }
 
+    void clear_saving()
+    {
+        static_cast<ImageTemplate*>(obj_template.get())->clear_saving();
+    }
+
     /**
      *  Set/Unset an image as persistent
      *    @param persistent true to make an image persistent
@@ -453,8 +463,8 @@ public:
 
         if ((snapshots.size() > 0) && !persis)
         {
-           error_str = "Image has snapshots.";
-           return -1;
+            error_str = "Image has snapshots.";
+            return -1;
         }
 
         switch (state)
@@ -539,6 +549,14 @@ public:
     };
 
     /**
+     * Set modification time to the current time
+     */
+    void update_modification_time()
+    {
+        modtime = time(nullptr);
+    }
+
+    /**
      * Clones this image template including image specific attributes: NAME,
      * TYPE, PATH, FORMAT, SIZE and PERSISTENT
      * @param new_name Value for the NAME attribute
@@ -575,15 +593,17 @@ public:
         snapshots.clear_disk_id();
     };
 
+    /**
+     *  This function reverts the image active snapshot, adjust sizes and quotas
+     *  if needed
+     */
+    void revert_snapshot(int snap_id, Template& ds_quotas);
+
     void delete_snapshot(int snap_id)
     {
         snapshots.delete_snapshot(snap_id);
     };
 
-    void revert_snapshot(int snap_id)
-    {
-        snapshots.active_snapshot(snap_id, true);
-    };
 
     void set_target_snapshot(int snap_id)
     {
@@ -599,6 +619,47 @@ public:
     {
         target_snapshot = -1;
     };
+
+
+    /* ---------------------------------------------------------------------- */
+    /* Incremental backups interface                                          */
+    /* ---------------------------------------------------------------------- */
+    int add_increment(const std::string& source, long long size, Increment::Type type)
+    {
+        int rc = _increments.add_increment(source, size, type);
+
+        if ( rc == -1 )
+        {
+            return -1;
+        }
+
+        size_mb = _increments.total_size();
+
+        return 0;
+    }
+
+    int last_increment_id()
+    {
+        return _increments.last_increment_id();
+    }
+
+    BackupIncrements& increments()
+    {
+        return _increments;
+    }
+
+    /*
+     * Add VM disk ID to list of backed up disks
+     */
+    void add_backup_disk(int id)
+    {
+        _backup_disk_ids.add(id);
+    }
+
+    bool has_backup_disk(int id) const
+    {
+        return _backup_disk_ids.size() > 0 && _backup_disk_ids.contains(id);
+    }
 
 private:
 
@@ -633,6 +694,11 @@ private:
     time_t       regtime;
 
     /**
+     *  Time of last modification
+     */
+    time_t       modtime;
+
+    /**
      *  Path to the image
      */
     std::string       source;
@@ -657,9 +723,9 @@ private:
      */
     long long size_mb;
 
-     /**
-      *  Image state
-      */
+    /**
+     *  Image state
+     */
     ImageState   state;
 
     ImageState   prev_state;
@@ -711,6 +777,14 @@ private:
     Snapshots snapshots;
 
     /**
+     * List of backup increments (only relevant for BACKUP images, of type
+     * incremental)
+     */
+    BackupIncrements _increments;
+
+    ObjectCollection _backup_disk_ids;
+
+    /**
      * ID of the snapshot being processed (if any)
      */
     int target_snapshot;
@@ -727,6 +801,13 @@ private:
      *    @return 0 on success
      */
     int insert_replace(SqlDB *db, bool replace, std::string& error_str);
+
+    /**
+     *  Extracts, validates and restores nonempty MD5 and SHA1 strings.
+     *    @param error Returns the error reason, if any
+     *    @return 0 on success, -1 on invalid checksums
+     */
+    int validate_checksums(std::string& error);
 
     /**
      *  Bootstraps the database table(s) associated to the Image
@@ -771,6 +852,14 @@ protected:
      *    @return 0 on success
      */
     int update(SqlDB *db) override;
+
+    /**
+     *  Validates checksums after replacing or appending the template.
+     *    @param error Returns the error reason, if any
+     *    @param _old_tmpl Previous template
+     *    @return 0 on success, -1 on invalid checksums
+     */
+    int post_update_template(std::string& error, Template *_old_tmpl) override;
 };
 
 #endif /*IMAGE_H_*/

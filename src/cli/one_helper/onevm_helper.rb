@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -13,7 +13,6 @@
 # See the License for the specific language governing permissions and        #
 # limitations under the License.                                             #
 #--------------------------------------------------------------------------- #
-# rubocop:disable Naming/UncommunicativeMethodParamName
 
 if !ONE_LOCATION
     MAD_LOCATION      = '/usr/lib/one/mads'
@@ -27,8 +26,12 @@ VMS_LOCATION = VAR_LOCATION + '/vms'
 
 $LOAD_PATH << MAD_LOCATION
 
-require 'one_helper'
 require 'optparse/time'
+require 'one_helper'
+require 'opennebula/virtual_machine'
+require 'opennebula/virtual_machine_pool'
+require 'opennebula/cluster'
+require 'opennebula/cluster_pool'
 
 # colored strings
 class String
@@ -112,57 +115,6 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
         :description => 'Creates the new VM on hold state instead of pending'
     }
 
-    SCHEDULE = {
-        :name => 'schedule',
-        :large => '--schedule TIME',
-        :description => 'Schedules this action to be executed after' \
-        'the given time. For example: onevm resume 0 --schedule "09/23 14:15"',
-        :format => Time
-    }
-
-    WEEKLY = {
-        :name => 'weekly',
-        :large => '--weekly days',
-        :description => 'Repeats the schedule action the days of the week ' \
-        'specified, it can be a number between 0,6 separated with commas.' \
-        'For example: onevm resume 0 --schedule "09/23 14:15" --weekly 0,2,4',
-        :format => String
-    }
-
-    MONTHLY = {
-        :name => 'monthly',
-        :large => '--monthly days',
-        :description => 'Repeats the schedule action the days of the month ' \
-        'specified, it can be a number between 0,31 separated with commas.' \
-        'For example: onevm resume 0 --schedule "09/23 14:15" --monthly 0,14',
-        :format => String
-    }
-
-    YEARLY = {
-        :name => 'yearly',
-        :large => '--yearly days',
-        :description => 'Repeats the schedule action the days of the year ' \
-        'specified, it can be a number between 0,365 separated with commas.' \
-        'For example: onevm resume 0 --schedule "09/23 14:15" --yearly 30,60',
-        :format => String
-    }
-
-    HOURLY = {
-        :name => 'hourly',
-        :large => '--hourly hour',
-        :description => 'Repeats the schedule action each hours specified,' \
-        'it can be a number between 0,168 separated with commas.' \
-        'For example: onevm resume 0 --schedule "09/23 14:15" --hourly 1,5',
-        :format => Numeric
-    }
-
-    END_TIME = {
-        :name => 'end',
-        :large => '--end number|TIME',
-        :description => '----',
-        :format => String
-    }
-
     ALL_TEMPLATE = {
         :name => 'all',
         :large => '--all',
@@ -182,13 +134,13 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
     }
 
     POFF = {
-        :name => 'poweroff',
+        :name => 'poff',
         :large => '--poff',
         :description => 'Do the migrate by poweringoff the vm'
     }
 
     POFFHARD = {
-        :name => 'poweroff_hard',
+        :name => 'poff-hard',
         :large => '--poff-hard',
         :description => 'Do the migrate by poweringoff hard the vm'
     }
@@ -211,7 +163,16 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
     SEARCH = {
         :name => 'search',
         :large => '--search search',
-        :description => 'query in KEY=VALUE format',
+        :description => 'Use = for substring matching. Use == and != for ' \
+        'case-sensitive equality and inequality on the entire string. ' \
+        'If the attribute is missing, != matches and == does not. ' \
+        'The operators >, <, >= and <= require numeric values. ' \
+        'All operators except = require a path starting with "VM.". ' \
+        'Otherwise, text such as "version>2" searches the whole VM. ' \
+        'Conditions are joined with &: onevm list --search ' \
+        '"VM.NAME=abc&VM.TEMPLATE.CPU>=4". Each [*] condition can match ' \
+        'a different element. With ==, at least one element must equal the ' \
+        'value. With !=, none may equal it, so an empty array also matches.',
         :format => String
     }
 
@@ -252,19 +213,11 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
         end
 
         vm_nics.each do |nic|
-            %w[IP EXTERNAL_IP IP6_GLOBAL IP6_ULA IP6
-               VROUTER_IP VROUTER_IP6_GLOBAL VROUTER_IP6_ULA].each do |attr|
+            ['IP', 'EXTERNAL_IP', 'IP6_GLOBAL', 'IP6_ULA', 'IP6', 'VROUTER_IP',
+             'VROUTER_IP6_GLOBAL', 'VROUTER_IP6_ULA', 'VROUTER_IP6'].each do |attr|
                 if nic.key?(attr)
                     ips.push(nic[attr])
                 end
-            end
-        end
-
-        VirtualMachine::EXTERNAL_IP_ATTRS.each do |attr|
-            external_ip = vm['MONITORING'][attr]
-
-            if !external_ip.nil? && !ips.include?(external_ip)
-                ips.push(external_ip)
             end
         end
 
@@ -296,7 +249,20 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
         vm.info
         ids = vm.retrieve_elements("/VM/SNAPSHOTS/SNAPSHOT[NAME='#{id}']/ID")
 
-        return [-1, "#{id} not found or duplicated"] \
+        return [-1, "Snapshot #{id} not found or duplicated"] \
+                if ids.nil? || ids.size > 1
+
+        [0, ids[0].to_i]
+    end
+
+    def retrieve_nic_id(vm_id, id)
+        return [0, id.to_i] if id =~ /\A\d+\z/
+
+        vm = retrieve_resource(vm_id)
+        vm.info
+        ids = vm.retrieve_elements("/VM/TEMPLATE/NIC[NAME='#{id}']/NIC_ID")
+
+        return [-1, "NIC #{id} not found or duplicated"] \
                 if ids.nil? || ids.size > 1
 
         [0, ids[0].to_i]
@@ -318,7 +284,7 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
             end
         end
 
-        table = CLIHelper::ShowTable.new(config_file, self) do
+        CLIHelper::ShowTable.new(config_file, self) do
             column :ID, 'ONE identifier for Virtual Machine', :size => 6 do |d|
                 d['ID']
             end
@@ -353,6 +319,12 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
                 cpu
             end
 
+            column :VCPU, 'Number of virtual CPUs configured for the VM',
+                   :adjust, :size => 4 do |d|
+                vcpu = d.dig('TEMPLATE', 'VCPU')
+                vcpu.is_a?(String) && !vcpu.empty? ? vcpu : '-'
+            end
+
             column :MEM, 'Memory asigned to the VM', :size => 7 do |d|
                 OpenNebulaHelper.unit_to_str(d['TEMPLATE']['MEMORY'].to_i,
                                              options, 'M')
@@ -362,7 +334,7 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
                    :left, :size => 10 do |d|
                 if d['HISTORY_RECORDS'] && d['HISTORY_RECORDS']['HISTORY']
                     state_str = VirtualMachine::VM_STATE[d['STATE'].to_i]
-                    if %w[ACTIVE SUSPENDED POWEROFF].include? state_str
+                    if ['ACTIVE', 'SUSPENDED', 'POWEROFF'].include? state_str
                         d['HISTORY_RECORDS']['HISTORY']['HOSTNAME']
                     end
                 end
@@ -399,80 +371,27 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
             default :ID, :USER, :GROUP, :NAME, :STAT, :CPU, :MEM, :HOST,
                     :TIME
         end
-
-        table
     end
 
     def schedule_actions(ids, options, action, warning = nil)
         # Verbose by default
         options[:verbose] = true
 
-        perform_actions(
-            ids, options,
-            "#{action} scheduled at #{options[:schedule]}"
-        ) do |vm|
+        message = if options[:schedule].class == Integer
+                      "#{action} scheduled at #{Time.at(options[:schedule])}"
+                  else
+                      "#{action} scheduled after #{options[:schedule]}s from start"
+                  end
 
-            str_periodic = ''
+        tmp_str = OpenNebulaHelper.schedule_action_tmpl(options, action, warning)
 
-            if options.key?(:weekly)
-                str_periodic << ", REPEAT = 0, DAYS = \"#{options[:weekly]}\""
-            elsif options.key?(:monthly)
-                str_periodic << ", REPEAT = 1, DAYS = \"#{options[:monthly]}\""
-            elsif options.key?(:yearly)
-                str_periodic << ", REPEAT = 2, DAYS = \"#{options[:yearly]}\""
-            elsif options.key?(:hourly)
-                str_periodic << ", REPEAT = 3, DAYS = \"#{options[:hourly]}\""
-            end
-
-            if options.key?(:end)
-                begin
-                    end_date = Date.parse(options[:end])
-                    str_periodic << ', END_TYPE = 2, ' \
-                            "END_VALUE = #{end_date.to_time.to_i}"
-                rescue ArgumentError
-                    if options[:end].to_i > 0
-                        str_periodic << ', END_TYPE = 1, ' \
-                            "END_VALUE = #{options[:end].to_i}"
-                    end
-                end
-            elsif str_periodic != ''
-                str_periodic << ', END_TYPE = 0'
-            end
-
-            rc = vm.info
+        perform_actions(ids, options, message) do |vm|
+            rc = vm.sched_action_add(tmp_str)
 
             if OpenNebula.is_error?(rc)
-                puts rc.message
-                exit(-1)
+                STDERR.puts rc.message
+                return -1
             end
-
-            ids = vm.retrieve_elements('USER_TEMPLATE/SCHED_ACTION/ID')
-
-            id = 0
-            if !ids.nil? && !ids.empty?
-                ids.map! {|e| e.to_i }
-                id = ids.max + 1
-            end
-
-            sched = options[:schedule]
-
-            # If the action is set to be executed from VM start to an specific
-            # amount of time later, we should preserve the + symbol
-            if ((sched.is_a? String) && !sched.include?('+')) ||
-                !(sched.is_a? String)
-                sched = sched.to_i
-            end
-
-            tmp_str = vm.user_template_str
-
-            tmp_str << "\nSCHED_ACTION = "
-            tmp_str << "[ID = #{id}, ACTION = #{action}, "
-            tmp_str << "WARNING = #{warning}," if warning
-            tmp_str << "ARGS = \"#{options[:args]}\"," if options[:args]
-            tmp_str << "TIME = #{sched}"
-            tmp_str << str_periodic << ']'
-
-            vm.update(tmp_str)
         end
     end
 
@@ -481,8 +400,9 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
     # @param vm_id     [Integer] Virtual Machine ID
     # @param action_id [Integer] Sched action ID
     # @param file      [String]  File path with update content
-    def update_schedule_action(vm_id, action_id, file)
-        perform_action(vm_id, {}, 'Sched action updated') do |vm|
+    # @param options
+    def update_schedule_action(vm_id, action_id, file, options)
+        perform_action(vm_id, options, 'Sched action updated') do |vm|
             rc = vm.info
 
             if OpenNebula.is_error?(rc)
@@ -490,7 +410,7 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
                 exit(-1)
             end
 
-            xpath = "USER_TEMPLATE/SCHED_ACTION[ID=#{action_id}]"
+            xpath = "TEMPLATE/SCHED_ACTION[ID=#{action_id}]"
 
             unless vm.retrieve_elements(xpath)
                 STDERR.puts "Sched action #{action_id} not found"
@@ -500,6 +420,8 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
             # Get user information
             if file
                 str = File.read(file)
+            elsif !(stdin = OpenNebulaHelper.read_stdin).empty?
+                str = stdin
             else
                 str = OpenNebulaHelper.update_template(vm_id, vm, nil, xpath)
             end
@@ -508,12 +430,11 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
             vm.delete_element(xpath)
 
             # Add the modified sched action
-            tmp_str = vm.user_template_str
-            tmp_str << "\nSCHED_ACTION = ["
+            tmp_str = "\nSCHED_ACTION = ["
             tmp_str << str.split("\n").join(',')
             tmp_str << ']'
 
-            rc = vm.update(tmp_str)
+            rc = vm.sched_action_update(action_id, tmp_str)
 
             if OpenNebula.is_error?(rc)
                 STDERR.puts "Error updating: #{rc.message}"
@@ -605,7 +526,7 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
                 EOF
 
                 ans = ''
-                until %w[n a r q].include?(ans)
+                until ['n', 'a', 'r', 'q'].include?(ans)
                     printf '> '
                     ans = STDIN.gets.strip.downcase
 
@@ -623,7 +544,7 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
 
                         if result == 'SUCCESS'
                             success = true
-                            puts result.to_s
+                            puts result
                         else
                             puts
                             puts "#{result}. Repeat command.".red
@@ -650,9 +571,9 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
     end
 
     def get_migration_type(options)
-        if options[:poweroff]
+        if options[:poff]
             1
-        elsif options[:poweroff_hard]
+        elsif options[:'poff-hard']
             2
         else
             0
@@ -665,8 +586,107 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
     #       - action
     #           - time
     #           - warning
-    def get_charters
+    def charters
         YAML.load_file(self.class.table_conf)[:charters]
+    end
+
+    # SSH into a VM
+    #
+    # @param args    [Array] CLI arguments
+    # @param options [Hash]  CLI parameters
+    def ssh(args, options)
+        perform_action(args[0], options, 'SSH') do |vm|
+            rc = vm.info
+
+            if OpenNebula.is_error?(rc)
+                STDERR.puts rc.message
+                exit(-1)
+            end
+
+            if vm.lcm_state_str != 'RUNNING'
+                STDERR.puts 'VM is not RUNNING, cannot SSH to it'
+                exit(-1)
+            end
+
+            # Get user to login
+            username = vm.retrieve_xmlelements('//TEMPLATE/CONTEXT/USERNAME')[0]
+
+            if !username.nil?
+                login = username.text
+            elsif !args[1].nil?
+                login = args[1]
+            else
+                login = 'root'
+            end
+
+            # Get CMD to run
+            options[:cmd].nil? ? cmd = '' : cmd = options[:cmd]
+
+            # Get NIC to connect
+            nic = ssh_nic(vm, options[:nic_id])
+
+            if nic.nil?
+                STDERR.puts 'No NIC found'
+                exit(-1)
+            end
+
+            # If there is node port
+            if nic['EXTERNAL_PORT_RANGE']
+                ip   = vm.to_hash['VM']['HISTORY_RECORDS']['HISTORY']
+                ip   = [ip].flatten[-1]['HOSTNAME']
+                port = Integer(nic['EXTERNAL_PORT_RANGE'].split(':')[0]) + 21
+            else
+                ip   = nic['IP']
+                port = 22
+            end
+
+            options[:ssh_opts].nil? ? opts = '' : opts = options[:ssh_opts]
+
+            if opts.empty?
+                exec('ssh', "#{login}@#{ip}", '-p', port.to_s, cmd.to_s)
+            else
+                exec('ssh', *opts.split, "#{login}@#{ip}", '-p', port.to_s, cmd.to_s)
+            end
+        end
+
+        $CHILD_STATUS.exitstatus
+    end
+
+    def get_backup_mode(vm_id)
+        vm = retrieve_resource(vm_id)
+
+        if vm.has_elements?('/VM/BACKUPS/BACKUP_CONFIG')
+            vm.template_like_str('BACKUPS/BACKUP_CONFIG/MODE')
+        else
+            nil
+        end
+    end
+
+    def ssh_nic(vm, nic_id)
+        if nic_id
+            nic = vm.retrieve_xmlelements(
+                "//TEMPLATE/NIC[NIC_ID=\"#{nic_id}\"]"
+            )[0]
+            return nic unless nic.nil?
+
+            nic = vm.retrieve_xmlelements(
+                "//TEMPLATE/PCI[TYPE=\"NIC\"][NIC_ID=\"#{nic_id}\"]"
+            )[0]
+        else
+            nic = vm.retrieve_xmlelements('//TEMPLATE/NIC[SSH="YES"]')[0]
+            return nic unless nic.nil?
+
+            nic = vm.retrieve_xmlelements(
+                '//TEMPLATE/PCI[TYPE="NIC"][SSH="YES"]'
+            )[0]
+        end
+
+        return nic unless nic.nil?
+
+        nic = vm.retrieve_xmlelements('//TEMPLATE/NIC[1]')[0]
+        return nic unless nic.nil?
+
+        vm.retrieve_xmlelements('//TEMPLATE/PCI[TYPE="NIC"][NIC_ID>-1]')[0]
     end
 
     private
@@ -685,14 +705,26 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
     end
 
     def format_resource(vm, options = {})
+        max_value = 80
+
         str_h1 = '%-80s'
-        str = '%-20s: %-20s'
+        str    = '%-20s: %s'
+
+        trunc = lambda do |tvalue, max = max_value|
+            return '' unless tvalue
+
+            if tvalue.length > max
+                tvalue[0, max - 3] + '...'
+            else
+                tvalue
+            end
+        end
 
         cluster = nil
 
         vm_hash = vm.to_hash
 
-        if %w[ACTIVE SUSPENDED POWEROFF].include? vm.state_str
+        if ['ACTIVE', 'SUSPENDED', 'POWEROFF'].include? vm.state_str
             cluster_id = vm['/VM/HISTORY_RECORDS/HISTORY[last()]/CID']
         else
             cluster_id = nil
@@ -727,7 +759,7 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
                     OpenNebulaHelper.level_lock_to_str(vm['LOCK/LOCKED']))
         puts format(str, 'RESCHED',
                     OpenNebulaHelper.boolean_to_str(vm['RESCHED']))
-        if %w[ACTIVE SUSPENDED POWEROFF].include? vm.state_str
+        if ['ACTIVE', 'SUSPENDED', 'POWEROFF'].include? vm.state_str
             puts format(str, 'HOST',
                         vm['/VM/HISTORY_RECORDS/HISTORY[last()]/HOSTNAME'])
         end
@@ -744,52 +776,108 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
 
         puts
 
-        CLIHelper.print_header(str_h1 % 'VIRTUAL MACHINE MONITORING', false)
-
         vm_monitoring = vm_hash['VM']['MONITORING']
 
-        # Find out if it is a hybrid VM to avoid showing local IPs
-        is_hybrid = false
-        vm_monitoring.each do |key, _value|
-            if VirtualMachine::EXTERNAL_IP_ATTRS.include? key
-                is_hybrid = true
-            end
-        end
+        unit_lambda  = ->(v) { OpenNebulaHelper.unit_to_str(v.to_i, {}) }
+        unitM_lambda = ->(v) { OpenNebulaHelper.unit_to_str(v.to_i / 1024, {}) }
+        unitG_lambda = ->(v) { OpenNebulaHelper.unit_to_str(v.to_i / 1024, {}, 'G') }
 
-        order_attrs = %w[CPU MEMORY NETTX NETRX]
+        order_attrs = {
+            'CPU'         => nil,
+            'MEMORY'      => unit_lambda,
+            'NETTX'       => unitM_lambda,
+            'NETTX_BW'    => unitM_lambda,
+            'NETRX'       => unitM_lambda,
+            'NETRX_BW'    => unitM_lambda,
+            'DISKRDBYTES' => unit_lambda,
+            'DISKRDBYTES_BW' => unit_lambda,
+            'DISKRDIOPS'  => nil,
+            'DISKRDIOPS_BW'  => nil,
+            'DISKWRBYTES' => unit_lambda,
+            'DISKWRBYTES_BW' => unit_lambda,
+            'DISKWRIOPS_BW'  => nil,
+            'DISKWRIOPS'  => nil,
+            'GPU_COUNT' => nil,
+            'GPU_UTILIZATION' => nil,
+            'GPU_MEMORY_UTILIZATION' => nil,
+            'GPU_MEMORY_FREE' => unitG_lambda,
+            'GPU_POWER_USAGE' => nil
+        }
 
         vm_monitoring_sort = []
-        order_attrs.each do |key|
-            if (val = vm_monitoring.delete(key))
-                vm_monitoring_sort << [key, val]
+        order_attrs.each do |key, format|
+            val = vm_monitoring.delete(key)
+
+            if !val
+                vm_monitoring_sort << { 'NAME'  => key,
+                                        'VALUE' => '-',
+                                        'FORECAST'     => '-',
+                                        'FORECAST_FAR' => '-' }
+                next
             end
+
+            val = format.call(val) if format
+
+            forecast = []
+
+            ["#{key}_FORECAST", "#{key}_FORECAST_FAR"].each do |fk|
+                fv = vm_monitoring.delete(fk)
+                fv = format.call(fv) if format && fv
+
+                fv ||= '-'
+
+                forecast << fv
+            end
+
+            vm_monitoring_sort << { 'NAME'  => key,
+                                    'VALUE' => val,
+                                    'FORECAST'     => forecast[0],
+                                    'FORECAST_FAR' => forecast[1] }
         end
 
-        vm_monitoring_sort.sort_by {|a| a[0] }
+        vm_monitoring_sort.sort_by {|a| a['NAME'] }
 
-        filter_attrs = %w[STATE DISK_SIZE SNAPSHOT_SIZE]
+        tstamp = begin
+            Time.at(Integer(vm_monitoring.delete('TIMESTAMP'))).ctime
+        rescue StandardError
+            '-'
+        end
+
+        CLIHelper.print_header(str_h1 % "VIRTUAL MACHINE MONITORING [#{tstamp}]", false)
+        CLIHelper::ShowTable.new(nil, self) do
+            column :METRIC, '', :left, :size => 20 do |d|
+                d['NAME']
+            end
+
+            column :VALUE, '', :left, :size => 15 do |d|
+                d['VALUE']
+            end
+
+            column :FORECAST, '', :left, :size => 15 do |d|
+                d['FORECAST'] || ''
+            end
+
+            column :FORECAST_FAR, '', :left, :size => 15 do |d|
+                d['FORECAST_FAR'] || ''
+            end
+
+            default :METRIC, :VALUE, :FORECAST, :FORECAST_FAR
+        end.show(vm_monitoring_sort, {})
+
+        puts
+
+        filter_attrs = ['STATE', 'DISK_SIZE', 'SNAPSHOT_SIZE', 'ID', 'TIMESTAMP']
         vm_monitoring.each do |key, val|
-            if !filter_attrs.include?(key)
-                vm_monitoring_sort << [key, val]
-            end
-        end
+            next if filter_attrs.include?(key)
 
-        vm_monitoring_sort.each do |k, v|
-            if k == 'MEMORY'
-                puts format(str, k, OpenNebulaHelper.unit_to_str(v.to_i, {}))
-            elsif k =~ /NET.X/
-                puts format(str, k,
-                            OpenNebulaHelper.unit_to_str(v.to_i / 1024, {}))
-            else
-                puts format(str, k, v)
-            end
+            puts format(str, trunc.call(key, 20), trunc.call(val))
         end
 
         puts
 
         CLIHelper.print_header(str_h1 % 'PERMISSIONS', false)
 
-        %w[OWNER GROUP OTHER].each do |e|
+        ['OWNER', 'GROUP', 'OTHER'].each do |e|
             mask = '---'
             mask[0] = 'u' if vm["PERMISSIONS/#{e}_U"] == '1'
             mask[1] = 'm' if vm["PERMISSIONS/#{e}_M"] == '1'
@@ -804,8 +892,7 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
             vm_disks = [vm_hash['VM']['TEMPLATE']['DISK']].flatten
         end
 
-        if vm.has_elements?('/VM/TEMPLATE/CONTEXT') \
-                && vm['/VM/HISTORY_RECORDS/HISTORY[1]/VM_MAD'] != 'vcenter'
+        if vm.has_elements?('/VM/TEMPLATE/CONTEXT')
             context_disk = vm_hash['VM']['TEMPLATE']['CONTEXT']
 
             context_disk['IMAGE']     = 'CONTEXT'
@@ -830,7 +917,7 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
             puts
             CLIHelper.print_header(str_h1 % 'VM DISKS', false)
             CLIHelper::ShowTable.new(nil, self) do
-                column :ID, '', :size => 3 do |d|
+                column :ID, '', :adjust, :size => 3 do |d|
                     d['DISK_ID']
                 end
 
@@ -842,7 +929,6 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
                     d['TARGET']
                 end
 
-                # rubocop:disable Metrics/LineLength
                 column :IMAGE, '', :left, :size => 35 do |d|
                     d['IMAGE'] || case d['TYPE'].upcase
                                   when 'FS'
@@ -855,7 +941,6 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
 
                                   end
                 end
-                # rubocop:enable Metrics/LineLength
 
                 column :SIZE, '', :left, :size => 9 do |d|
                     if d['SIZE']
@@ -902,9 +987,7 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
             end.show(vm_disks, {})
 
             if !options[:all]
-                while vm.has_elements?('/VM/TEMPLATE/DISK')
-                    vm.delete_element('/VM/TEMPLATE/DISK')
-                end
+                vm.delete_element('/VM/TEMPLATE/DISK') while vm.has_elements?('/VM/TEMPLATE/DISK')
             end
         end
 
@@ -933,26 +1016,9 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
             sg_nics.compact!
         end
 
-        # This variable holds the extra IP's got from monitoring. Right
-        # now it adds GUEST_IP and GUEST_IP_ADDRESSES from vcenter
-        # monitoring. If other variables hold IPs just add them to this
-        # array. Duplicate IPs are not shown.
-        extra_ips = []
-
-        if (val = vm['/VM/MONITORING/GUEST_IP'])
-            extra_ips << val if val && !val.empty?
-        end
-
-        if (val = vm['/VM/MONITORING/GUEST_IP_ADDRESSES'])
-            extra_ips += val.split(',') if val && !val.empty?
-        end
-
-        extra_ips.uniq!
-
-        %w[NIC NIC_ALIAS].each do |type|
+        ['NIC', 'NIC_ALIAS'].each do |type|
             next unless vm.has_elements?("/VM/TEMPLATE/#{type}") ||
-                        vm.has_elements?('/VM/TEMPLATE/PCI[NIC_ID>-1]') ||
-                        !extra_ips.empty?
+                        vm.has_elements?('/VM/TEMPLATE/PCI[NIC_ID>-1]')
 
             puts
             CLIHelper.print_header(
@@ -963,8 +1029,6 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
                             'IP' => '-',
                             'MAC' => '-',
                             'BRIDGE' => '-' }
-
-            shown_ips = []
 
             array_id = 0
             vm_nics = [vm_hash['VM']['TEMPLATE'][type]]
@@ -985,10 +1049,8 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
             vm_nics.each do |nic|
                 next if nic.key?('CLI_DONE')
 
-                %w[EXTERNAL_IP IP6_LINK IP6_ULA IP6_GLOBAL IP6].each do |attr|
+                ['EXTERNAL_IP', 'IP6_LINK', 'IP6_ULA', 'IP6_GLOBAL', 'IP6'].each do |attr|
                     next unless nic.key?(attr)
-
-                    shown_ips << nic[attr]
 
                     ipstr = { 'IP' => nic.delete(attr),
                               'CLI_DONE' => true,
@@ -998,11 +1060,9 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
                     array_id += 1
                 end
 
-                %w[VROUTER_IP VROUTER_IP6_LINK
-                   VROUTER_IP6_ULA VROUTER_IP6_GLOBAL].each do |attr|
+                ['VROUTER_IP', 'VROUTER_IP6_LINK', 'VROUTER_IP6_ULA',
+                 'VROUTER_IP6_GLOBAL', 'VROUTER_IP6'].each do |attr|
                     next unless nic.key?(attr)
-
-                    shown_ips << nic[attr]
 
                     ipstr = { 'IP' => nic.delete(attr) + ' (VRouter)',
                               'CLI_DONE' => true,
@@ -1012,27 +1072,12 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
                     array_id += 1
                 end
 
-                shown_ips << nic['IP'] if nic.key?('IP')
-                shown_ips << nic['EXTERNAL_IP'] if nic.key?('EXTERNAL_IP')
-
                 nic.merge!(nic_default) {|_k, v1, _v2| v1 }
                 array_id += 1
             end
 
-            extra_ips -= shown_ips
-
-            # Add extra IPs to the VM NICS table
-            extra_ips.each do |ip|
-                vm_nics << {
-                    'NIC_ID' => '-',
-                    'IP' => ip,
-                    'NETWORK' => 'Additional IP',
-                    'BRIDGE' => '-'
-                }
-            end
-
             CLIHelper::ShowTable.new(nil, self) do
-                column :ID, '', :size => 3 do |d|
+                column :ID, '', :adjust, :size => 3 do |d|
                     if d['DOUBLE_ENTRY']
                         ''
                     else
@@ -1081,18 +1126,34 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
 
             next if options[:all]
 
-            while vm.has_elements?("/VM/TEMPLATE/#{type}")
-                vm.delete_element("/VM/TEMPLATE/#{type}")
+            vm.delete_element("/VM/TEMPLATE/#{type}") while vm.has_elements?("/VM/TEMPLATE/#{type}")
+        end
+
+        if vm_hash['VM']['TEMPLATE']['NIC']
+            nic = [vm_hash['VM']['TEMPLATE']['NIC']]
+            nic = nic.flatten
+            nic = nic.reject {|v| v['EXTERNAL_PORT_RANGE'].nil? }[0]
+
+            if nic
+                ip   = vm_hash['VM']['HISTORY_RECORDS']['HISTORY']
+                ip   = [ip].flatten[-1]['HOSTNAME']
+                port = Integer(nic['EXTERNAL_PORT_RANGE'].split(':')[0]) + 21
+
+                puts
+                CLIHelper.print_header(str_h1 % 'PORT FORWARD', false)
+
+                puts "[#{nic['EXTERNAL_PORT_RANGE']}]:" \
+                     "[#{nic['INTERNAL_PORT_RANGE'].split('/')[0]}]"
+
+                puts "SSH on #{ip} at port #{port}"
             end
         end
 
         if !options[:all]
-            while vm.has_elements?('/VM/TEMPLATE/NIC')
-                vm.delete_element('/VM/TEMPLATE/NIC')
-            end
+            vm.delete_element('/VM/TEMPLATE/NIC') while vm.has_elements?('/VM/TEMPLATE/NIC')
         end
 
-        if vm.has_elements?('/VM/TEMPLATE/SECURITY_GROUP_RULE') && !is_hybrid
+        if vm.has_elements?('/VM/TEMPLATE/SECURITY_GROUP_RULE')
             puts
             CLIHelper.print_header(str_h1 % 'SECURITY', false)
             puts
@@ -1113,11 +1174,11 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
 
             puts
 
-            # rubocop:disable Metrics/LineLength
+            # rubocop:disable-next Layout/LineLength
             CLIHelper.print_header(str_h1 % 'SECURITY GROUP   TYPE     PROTOCOL NETWORK                       RANGE          ', false)
 
             CLIHelper::ShowTable.new(nil, self) do
-                column :ID, '', :size => 4 do |d|
+                column :ID, '', :adjust, :size => 4 do |d|
                     d['SECURITY_GROUP_ID']
                 end
 
@@ -1140,7 +1201,7 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
                     protocol
                 end
 
-                column :VNET, '', :size => 4 do |d|
+                column :VNET, '', :adjust, :size => 4 do |d|
                     d['NETWORK_ID']
                 end
 
@@ -1166,7 +1227,6 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
             end.show(
                 [vm_hash['VM']['TEMPLATE']['SECURITY_GROUP_RULE']].flatten, {}
             )
-            # rubocop:enable Metrics/LineLength
 
             if !options[:all]
                 while vm.has_elements?('/VM/TEMPLATE/SECURITY_GROUP_RULE')
@@ -1179,23 +1239,7 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
             puts
             CLIHelper.print_header(str_h1 % 'SNAPSHOTS', false)
 
-            CLIHelper::ShowTable.new(nil, self) do
-                column :ID, '', :size => 4 do |d|
-                    d['SNAPSHOT_ID'] unless d.nil?
-                end
-
-                column :TIME, '', :size => 12 do |d|
-                    OpenNebulaHelper.time_to_str(d['TIME'], false) unless d.nil?
-                end
-
-                column :NAME, '', :left, :size => 46 do |d|
-                    d['NAME'] unless d.nil?
-                end
-
-                column :HYPERVISOR_ID, '', :left, :size => 15 do |d|
-                    d['HYPERVISOR_ID'] unless d.nil?
-                end
-            end.show([vm_hash['VM']['TEMPLATE']['SNAPSHOT']].flatten, {})
+            format_template_snapshots(vm)
 
             vm.delete_element('/VM/TEMPLATE/SNAPSHOT')
         end
@@ -1207,104 +1251,19 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
             format_history(vm)
         end
 
-        if vm.has_elements?('/VM/USER_TEMPLATE/SCHED_ACTION')
+        if vm.has_elements?('/VM/TEMPLATE/SCHED_ACTION')
             puts
             CLIHelper.print_header(str_h1 % 'SCHEDULED ACTIONS', false)
 
-            CLIHelper::ShowTable.new(nil, self) do
-                column :ID, '', :adjust => true do |d|
-                    d['ID'] unless d.nil?
-                end
-
-                column :ACTION, '', :adjust => true do |d|
-                    d['ACTION'] unless d.nil?
-                end
-
-                column :ARGS, '', :adjust => true do |d|
-                    d['ARGS'] ? d['ARGS'] : '-'
-                end
-
-                column :SCHEDULED, '', :adjust => true do |d|
-                    OpenNebulaHelper.time_to_str(d['TIME'], false) \
-                        unless d.nil?
-                end
-
-                column :REPEAT, '', :adjust => true do |d|
-                    str_rep = ''
-                    if !d.nil? && d.key?('REPEAT')
-                        if d['REPEAT'] == '0'
-                            str_rep << 'Weekly '
-                        elsif d['REPEAT'] == '1'
-                            str_rep << 'Monthly '
-                        elsif d['REPEAT'] == '2'
-                            str_rep << 'Yearly '
-                        elsif d['REPEAT'] == '3'
-                            str_rep << 'Each ' << d['DAYS'] << ' hours'
-                        end
-                        if d['REPEAT'] != '3'
-                            str_rep << d['DAYS']
-                        end
-                    end
-                    str_rep unless d.nil?
-                end
-
-                column :END, '', :adjust => true do |d|
-                    str_end = ''
-                    if !d.nil? && d.key?('END_TYPE')
-                        if d['END_TYPE'] == '0'
-                            str_end << 'None'
-                        elsif d['END_TYPE'] == '1'
-                            str_end << 'After ' << d['END_VALUE'] << ' times'
-                        elsif d['END_TYPE'] == '2'
-                            str_end << 'On ' << \
-                                OpenNebulaHelper.time_to_str(d['END_VALUE'],
-                                                             false, false,
-                                                             true)
-                        end
-                    end
-                    str_end unless d.nil?
-                end
-
-                column :DONE, '', :adjust => true do |d|
-                    OpenNebulaHelper.time_to_str(d['DONE'], false) \
-                        unless d.nil?
-                end
-
-                column :MESSAGE, '', :size => 35 do |d|
-                    d['MESSAGE'] ? d['MESSAGE'] : '-'
-                end
-
-                column :CHARTER, '', :left, :adjust, :size => 15 do |d|
-                    t1 = Time.now
-                    t2 = Time.at(vm['STIME'].to_i + d['TIME'].to_i)
-
-                    days    = ((t2 - t1) / (24 * 3600)).round(2)
-                    hours   = ((t2 - t1) / 3600).round(2)
-                    minutes = ((t2 - t1) / 60).round(2)
-
-                    if days > 1
-                        show = "In #{days} days"
-                    elsif days < 1 && hours > 1
-                        show = "In #{hours} hours"
-                    elsif minutes > 0
-                        show = "In #{minutes} minutes"
-                    else
-                        show = 'Already done'
-                    end
-
-                    if (t1 - vm['STIME'].to_i).to_i > d['WARNING'].to_i
-                        "#{show} *"
-                    else
-                        show
-                    end
-                end
-            end.show([vm_hash['VM']['USER_TEMPLATE']['SCHED_ACTION']].flatten,
-                     {})
+            table = OpenNebulaHelper.scheduled_action_table(self)
+            table.show([vm_hash['VM']['TEMPLATE']['SCHED_ACTION']].flatten, {})
         end
 
         if !options[:all]
-            vm.delete_element('/VM/USER_TEMPLATE/SCHED_ACTION')
+            vm.delete_element('/VM/TEMPLATE/SCHED_ACTION')
         end
+
+        print_backups(vm, vm_hash)
 
         if vm.has_elements?('/VM/USER_TEMPLATE')
             puts
@@ -1339,12 +1298,28 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
         puts vm.template_str
     end
 
+    def print_backups(vm, vm_hash)
+        if vm.has_elements?('/VM/BACKUPS/BACKUP_CONFIG')
+            puts
+            CLIHelper.print_header(format('%-80s', 'BACKUP CONFIGURATION'), false)
+            puts vm.template_like_str('BACKUPS/BACKUP_CONFIG')
+        end
+
+        return unless vm.has_elements?('/VM/BACKUPS/BACKUP_IDS')
+
+        puts
+        CLIHelper.print_header(format('%-80s', 'VM BACKUPS'), false)
+
+        ids = [vm_hash['VM']['BACKUPS']['BACKUP_IDS']['ID']].flatten
+
+        puts format('IMAGE IDS: %s', ids.join(','))
+    end
+
     def print_numa_nodes(numa_nodes)
         puts
         CLIHelper.print_header('NUMA NODES', false)
         puts
 
-        # rubocop:disable Metrics/LineLength
         table = CLIHelper::ShowTable.new(nil, self) do
             column :ID, 'Node ID', :size => 4, :left => false do |d|
                 d['NODE_ID']
@@ -1364,7 +1339,6 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
 
             default :ID, :CPUS_IDS, :MEMORY, :TOTAL_CPUS
         end
-        # rubocop:enable Metrics/LineLength
 
         table.show(numa_nodes)
     end
@@ -1395,12 +1369,12 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
 
     def format_history(vm)
         table = CLIHelper::ShowTable.new(nil, self) do
-            column :SEQ, 'Sequence number', :size => 3 do |d|
+            column :SEQ, 'Sequence number', :adjust, :size => 3 do |d|
                 d['SEQ']
             end
 
             column :UID, 'UID of the user that performed the action',
-                   :left, :size => 4 do |d|
+                   :left, :adjust, :size => 4 do |d|
                 if d['UID'] != '-1'
                     d['UID']
                 else
@@ -1425,7 +1399,7 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
                 VirtualMachine.get_history_action d['ACTION']
             end
 
-            column :DS, 'System Datastore', :size => 4 do |d|
+            column :DS, 'System Datastore', :adjust, :size => 4 do |d|
                 d['DS_ID']
             end
 
@@ -1466,6 +1440,8 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
         table.show(history)
     end
 
+    public
+
     def format_snapshots(vm)
         table = CLIHelper::ShowTable.new(nil, self) do
             column :AC, 'Is active', :left, :size => 2 do |d|
@@ -1475,11 +1451,11 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
                     ''
                 end
             end
-            column :ID, 'Snapshot ID', :size => 3 do |d|
+            column :ID, 'Snapshot ID', :adjust, :size => 3 do |d|
                 d['ID']
             end
 
-            column :DISK, 'Disk ID', :size => 4 do |d|
+            column :DISK, 'Disk ID', :adjust, :size => 4 do |d|
                 d['DISK_ID']
             end
 
@@ -1535,7 +1511,7 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
         vm_snapshots.each do |disk|
             disk_id = disk['DISK_ID']
 
-            sshots = [disk['SNAPSHOT']].flatten
+            sshots = [disk['SNAPSHOT'] || []].flatten
             sshots.each do |snapshot|
                 data = snapshot.merge('DISK_ID' => disk_id)
                 snapshots << data
@@ -1554,6 +1530,26 @@ class OneVMHelper < OpenNebulaHelper::OneHelper
         table.show(snapshots)
     end
 
-end
+    def format_template_snapshots(vm)
+        table = CLIHelper::ShowTable.new(nil, self) do
+            column :ID, '', :adjust, :size => 4 do |d|
+                d['SNAPSHOT_ID'] unless d.nil?
+            end
 
-# rubocop:enable Naming/UncommunicativeMethodParamName
+            column :TIME, '', :size => 12 do |d|
+                OpenNebulaHelper.time_to_str(d['TIME'], false) unless d.nil?
+            end
+
+            column :NAME, '', :left, :size => 46 do |d|
+                d['NAME'] unless d.nil?
+            end
+
+            column :HYPERVISOR_ID, '', :left, :size => 15 do |d|
+                d['HYPERVISOR_ID'] unless d.nil?
+            end
+        end
+        vm_hash = vm.to_hash
+        table.show([vm_hash['VM']['TEMPLATE']['SNAPSHOT']].flatten, {})
+    end
+
+end

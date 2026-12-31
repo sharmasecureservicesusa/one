@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -30,17 +30,13 @@ else
     REMOTES_LOCATION  = ONE_LOCATION + '/var/remotes/'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 
+require 'HostSyncManager'
 require 'OpenNebulaDriver'
 require 'getoptlong'
 require 'zlib'
@@ -65,6 +61,8 @@ class InformationManagerDriver < OpenNebulaDriver
         # register actions
         register_action(:START_MONITOR, method('start_monitor'))
         register_action(:STOP_MONITOR, method('stop_monitor'))
+
+        @sync_manager = HostSyncManager.new
     end
 
     def start_monitor(_not_used, _hostid, _timestamp, zaction64)
@@ -73,21 +71,29 @@ class InformationManagerDriver < OpenNebulaDriver
         return if rc == -1
 
         if !action_is_local?(:START_MONITOR)
-            rc = update_remotes(:START_MONITOR, input[:host_id],
-                                input[:hostname])
+            rc = @sync_manager.update_remotes(input[:hostname],
+                                              log_method(input[:host_id]))
 
-            return if rc == -1
+            if rc != 0
+                line = Zlib::Deflate.deflate('Could not update remotes', Zlib::BEST_COMPRESSION)
+                line = Base64.strict_encode64(line)
+                send_message(:START_MONITOR,
+                             RESULT[:failure],
+                             input[:host_id],
+                             line)
+                return
+            end
         end
 
-        result, info = do_action(input[:im_mad],
+        do_action(input[:im_mad],
                   input[:host_id],
                   input[:hostname],
                   :START_MONITOR,
                   :stdin       => input[:stdin],
                   :script_name => 'run_monitord_client',
-                  :respond     => false)
-
-        write_respond(:START_MONITOR, result, input[:host_id], info)
+                  :respond     => true,
+                  :zip         => true,
+                  :base64      => true)
     end
 
     def stop_monitor(_not_used, _hostid, _timestamp, zaction64)
@@ -95,15 +101,15 @@ class InformationManagerDriver < OpenNebulaDriver
 
         return if rc == -1
 
-        result, info = do_action(input[:im_mad],
+        do_action(input[:im_mad],
                   input[:host_id],
                   input[:hostname],
                   :STOP_MONITOR,
                   :script_name => 'stop_monitord_client',
                   :stdin       => input[:stdin],
-                  :respond     => false)
-
-        write_respond(:STOP_MONITOR, result, input[:host_id], info)
+                  :respond     => true,
+                  :zip         => true,
+                  :base64      => true)
     end
 
     private
@@ -125,105 +131,38 @@ class InformationManagerDriver < OpenNebulaDriver
 
         config_xml.add_element(hid_elem)
 
-        [0, {:im_mad   => im_mad,
-             :host_id  => host_id,
-             :hostname => hostname,
-             :stdin    => config_xml.to_s}]
-
+        [0, { :im_mad   => im_mad,
+              :host_id  => host_id,
+              :hostname => hostname,
+              :stdin    => config_xml.to_s }]
     rescue StandardError => e
-        write_respond(msg_type,
-                      RESULT[:failure],
-                      host_id,
-                      e.message)
+        line = Zlib::Deflate.deflate(e.message, Zlib::BEST_COMPRESSION)
+        line = Base64.strict_encode64(line)
+        send_message(msg_type,
+                     RESULT[:failure],
+                     host_id,
+                     line)
 
         [-1, {}]
     end
 
-    def update_remotes(action, hostid, hostname)
-        # Recreate dir for remote scripts
-        mkdir_cmd = "mkdir -p #{@remote_scripts_base_path}"
-
-        cmd = SSHCommand.run(mkdir_cmd, hostname, log_method(hostid))
-
-        if cmd.code != 0
-            write_respond(action,
-                          RESULT[:failure],
-                          hostid,
-                          'Could not update remotes')
-            return -1
-        end
-
-        # Use SCP to sync:
-        #sync_cmd = "scp -r #{@local_scripts_base_path}/* " \
-        #    "#{hostname}:#{@remote_scripts_base_path}"
-
-        # Use rsync to sync:
-        sync_cmd = "rsync -Laz --delete #{@local_scripts_base_path}/" \
-                   " #{hostname}:#{@remote_scripts_base_path}/"
-
-        cmd = LocalCommand.run(sync_cmd, log_method(hostid))
-
-        if cmd.code != 0
-            write_respond(action,
-                          RESULT[:failure],
-                          hostid,
-                          'Could not update remotes')
-            return -1
-        end
-
-        0
-    end
-
     # Sends a log message to ONE. The +message+ can be multiline, it will
     # be automatically splitted by lines.
-    def log(id, message, not_used=true)
-        in_error = false
-        msg      = message.strip
-        severity = 'I'
-
-        msg.each_line do |line|
-            l = line.strip
-
-            if l == 'ERROR MESSAGE --8<------'
-                in_error = true
-                next
-            elsif l == 'ERROR MESSAGE ------>8--'
-                in_error = false
-                next
-            else
-                m = line.match(/^(ERROR|DEBUG|INFO):(.*)$/)
-
-                if in_error
-                    severity = 'E'
-                elsif m
-                    line = m[2]
-
-                    case m[1]
-                    when 'ERROR'
-                        severity = 'E'
-                    when 'DEBUG'
-                        severity = 'D'
-                    when 'INFO'
-                        severity = 'I'
-                    else
-                        severity = 'I'
-                    end
-                end
-            end
-
-            write_respond('LOG', severity, id, line.strip)
-        end
-    end
-
-    def write_respond(action="-", result=RESULT[:failure], id="-", info="-")
-        info = Zlib::Deflate.deflate(info, Zlib::BEST_COMPRESSION)
-        info = Base64.strict_encode64(info)
-
-        @stdout_mutex.synchronize {
-            STDOUT.puts "#{action} #{result} #{id} #{Time.now.to_i} #{info}"
-            STDOUT.flush
+    def log_method(num, _options = {})
+        lambda {|message, all = true|
+            log(num, message, all, :compress => true, :encode => true)
         }
     end
+
+    # rubocop:disable Metrics/ParameterLists
+    def send_message(action = '-', result = RESULT[:failure], id = '-', info = '-')
+        @send_mutex.synchronize do
+            STDOUT.puts "#{action} #{result} #{id} #{Time.now.to_i} #{info}"
+            STDOUT.flush
+        end
+    end
+    # rubocop:enable Metrics/ParameterLists
+
 end
 
 # Information Manager main program

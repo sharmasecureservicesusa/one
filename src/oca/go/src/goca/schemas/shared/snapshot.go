@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -33,6 +33,7 @@ type Snapshot struct {
 type DiskSnapshot struct {
 	AllowOrphans string     `xml:"ALLOW_ORPHANS"`
 	CurrentBase  int        `xml:"CURRENT_BASE"`
+	DiskID       int        `xml:"DISK_ID"`
 	NextSnapshot int        `xml:"NEXT_SNAPSHOT"`
 	Snapshots    []Snapshot `xml:"SNAPSHOT"`
 }

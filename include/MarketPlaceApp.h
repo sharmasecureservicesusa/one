@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -126,8 +126,6 @@ public:
      *    @return the MarketPlaceType
      */
     static Type str_to_type(std::string& str_type);
-
-    virtual ~MarketPlaceApp() = default;
 
     /**
      * Function to print the MarketPlaceApp object into a string in XML format
@@ -408,7 +406,7 @@ private:
      *    @param error string describing the error if any
      *    @return 0 on success
      */
-    int post_update_template(std::string& error) override;
+    int post_update_template(std::string& error, Template *_old_tmpl) override;
 
     /**
      *  Factory method for marketplace app templates

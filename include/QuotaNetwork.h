@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -30,13 +30,12 @@
  *
  *   0 = unlimited, default if missing
  */
-class QuotaNetwork :  public Quota
+class QuotaNetwork : public Quota
 {
 public:
-    QuotaNetwork(bool is_default): Quota("NETWORK_QUOTA", "NETWORK", NET_METRICS,
-        NUM_NET_METRICS, is_default) {};
-
-    virtual ~QuotaNetwork(){};
+    QuotaNetwork(bool is_default)
+        : Quota("NETWORK_QUOTA", "NETWORK", NET_METRICS, is_default)
+    {}
 
     /**
      *  Check if the resource allocation will exceed the quota limits. If not
@@ -46,7 +45,7 @@ public:
      *    @param error string
      *    @return true if the operation can be performed
      */
-    bool check(Template* tmpl, Quotas& default_quotas, std::string& err)
+    bool check(Template* tmpl, Quotas& default_quotas, std::string& err) override
     {
         return check(PoolObjectSQL::VM, tmpl, default_quotas, err);
     }
@@ -56,7 +55,7 @@ public:
      *  the object type to accounto for FLOATING IP addresses or not
      *    @param tmpl template for the resource
      */
-    void del(Template* tmpl)
+    void del(Template* tmpl) override
     {
         del(PoolObjectSQL::VM, tmpl);
     }
@@ -72,12 +71,10 @@ protected:
      *    @return 0 on success, -1 if not found
      */
     int get_default_quota(const std::string& id,
-                        Quotas& default_quotas,
-                        VectorAttribute **va);
+                          Quotas& default_quotas,
+                          VectorAttribute **va) override;
 
-    static const char * NET_METRICS[];
-
-    static const int NUM_NET_METRICS;
+    static const std::vector<std::string> NET_METRICS;
 
 private:
     /**
@@ -97,7 +94,7 @@ private:
      *    @return true if the operation can be performed
      */
     bool check(PoolObjectSQL::ObjectType otype, Template* tmpl,
-            Quotas& default_quotas, std::string& error);
+               Quotas& default_quotas, std::string& error);
 
     /**
      *  Decrement usage counters when freeing a lease. This method considers
@@ -116,18 +113,16 @@ private:
 class QuotaNetworkVirtualRouter: public QuotaDecorator
 {
 public:
-    QuotaNetworkVirtualRouter(QuotaNetwork *qn):QuotaDecorator(qn){};
+    QuotaNetworkVirtualRouter(QuotaNetwork *qn):QuotaDecorator(qn) {};
 
-    virtual ~QuotaNetworkVirtualRouter(){};
-
-    bool check(Template* tmpl, Quotas& default_quotas, std::string& err)
+    bool check(Template* tmpl, Quotas& default_quotas, std::string& err) override
     {
         QuotaNetwork * qn = static_cast<QuotaNetwork *>(quota);
 
         return qn->check(PoolObjectSQL::VROUTER, tmpl, default_quotas, err);
     }
 
-    void del(Template* tmpl)
+    void del(Template* tmpl) override
     {
         QuotaNetwork * qn = static_cast<QuotaNetwork *>(quota);
 

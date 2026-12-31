@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -163,8 +163,18 @@ int RaftReplicaThread::replicate()
         return -1;
     }
 
-    if ( raftm->xmlrpc_replicate_log(follower_id, &lr, success, follower_term,
-                error) != 0 )
+    NebulaLog::dddebug("RCM", [&](std::ostream& log)
+    {
+        log << "Sending heartbeat update [leader="
+            << Nebula::instance().get_server_id()
+            << ", follower=" << follower_id
+            << ", leader_term=" << term
+            << ", index=" << lr.index
+            << ", term=" << lr.term << ']';
+    });
+
+    if ( raftm->rpc_replicate_log(follower_id, &lr, success, follower_term,
+                                  error) != 0 )
     {
         std::ostringstream oss;
 
@@ -223,7 +233,7 @@ int FedReplicaThread::replicate()
 
     uint64_t last;
 
-    int rc = frm->xmlrpc_replicate_log(follower_id, success, last, error);
+    int rc = frm->rpc_replicate_log(follower_id, success, last, error);
 
     if ( rc == -1 )
     {
@@ -265,27 +275,37 @@ int HeartBeatThread::replicate()
 {
     int rc;
 
-	bool success;
+    bool success;
 
-	std::string error;
+    std::string error;
 
-	unsigned int fterm;
+    unsigned int fterm;
     unsigned int term  = raftm->get_term();
 
-	LogDBRecord lr;
+    LogDBRecord lr;
 
-	lr.index = 0;
-	lr.prev_index = 0;
+    lr.index = 0;
+    lr.prev_index = 0;
 
-	lr.term = 0;
-	lr.prev_term = 0;
+    lr.term = 0;
+    lr.prev_term = 0;
 
-	lr.sql = "";
+    lr.sql = "";
 
-	lr.timestamp = 0;
+    lr.timestamp = 0;
     lr.fed_index = UINT64_MAX;
 
-    rc = raftm->xmlrpc_replicate_log(follower_id, &lr, success, fterm, error);
+    NebulaLog::dddebug("RCM", [&](std::ostream& log)
+    {
+        log << "Sending heartbeat update [leader="
+            << Nebula::instance().get_server_id()
+            << ", follower=" << follower_id
+            << ", leader_term=" << term
+            << ", index=" << lr.index
+            << ", term=" << lr.term << ']';
+    });
+
+    rc = raftm->rpc_replicate_log(follower_id, &lr, success, fterm, error);
 
     if ( rc == -1 )
     {
@@ -325,4 +345,3 @@ int HeartBeatThread::replicate()
 
     return 0;
 }
-

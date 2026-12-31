@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -15,6 +15,25 @@
 # See the License for the specific language governing permissions and        #
 # limitations under the License.                                             #
 #--------------------------------------------------------------------------- #
+
+ONE_LOCATION = ENV['ONE_LOCATION'] unless defined?(ONE_LOCATION)
+
+if !ONE_LOCATION
+    LIB_LOCATION      ||= '/usr/lib/one'
+    RUBY_LIB_LOCATION ||= '/usr/lib/one/ruby'
+    GEMS_LOCATION     ||= '/usr/share/one/gems'
+else
+    LIB_LOCATION      ||= ONE_LOCATION + '/lib'
+    RUBY_LIB_LOCATION ||= ONE_LOCATION + '/lib/ruby'
+    GEMS_LOCATION     ||= ONE_LOCATION + '/share/gems'
+end
+
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
+
+$LOAD_PATH << RUBY_LIB_LOCATION
+
 require 'rexml/document'
 require 'fileutils'
 require 'open3'
@@ -24,7 +43,7 @@ def xml_elem(xml, xpath)
     rexml = REXML::Document.new(xml).root
     rexml.elements[xpath].text.to_s
 rescue StandardError
-    nil
+    ''
 end
 
 ds_loc = xml_elem(STDIN.read, 'DATASTORE_LOCATION')
@@ -69,7 +88,7 @@ datastores.each do |ds|
                             "/VM/TEMPLATE/DISK[DISK_ID=#{disk_id}]/" <<
                             'RECOVERY_SNAPSHOT_FREQ')
 
-            rs_script = '/var/tmp/one/tm/ssh/recovery_snap_create_live'
+            rs_script = '/var/lib/one-remotes/tm/ssh/recovery_snap_create_live'
             next if freq.empty? || replica.empty? || !File.exist?(rs_script)
 
             o, _e, s = Open3.capture3("#{rs_script} #{vm_id} " <<

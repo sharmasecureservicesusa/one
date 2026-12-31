@@ -1,11 +1,12 @@
 /var/log/one/oneflow.log {
-    delaycompress
     dateext
     dateformat -%Y%m%d-%s
-    compress
     weekly
     rotate 52
     missingok
     notifempty
     copytruncate
+    compress
+    compressoptions -9
+    delaycompress
 }

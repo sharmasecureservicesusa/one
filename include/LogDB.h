@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -29,9 +29,9 @@
 class LogDBRecord : public Callbackable
 {
 public:
-   /**
-    *  Index for this log entry (and previous)
-    */
+    /**
+     *  Index for this log entry (and previous)
+     */
     uint64_t index;
 
     uint64_t prev_index;
@@ -83,9 +83,12 @@ class LogDB : public SqlDB
 {
 public:
     LogDB(SqlDB * _db, bool solo, bool cache, uint64_t log_retention,
-            uint64_t limit_purge);
+          uint64_t limit_purge);
 
-    virtual ~LogDB();
+    LogDB(const LogDB&) = delete;
+    LogDB& operator=(const LogDB&) = delete;
+
+    ~LogDB() override;
 
     // -------------------------------------------------------------------------
     // Interface to access Log records
@@ -126,8 +129,8 @@ public:
      *    @return 0 on sucess, -1 on failure
      */
     int insert_log_record(uint64_t index, unsigned int term,
-            std::ostringstream& sql, time_t timestamp, uint64_t fed_index,
-            bool replace);
+                          const std::ostringstream& sql, time_t timestamp, uint64_t fed_index,
+                          bool replace);
 
     /**
      *  Replicate a log record on followers. It will also replicate any missing
@@ -146,19 +149,19 @@ public:
      *    @param raft attributes in XML format
      *    @return 0 on success
      */
-    int update_raft_state(std::string name, std::string& raft_xml);
+    int update_raft_state(const std::string& name, const std::string& raft_xml);
 
     /**
      *  Returns the raft state attributes as stored in the log
      *    @param raft_xml attributes in xml
      *    @return 0 on success
      */
-    int get_raft_state(std::string name, std::string &raft_xml);
+    int get_raft_state(const std::string& name, std::string &raft_xml);
 
     /**
      *  Purge log records. Delete old records applied to database upto the
      *  LOG_RETENTION configuration variable.
-     *    @return number of records deleted from DB
+     *    @return number of records deleted from DB, -1 on failure
      */
     int purge_log();
 
@@ -169,12 +172,12 @@ public:
      *  This function replicates the DB changes on followers before updating
      *  the DB state
      */
-    int exec_wr(std::ostringstream& cmd)
+    int exec_wr(std::ostringstream& cmd) override
     {
         return _exec_wr(cmd, UINT64_MAX);
     }
 
-    int exec_wr(std::ostringstream& cmd, Callbackable* obj)
+    int exec_wr(std::ostringstream& cmd, Callbackable* obj) override
     {
         return exec_wr(cmd);
     }
@@ -189,32 +192,32 @@ public:
         return _exec_wr(cmd, index);
     }
 
-    int exec_local_wr(std::ostringstream& cmd)
+    int exec_local_wr(std::ostringstream& cmd) override
     {
         return db->exec_local_wr(cmd);
     }
 
-    int exec_rd(std::ostringstream& cmd, Callbackable* obj)
+    int exec_rd(std::ostringstream& cmd, Callbackable* obj) override
     {
         return db->exec_rd(cmd, obj);
     }
 
-    char * escape_str(const std::string& str) const
+    char * escape_str(const std::string& str) const override
     {
         return db->escape_str(str);
     }
 
-    void free_str(char * str) const
+    void free_str(char * str) const override
     {
         db->free_str(str);
     }
 
-    bool supports(SqlDB::SqlFeature ft) const
+    bool supports(SqlDB::SqlFeature ft) const override
     {
         return db->supports(ft);
     }
 
-    std::string limit_string(int start_id, int end_id) const
+    std::string limit_string(int start_id, int end_id) const override
     {
         return db->limit_string(start_id, end_id);
     }
@@ -264,13 +267,13 @@ public:
      *
      *  @return pointer to the non-federated logDB
      */
-    virtual SqlDB * get_local_db()
+    SqlDB * get_local_db() override
     {
         return this;
     }
 
 protected:
-    int exec_ext(std::ostringstream& cmd, Callbackable *obj, bool quiet)
+    int exec_ext(std::ostringstream& cmd, Callbackable *obj, bool quiet) override
     {
         return SqlDB::INTERNAL;
     };
@@ -382,8 +385,8 @@ private:
      *
      *    @return -1 on failure, index of the inserted record on success
      */
-    uint64_t insert_log_record(unsigned int term, std::ostringstream& sql,
-            time_t timestamp, uint64_t fed_index);
+    uint64_t insert_log_record(unsigned int term, const std::ostringstream& sql,
+                               time_t timestamp, uint64_t fed_index);
 };
 
 // -----------------------------------------------------------------------------
@@ -393,33 +396,31 @@ private:
 class FedLogDB: public SqlDB
 {
 public:
-    FedLogDB(LogDB *db):_logdb(db){};
+    FedLogDB(LogDB *db):_logdb(db) {};
 
-    virtual ~FedLogDB(){};
+    int exec_wr(std::ostringstream& cmd) override;
 
-    int exec_wr(std::ostringstream& cmd);
-
-    int exec_local_wr(std::ostringstream& cmd)
+    int exec_local_wr(std::ostringstream& cmd) override
     {
         return _logdb->exec_local_wr(cmd);
     }
 
-    int exec_rd(std::ostringstream& cmd, Callbackable* obj)
+    int exec_rd(std::ostringstream& cmd, Callbackable* obj) override
     {
         return _logdb->exec_rd(cmd, obj);
     }
 
-    char * escape_str(const std::string& str) const
+    char * escape_str(const std::string& str) const override
     {
         return _logdb->escape_str(str);
     }
 
-    void free_str(char * str) const
+    void free_str(char * str) const override
     {
         _logdb->free_str(str);
     }
 
-    bool supports(SqlDB::SqlFeature ft) const
+    bool supports(SqlDB::SqlFeature ft) const override
     {
         return _logdb->supports(ft);
     }
@@ -431,13 +432,13 @@ public:
      *
      *  @return pointer to the non-federated logDB
      */
-    virtual SqlDB * get_local_db()
+    SqlDB * get_local_db() override
     {
         return _logdb->get_local_db();
     }
 
 protected:
-    int exec_ext(std::ostringstream& cmd, Callbackable *obj, bool quiet)
+    int exec_ext(std::ostringstream& cmd, Callbackable *obj, bool quiet) override
     {
         return SqlDB::INTERNAL;
     };

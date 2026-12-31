@@ -1,6 +1,5 @@
-# rubocop:disable Naming/FileName
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -37,20 +36,48 @@ ONEFLOW_AUTH       = VAR_LOCATION + '/.one/oneflow_auth'
 ONEFLOW_LOG        = LOG_LOCATION + '/oneflow.log'
 CONFIGURATION_FILE = ETC_LOCATION + '/oneflow-server.conf'
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 $LOAD_PATH << RUBY_LIB_LOCATION + '/cloud'
 $LOAD_PATH << LIB_LOCATION + '/oneflow/lib'
 
 require 'rubygems'
+require 'ffi-rzmq'
+# Prevent crashes during Ruby shutdown caused by GC finalizer ordering:
+#
+#   1) SIGSEGV: FFI::DynamicLibrary's C-level destructor calls dlclose() on
+#      libzmq, unmapping its code while ZMQ I/O threads still execute it.
+#      On Ruby 3.4+, FFI objects are frozen (Ractor-safety), so
+#      ObjectSpace.undefine_finalizer raises FrozenError — cannot suppress.
+#      Fix: pin libzmq via Fiddle.dlopen with close disabled, adding a dlopen
+#      refcount that is never decremented (leaked; OS reclaims on exit).
+#
+#   2) Deadlock: ZMQ::Context finalizer calls zmq_ctx_term which blocks if
+#      sockets are still open (GC order is undefined).
+#      Fix: suppress the ZMQ::Context finalizer (not frozen, works on all Rubies).
+at_exit do
+    # Suppress ZMQ::Context finalizer to prevent zmq_ctx_term deadlock.
+    ObjectSpace.each_object(ZMQ::Context) do |c|
+        ObjectSpace.undefine_finalizer(c) rescue nil
+    end
+
+    # Pin libzmq in memory to prevent SIGSEGV from dlclose.
+    begin
+        require 'fiddle'
+        zmq_handle = Fiddle.dlopen('libzmq.so.5')
+        zmq_handle.disable_close
+    rescue StandardError
+        # Fallback for systems without Fiddle or different soname;
+        # works on Ruby < 3.4 where FFI objects are not frozen.
+        ObjectSpace.each_object(FFI::DynamicLibrary) do |lib|
+            ObjectSpace.undefine_finalizer(lib) rescue nil
+        end
+    end
+end
+
 require 'sinatra'
 require 'yaml'
 
@@ -59,11 +86,13 @@ require 'CloudServer'
 
 require 'models'
 require 'log'
+require 'syslog/logger'
 
 require 'LifeCycleManager'
 require 'EventManager'
 
 DEFAULT_VM_NAME_TEMPLATE = '$ROLE_NAME_$VM_NUMBER_(service_$SERVICE_ID)'
+DEFAULT_VR_NAME_TEMPLATE = '$ROLE_NAME(service_$SERVICE_ID)'
 
 ##############################################################################
 # Configuration
@@ -76,27 +105,43 @@ rescue StandardError => e
     exit 1
 end
 
-conf[:debug_level]         ||= 2
+if conf[:log]
+    conf[:debug_level] = conf[:log][:level] || 2
+else
+    conf[:debug_level] ||= 2
+end
+
 conf[:autoscaler_interval] ||= 90
 conf[:default_cooldown]    ||= 300
 conf[:shutdown_action]     ||= 'terminate'
 conf[:action_number]       ||= 1
 conf[:action_period]       ||= 60
 conf[:vm_name_template]    ||= DEFAULT_VM_NAME_TEMPLATE
+conf[:vr_name_template]    ||= DEFAULT_VR_NAME_TEMPLATE
 conf[:wait_timeout]        ||= 30
 conf[:concurrency]         ||= 10
-conf[:auth]                = 'opennebula'
+conf[:auth]                  = 'opennebula'
 conf[:page_size]           ||= 10
+conf[:retries]             ||= 5
 
 set :bind, conf[:host]
 set :port, conf[:port]
+set :host_authorization, { :permitted_hosts => [] }
 set :config, conf
 
-# rubocop:disable Style/MixinUsage
-include CloudLogger
-# rubocop:enable Style/MixinUsage
+set :dump_errors, true
+set :raise_errors, false
+set :show_exceptions, false
 
-logger = enable_logging ONEFLOW_LOG, conf[:debug_level].to_i
+include CloudLogger
+
+if conf[:log] && conf[:log][:system] == 'syslog'
+    logger   = Syslog::Logger.new('oneflow')
+    Log.type = 'syslog'
+else
+    logger   = enable_logging ONEFLOW_LOG, conf[:debug_level].to_i
+    Log.type = 'file'
+end
 
 use Rack::Session::Pool, :key => 'oneflow'
 
@@ -127,12 +172,24 @@ before do
     auth = Rack::Auth::Basic::Request.new(request.env)
 
     if auth.provided? && auth.basic?
-        username, password = auth.credentials
+        @username = cloud_auth.auth(request.env)
 
-        @client = OpenNebula::Client.new("#{username}:#{password}",
-                                         conf[:one_xmlrpc])
+        error 401, 'Invalid credentials' if @username.nil?
     else
         error 401, 'A username and password must be provided'
+    end
+end
+
+##############################################################################
+# Error handling
+##############################################################################
+
+error 500 do
+    if env['sinatra.error']
+        e = env['sinatra.error']
+        msg_error = { :message => 'Internal server error', :reason => e.message }
+        msg_error[:backtrace] = e.backtrace.join('\n') if settings.config[:log][:level] == 3
+        internal_error(msg_error.to_json, 500)
     end
 end
 
@@ -141,6 +198,8 @@ end
 # @param error_msg  [String]  Error message
 # @param error_code [Integer] Http error code
 def internal_error(error_msg, error_code)
+    Log.error LOG_COMP, "Error code #{error_code}: #{error_msg}"
+
     status error_code
     body error_msg
 end
@@ -163,6 +222,26 @@ def one_error_to_http(error)
     end
 end
 
+# Check if the user_inputs and their respective values are correct
+#
+# @param user_inputs        [Hash] User inputs of the service/role
+# @param user_inputs_values [Hash] User inputs values to check
+def check_user_inptus(user_inputs, user_inputs_values)
+    return if user_inputs.nil? || user_inputs.empty?
+
+    if user_inputs_values.nil?
+        raise 'The Service template specifies User Inputs but no values have been found'
+    end
+
+    if !user_inputs.is_a?(Hash) || !user_inputs_values.is_a?(Hash)
+        raise 'Wrong User Inputs or User Inputs Values format'
+    end
+
+    return if (user_inputs.keys - user_inputs_values.keys).empty?
+
+    raise 'Verify that every User Input have its corresponding value defined'
+end
+
 ##############################################################################
 # Defaults
 ##############################################################################
@@ -171,6 +250,7 @@ Role.init_default_cooldown(conf[:default_cooldown])
 Role.init_default_shutdown(conf[:shutdown_action])
 Role.init_force_deletion(conf[:force_deletion])
 Role.init_default_vm_name_template(conf[:vm_name_template])
+Role.init_default_vr_name_template(conf[:vr_name_template])
 
 ServiceTemplate.init_default_vn_name_template(conf[:vn_name_template])
 
@@ -187,7 +267,7 @@ GENERAL_EC    = 500 # general error
 ##############################################################################
 
 # TODO: make thread number configurable?
-lcm = ServiceLCM.new(@client, conf[:concurrency], cloud_auth)
+lcm = ServiceLCM.new(conf[:concurrency], cloud_auth, conf[:retries])
 
 ##############################################################################
 # Service
@@ -195,7 +275,8 @@ lcm = ServiceLCM.new(@client, conf[:concurrency], cloud_auth)
 
 get '/service' do
     # Read-only object
-    service_pool = OpenNebula::ServicePool.new(nil, @client)
+    service_pool = OpenNebula::ServicePool.new(nil,
+                                               cloud_auth.client(@username))
 
     rc = service_pool.info
     if OpenNebula.is_error?(rc)
@@ -208,7 +289,7 @@ get '/service' do
 end
 
 get '/service/:id' do
-    service = Service.new_with_id(params[:id], @client)
+    service = Service.new_with_id(params[:id], cloud_auth.client(@username))
 
     rc = service.info
     if OpenNebula.is_error?(rc)
@@ -222,7 +303,8 @@ end
 
 delete '/service/:id' do
     # Read-only object
-    service = OpenNebula::Service.new_with_id(params[:id], @client)
+    service = OpenNebula::Service.new_with_id(params[:id],
+                                              cloud_auth.client(@username))
 
     rc = service.info
     if OpenNebula.is_error?(rc)
@@ -230,7 +312,51 @@ delete '/service/:id' do
     end
 
     # Starts service undeploying async
-    rc = lcm.undeploy_action(@client, service.id)
+    rc = lcm.undeploy_action(@username, service.id)
+
+    if OpenNebula.is_error?(rc)
+        return internal_error(rc.message, one_error_to_http(rc.errno))
+    end
+
+    status 204
+end
+
+# Delete a scheduled action ID from its VM in the service.
+#
+# @param id       [Integer] Service ID
+# @param sched_id [Integer] SCHED_ACTION ID
+delete '/service/:id/sched_action/:sched_id' do
+    unless params[:sched_id].match?(/\A\d+\z/)
+        return internal_error('Sched action ID must be an integer number',
+                              VALIDATION_EC)
+    end
+
+    rc = lcm.service_sched_action_delete(@username,
+                                         params[:id],
+                                         params[:sched_id])
+
+    if OpenNebula.is_error?(rc)
+        return internal_error(rc.message, one_error_to_http(rc.errno))
+    end
+
+    status 204
+end
+
+# Delete a scheduled action ID from its VM in the service role.
+#
+# @param id        [Integer] Service ID
+# @param role_name [String]  Role name
+# @param sched_id  [Integer] SCHED_ACTION ID
+delete '/service/:id/role/:role_name/sched_action/:sched_id' do
+    unless params[:sched_id].match?(/\A\d+\z/)
+        return internal_error('Sched action ID must be an integer number',
+                              VALIDATION_EC)
+    end
+
+    rc = lcm.sched_action_delete(@username,
+                                 params[:id],
+                                 params[:role_name],
+                                 params[:sched_id])
 
     if OpenNebula.is_error?(rc)
         return internal_error(rc.message, one_error_to_http(rc.errno))
@@ -246,16 +372,16 @@ post '/service/:id/action' do
     case action['perform']
     when 'recover'
         if opts && opts['delete']
-            rc = lcm.recover_action(@client, params[:id], true)
+            rc = lcm.recover_action(@username, params[:id], true)
         else
-            rc = lcm.recover_action(@client, params[:id])
+            rc = lcm.recover_action(@username, params[:id])
         end
     when 'chown'
         if opts && opts['owner_id']
             u_id = opts['owner_id'].to_i
             g_id = (opts['group_id'] || -1).to_i
 
-            rc = lcm.chown_action(@client, params[:id], u_id, g_id)
+            rc = lcm.chown_action(@username, params[:id], u_id, g_id)
         else
             rc = OpenNebula::Error.new("Action #{action['perform']}: " \
                                        'You have to specify a UID')
@@ -264,31 +390,34 @@ post '/service/:id/action' do
         if opts && opts['group_id']
             g_id = opts['group_id'].to_i
 
-            rc = lcm.chown_action(@client, params[:id], -1, g_id)
+            rc = lcm.chown_action(@username, params[:id], -1, g_id)
         else
             rc = OpenNebula::Error.new("Action #{action['perform']}: " \
                                        'You have to specify a GID')
         end
     when 'chmod'
         if opts && opts['octet']
-            rc = lcm.chmod_action(@client, params[:id], opts['octet'])
+            rc = lcm.chmod_action(@username, params[:id], opts['octet'])
         else
             rc = OpenNebula::Error.new("Action #{action['perform']}: " \
                                        'You have to specify an OCTET')
         end
     when 'rename'
         if opts && opts['name']
-            rc = lcm.rename_action(@client, params[:id], opts['name'])
+            rc = lcm.rename_action(@username, params[:id], opts['name'])
         else
             rc = OpenNebula::Error.new("Action #{action['perform']}: " \
                                        'You have to specify a name')
         end
+    when 'release'
+        rc = lcm.release_action(@username, params[:id])
+
     when *Role::SCHEDULE_ACTIONS
         # Use defaults only if one of the options is supplied
         opts['period'] ||= conf[:action_period]
         opts['number'] ||= conf[:action_number]
 
-        rc = lcm.service_sched_action(@client,
+        rc = lcm.service_sched_action(@username,
                                       params[:id],
                                       action['perform'],
                                       opts['period'],
@@ -309,18 +438,39 @@ end
 
 put '/service/:id' do
     new_template = request.body.read
+    append       = nil
 
     begin
         # Check that the JSON is valid
         json_template = JSON.parse(new_template)
 
+        # ----------------------------------------------------------------------
+        # Manage append
+        #
+        #   To avoid changing the way the API request is performed, to check if
+        #   manage is present, we check that the JSON contains especific keys:
+        #
+        #       - template: with template to use to update
+        #       - append: true (or present) to append the template
+        # ----------------------------------------------------------------------
+        if json_template.key?('append')
+            unless json_template.key?('template')
+                return internal_error('Missing template to append',
+                                      VALIDATION_EC)
+            end
+
+            append        = json_template['append']
+            new_template  = json_template['template']
+            json_template = JSON.parse(new_template)
+        end
+
         # Check the schema of the new template
-        ServiceTemplate.validate(json_template)
+        ServiceTemplate.validate(json_template) unless append
     rescue Validator::ParseException, JSON::ParserError => e
         return internal_error(e.message, VALIDATION_EC)
     end
 
-    rc = lcm.service_update(@client, params[:id], new_template)
+    rc = lcm.service_update(@username, params[:id], new_template, append)
 
     if OpenNebula.is_error?(rc)
         return internal_error(rc.message, one_error_to_http(rc.errno))
@@ -361,7 +511,7 @@ post '/service/:id/role/:role_name/action' do
     opts['period'] ||= conf[:action_period]
     opts['number'] ||= conf[:action_number]
 
-    rc = lcm.sched_action(@client,
+    rc = lcm.sched_action(@username,
                           params[:id],
                           params[:role_name],
                           action['perform'],
@@ -379,11 +529,44 @@ end
 post '/service/:id/scale' do
     call_body = JSON.parse(request.body.read)
 
-    rc = lcm.scale_action(@client,
+    rc = lcm.scale_action(@username,
                           params[:id],
                           call_body['role_name'],
                           call_body['cardinality'].to_i,
                           call_body['force'])
+
+    if OpenNebula.is_error?(rc)
+        return internal_error(rc.message, one_error_to_http(rc.errno))
+    end
+
+    status 204
+end
+
+post '/service/:id/role_action' do
+    action = JSON.parse(request.body.read)['action']
+    opts   = action['params']
+
+    case action['perform']
+    when 'add_role'
+        begin
+            # Check that the JSON is valid
+            # Use directly if already parsed
+            json_template = opts['role'].is_a?(Hash) ? opts['role'] : JSON.parse(opts['role'])
+
+            # Check the schema of the new template
+            ServiceTemplate.validate_role(json_template)
+        rescue Validator::ParseException, JSON::ParserError => e
+            return internal_error(e.message, VALIDATION_EC)
+        end
+
+        rc = lcm.add_role_action(@username, params[:id], json_template)
+    when 'remove_role'
+        rc = lcm.remove_role_action(@username, params[:id], opts['role'])
+    else
+        rc = OpenNebula::Error.new(
+            "Action #{action['perform']} not supported"
+        )
+    end
 
     if OpenNebula.is_error?(rc)
         return internal_error(rc.message, one_error_to_http(rc.errno))
@@ -397,7 +580,8 @@ end
 ##############################################################################
 
 post '/service_pool/purge_done' do
-    service_pool = OpenNebula::ServicePool.new(nil, @client)
+    service_pool = OpenNebula::ServicePool.new(nil,
+                                               cloud_auth.client(@username))
     rc           = service_pool.info
 
     if OpenNebula.is_error?(rc)
@@ -408,6 +592,7 @@ post '/service_pool/purge_done' do
         service_pool.each_page(conf[:page_size]) do |service|
             next unless service.state == Service::STATE['DONE']
 
+            # TODO: What if token expires in the middle?
             service.delete
         end
     end
@@ -420,8 +605,10 @@ end
 ##############################################################################
 
 get '/service_template' do
-    s_template_pool = OpenNebula::ServiceTemplatePool
-                      .new(@client, OpenNebula::Pool::INFO_ALL)
+    s_template_pool = OpenNebula::ServiceTemplatePool.new(
+        cloud_auth.client(@username),
+        OpenNebula::Pool::INFO_ALL
+    )
 
     rc = s_template_pool.info
     if OpenNebula.is_error?(rc)
@@ -434,8 +621,10 @@ get '/service_template' do
 end
 
 get '/service_template/:id' do
-    service_template = OpenNebula::ServiceTemplate.new_with_id(params[:id],
-                                                               @client)
+    service_template = OpenNebula::ServiceTemplate.new_with_id(
+        params[:id],
+        cloud_auth.client(@username)
+    )
 
     rc = service_template.info
     if OpenNebula.is_error?(rc)
@@ -448,9 +637,15 @@ get '/service_template/:id' do
 end
 
 delete '/service_template/:id' do
-    delete_type      = JSON.parse(request.body.read)['delete_type']
-    service_template = OpenNebula::ServiceTemplate.new_with_id(params[:id],
-                                                               @client)
+    service_template = OpenNebula::ServiceTemplate.new_with_id(
+        params[:id],
+        cloud_auth.client(@username)
+    )
+    begin
+        delete_type = JSON.parse(request.body.read)['delete_type']
+    rescue StandardError
+        delete_type = 'none'
+    end
 
     rc = service_template.delete(delete_type)
 
@@ -462,8 +657,11 @@ delete '/service_template/:id' do
 end
 
 put '/service_template/:id' do
-    service_template = OpenNebula::ServiceTemplate.new_with_id(params[:id],
-                                                               @client)
+    service_template = OpenNebula::ServiceTemplate.new_with_id(
+        params[:id],
+        cloud_auth.client(@username)
+    )
+
     rc = nil
 
     begin
@@ -490,7 +688,8 @@ end
 
 post '/service_template' do
     xml        = OpenNebula::ServiceTemplate.build_xml
-    s_template = OpenNebula::ServiceTemplate.new(xml, @client)
+    s_template = OpenNebula::ServiceTemplate.new(xml,
+                                                 cloud_auth.client(@username))
 
     begin
         rc = s_template.allocate(request.body.read)
@@ -511,13 +710,15 @@ post '/service_template' do
 end
 
 post '/service_template/:id/action' do
-    service_template = OpenNebula::ServiceTemplate.new_with_id(params[:id],
-                                                               @client)
+    service_template = OpenNebula::ServiceTemplate.new_with_id(
+        params[:id],
+        cloud_auth.client(@username)
+    )
+
     action = JSON.parse(request.body.read)['action']
     opts   = action['params']
     opts   = {} if opts.nil?
 
-    # rubocop:disable Style/ConditionalAssignment
     case action['perform']
     when 'instantiate'
         rc = service_template.info
@@ -526,39 +727,65 @@ post '/service_template/:id/action' do
             return internal_error(rc.message, one_error_to_http(rc.errno))
         end
 
-        merge_template = opts['merge_template']
+        merge_template = opts['merge_template'] || {}
         service_json   = JSON.parse(service_template.to_json)
 
-        # Check custom_attrs
-        body         = service_json['DOCUMENT']['TEMPLATE']['BODY']
-        custom_attrs = body['custom_attrs']
+        body = service_json['DOCUMENT']['TEMPLATE']['BODY']
 
-        if merge_template
-            custom_attrs_values = merge_template['custom_attrs_values']
-        end
+        begin
+            # Compability mode v<7.0
+            if merge_template.key?('custom_attrs_values')
+                merge_template['user_inputs_values'] = merge_template.delete('custom_attrs_values')
+            end
 
-        if custom_attrs && !(custom_attrs.is_a? Hash)
-            return internal_error('Wrong custom_attrs format',
-                                  VALIDATION_EC)
-        end
+            # Check service user_inputs and values
+            user_inputs        = body['user_inputs']
+            user_inputs_values = merge_template['user_inputs_values']
 
-        if custom_attrs_values && !(custom_attrs_values.is_a? Hash)
-            return internal_error('Wrong custom_attrs_values format',
-                                  VALIDATION_EC)
-        end
+            check_user_inptus(user_inputs, user_inputs_values)
 
-        if custom_attrs && !custom_attrs.empty? && !custom_attrs_values
-            return internal_error('No custom_attrs_values found',
-                                  VALIDATION_EC)
-        end
+            body['roles'].each do |role|
+                # Check that the JSON template_contents is valid for each role
+                template_contents = role.fetch('template_contents', {})
 
-        if custom_attrs &&
-           !custom_attrs.empty? &&
-           custom_attrs_values &&
-           !(custom_attrs.keys - custom_attrs_values.keys).empty?
-            return internal_error('Every custom_attrs key must have its ' \
-                                  'value defined at custom_attrs_value',
-                                  VALIDATION_EC)
+                unless template_contents.is_a?(Hash)
+                    raise 'Error validating template_contents object for the' \
+                          "role #{role['name']}. The object must be a valid hash."
+                end
+
+                # Check that user inputs for each role are correct if they exist
+                next if role['user_inputs'].nil?
+
+                roles_merge_template = merge_template['roles']
+
+                # merge_template must have 'role' key if role has user inputs
+                if roles_merge_template.nil?
+                    raise 'The Service template specifies user inputs for the role ' \
+                          "#{role['name']} but no values have been found"
+                end
+
+                if !roles_merge_template.is_a?(Array) || roles_merge_template.empty?
+                    raise 'The role user inputs are empty or do not have a valid format'
+                end
+
+                # Select role from merge_template by role name
+                merge_role = roles_merge_template.find {|item| item['name'] == role['name'] }
+
+                next unless merge_role
+
+                # Compability mode v<7.0
+                if merge_role.key?('custom_attrs_values')
+                    merge_role['user_inputs_values'] = merge_role.delete('custom_attrs_values')
+                end
+
+                # Check role user_inputs and values
+                role_user_inputs        = role['user_inputs']
+                role_user_inputs_values = merge_role['user_inputs_values']
+
+                check_user_inptus(role_user_inputs, role_user_inputs_values)
+            end
+        rescue StandardError => e
+            return internal_error(e.message, VALIDATION_EC)
         end
 
         # Check networks
@@ -633,7 +860,7 @@ post '/service_template/:id/action' do
             return internal_error(service.message, GENERAL_EC)
         else
             # Starts service deployment async
-            rc = lcm.deploy_action(@client, service.id)
+            rc = lcm.deploy_nets_action(@username, service.id)
 
             if OpenNebula.is_error?(rc)
                 return internal_error(rc.message, one_error_to_http(rc.errno))
@@ -648,7 +875,7 @@ post '/service_template/:id/action' do
         if opts && opts['owner_id']
             args = []
             args << opts['owner_id'].to_i
-            args << (opts['group_id'].to_i || -1)
+            args << (opts['group_id'].to_i || -1) # rubocop:disable Lint/UselessOr
 
             status 204
             service_template.chown(*args)
@@ -706,9 +933,12 @@ post '/service_template/:id/action' do
             return internal_error(rc.message, GENERAL_EC)
         end
 
-        new_stemplate = OpenNebula::ServiceTemplate.new_with_id(rc, @client)
+        new_stemplate = OpenNebula::ServiceTemplate.new_with_id(
+            rc,
+            cloud_auth.client(@username)
+        )
 
-        rc            = new_stemplate.info
+        rc = new_stemplate.info
 
         if OpenNebula.is_error?(rc)
             return internal_error(rc.message, GENERAL_EC)
@@ -719,10 +949,8 @@ post '/service_template/:id/action' do
     else
         OpenNebula::Error.new("Action #{action['perform']} not supported")
     end
-    # rubocop:enable Style/ConditionalAssignment
 
     if OpenNebula.is_error?(rc)
         return internal_error(rc.message, one_error_to_http(rc.errno))
     end
 end
-# rubocop:enable Naming/FileName

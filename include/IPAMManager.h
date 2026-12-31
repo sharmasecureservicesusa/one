@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -22,7 +22,6 @@
 #include "ProtocolMessages.h"
 #include "DriverManager.h"
 #include "Listener.h"
-#include "NebulaLog.h"
 
 //Forward definitions
 class IPAMRequest;
@@ -33,18 +32,16 @@ class VectorAttribute;
 
 class IPAMManager :
     public DriverManager<Driver<ipam_msg_t>>,
-    public Listener
+                                          public Listener
 {
 public:
 
-    IPAMManager(time_t timer, const std::string mad_location)
+    IPAMManager(time_t timer, const std::string& mad_location)
         : DriverManager(mad_location)
         , Listener("IPAM Manager")
-        , timer_thread(timer, [this](){timer_action();})
+        , timer_thread(timer, [this]() {timer_action();})
     {
     }
-
-    ~IPAMManager() = default;
 
     /**
      *  This functions starts the associated listener thread, and creates a
@@ -85,6 +82,16 @@ public:
      */
     void trigger_free_address(IPAMRequest& ir);
 
+    /**
+     * Call vnet_create action
+     */
+    void trigger_vnet_create(int vnid, const std::string& xml64);
+
+    /**
+     * Call vnet_create action
+     */
+    void trigger_vnet_delete(int vnid, const std::string& xml64);
+
 private:
     /**
      *  Timer action async execution
@@ -110,10 +117,20 @@ private:
 
     /**
      *  This function initializes a request to call the IPAM driver
+     *    @param type Message type
      *    @param ir the IPAM request
-     *    @return pointer to the IPAM driver to use, 0 on failure
      */
     void send_request(IPAMManagerMessages type, IPAMRequest& ir);
+
+    /**
+     *  This function send an action message to IPAM driver
+     *    @param type Message type
+     *    @param oid Object ID
+     *    @param xml Object xml data
+     */
+    void send_message(IPAMManagerMessages type,
+                      int oid,
+                      const std::string& xml);
 
     // -------------------------------------------------------------------------
     // Protocol implementation, procesing messages from driver
@@ -127,6 +144,10 @@ private:
      *
      */
     void _notify_request(std::unique_ptr<ipam_msg_t> msg);
+
+    static void _vnet_create(std::unique_ptr<ipam_msg_t> msg);
+
+    static void _vnet_delete(std::unique_ptr<ipam_msg_t> msg);
 
     /**
      *

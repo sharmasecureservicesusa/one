@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -28,181 +28,190 @@ else
     GEMS_LOCATION     = ONE_LOCATION + '/share/gems'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+require 'load_opennebula_paths'
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 $LOAD_PATH << RUBY_LIB_LOCATION + '/cli'
-$LOAD_PATH << LIB_LOCATION      + '/oneprovision/lib'
-$LOAD_PATH << LIB_LOCATION      + '/oneflow/lib'
+
+USER_AGENT = 'CLI'
 
 require 'command_parser'
-
 require 'one_helper'
-require 'one_helper/onegroup_helper'
+require 'opennebula/oneform_client'
+
 require 'one_helper/oneprovider_helper'
 
-require 'oneprovision'
-
 CommandParser::CmdParser.new(ARGV) do
-    usage '`oneprovider` <command> [<file>] [<args>] [<options>]'
+    FORMAT = [OpenNebulaHelper::JSON, OpenNebulaHelper::YAML]
+
+    usage '`oneprovider` <command> [<args>] [<options>]'
     version OpenNebulaHelper::ONE_VERSION
+
+    set :option, OneForm::Client::DEFAULT_OPTIONS
+    set :option, CommandParser::VERSION
+    set :option, CommandParser::HELP
+
+    SENSITIVE = {
+        :name => 'sensitive',
+        :short => '-s',
+        :large => '--sensitive',
+        :description => 'Include sensitive values information in the output',
+        :default => false
+    }
+
+    ENABLED = {
+        :name => 'enabled',
+        :short => '-e',
+        :large => '--enabled',
+        :description => 'Show only enabled providers',
+        :default => false
+    }
 
     helper = OneProviderHelper.new
 
-    before_proc do
-        helper.set_client(options)
-    end
-
-    PLAIN = {
-        :name => 'plain',
-        :large => '--plain',
-        :description => 'Update plain information'
-    }
-
-    ########################################################################
-    # Global options
-    ########################################################################
-
-    cmd_options = CommandParser::OPTIONS - [CommandParser::VERBOSE]
-    set :option, cmd_options + OpenNebulaHelper::CLIENT_OPTIONS
-
-    ########################################################################
+    ############################################################################
     # Formatters for arguments
-    ########################################################################
-
-    set :format, :providerid, OneProviderHelper.to_id_desc do |arg|
-        helper.to_id(arg)
-    end
-
-    set :format, :providerid_list, OneProviderHelper.list_to_id_desc do |arg|
-        helper.list_to_id(arg)
-    end
-
-    set :format, :groupid, OneGroupHelper.to_id_desc do |arg|
-        h = OneGroupHelper.new
-        h.set_client(options)
-        h.to_id(arg)
+    ############################################################################
+    set :format, :groupid, OpenNebulaHelper.rname_to_id_desc('GROUP') do |arg|
+        OpenNebulaHelper.rname_to_id(arg, 'GROUP')
     end
 
     set :format, :userid, OpenNebulaHelper.rname_to_id_desc('USER') do |arg|
         OpenNebulaHelper.rname_to_id(arg, 'USER')
     end
 
-    ########################################################################
-    # Commands
-    ########################################################################
-
-    create_desc = <<-EOT.unindent
-        Allocate a new provider. Configuration file must be written in YAML.
-
-        $ cat packet.yaml
-        name: 'packet_custom'
-        provider: 'packet'
-        connection:
-            packet_token:   "Packet token"
-            packet_project: "Packet project"
-            facility:       "Packet facility"
-
-        $ cat ec2.yaml
-        name: 'aws_custom',
-        provider: 'aws'
-        connection:
-            ec2_access:        "AWS access key"
-            ec2_secret:        "AWS secret key"
-            region_name:       "AWS region name""
-    EOT
-
-    command :create, create_desc, :template do
-        rc = helper.create(args[0])
-
-        if OpenNebula.is_error?(rc)
-            STDERR.puts rc.message
-            exit(-1)
-        else
-            puts "ID: #{rc}"
-            0
-        end
+    set :format, :templateid, OneForm::Helpers.rname_to_id_desc('PROVIDER') do |arg|
+        OneForm::Helpers.rname_to_id(arg, 'PROVIDER')
     end
 
-    ###
-
-    delete_desc = <<-EOT.unindent
-        Delete a provider
-    EOT
-
-    command :delete, delete_desc, [:range, :providerid_list] do
-        helper.perform_actions(args[0], options, 'deleted') do |provider|
-            provider.delete
-        end
+    set :format, :templateid_list, OneForm::Helpers.list_to_id_desc('PROVIDER') do |arg|
+        OneForm::Helpers.list_to_id(arg, 'PROVIDER')
     end
 
-    ###
+    ########################################################################
+    # Commands for interacting with provider templates
+    ########################################################################
 
     list_desc = <<-EOT.unindent
-        List all avaliable providers
+        List all providers.
     EOT
 
     command :list,
             list_desc,
-            :options => CLIHelper::OPTIONS + [OpenNebulaHelper::FORMAT] do
-        options[:decrypt] = true
-        options[:state]   = OneProvision::Provider::DOCUMENT_TYPE
-
-        helper.list_pool(options)
+            :options => (
+                FORMAT + CLIHelper::OPTIONS +
+                [OpenNebulaHelper::DESCRIBE, SENSITIVE, ENABLED]
+            ) do
+        helper.list(helper.client(options), options)
+    rescue Interrupt
+        puts
+        exit(1)
     end
 
-    ###
+    top_desc = <<-EOT.unindent
+        List the available providers continuously
+    EOT
+
+    command :top,
+            top_desc,
+            :options => FORMAT + [CLIHelper::DELAY, SENSITIVE, ENABLED] do
+        Signal.trap('INT') { exit(1) }
+        helper.top(helper.client(options), options)
+    rescue Interrupt
+        puts
+        exit(1)
+    end
 
     show_desc = <<-EOT.unindent
-        Show provider details
+        Show details of a specific provider template.
     EOT
 
-    command :show,
-            show_desc,
-            :providerid,
-            :options => OpenNebulaHelper::FORMAT do
-        helper.show_resource(args[0], options)
+    command :show, show_desc, :provider_id, :options => FORMAT + [SENSITIVE] do
+        provider_id = args[0]
+
+        if provider_id.to_s !~ /^\d+$/
+            STDERR.puts 'Invalid provider ID'
+            exit(-1)
+        end
+
+        provider_id = provider_id.to_i
+
+        helper.show(helper.client(options), provider_id, options)
+    rescue Interrupt
+        puts
+        exit(1)
     end
 
-    ###
+    create_desc = <<-EOT.unindent
+        Create a Provider object based on driver information.
+    EOT
+
+    command :create, create_desc, :driver_name, [:file, nil] do
+        driver_name = args[0]
+        file_path   = args[1]
+
+        helper.create(helper.client(options), driver_name, file_path)
+    rescue Interrupt
+        puts
+        exit(1)
+    end
 
     update_desc = <<-EOT.unindent
-        Update provider information
+        Update a provider template by ID with the provided patch data.
     EOT
 
-    command :update,
-            update_desc,
-            :providerid,
-            [:file, nil],
-            :options => PLAIN do
-        helper.perform_action(args[0], options, 'updated') do |obj|
-            helper.update(obj, args[1], (options.key? :plain))
-        end
+    command :update, update_desc, :provider_id, [:file, nil] do
+        provider_id = args[0].to_i
+        file_path   = args[1]
+
+        helper.update(helper.client(options), provider_id, file_path)
+    rescue Interrupt
+        puts
+        exit(1)
     end
 
-    ###
+    rename_desc = <<-EOT.unindent
+        Renames the Provider
+    EOT
+
+    command :rename, rename_desc, :provider_id, :name do
+        provider_id = args[0].to_i
+        name        = args[1]
+
+        if name.nil? || name.empty?
+            STDERR.puts 'Name cannot be empty'
+            exit(-1)
+        end
+
+        helper.rename(helper.client(options), provider_id, name)
+    rescue Interrupt
+        puts
+        exit(1)
+    end
 
     chgrp_desc = <<-EOT.unindent
-        Changes the Provider group
+        Change the group of a provider.
     EOT
 
     command :chgrp, chgrp_desc, [:range, :providerid_list], :groupid do
-        helper.perform_actions(args[0], options, 'Group changed') do |p|
-            p.chown(-1, args[1].to_i)
+        provider_ids = args[0]
+        group_id     = args[1]
+
+        if group_id.to_s !~ /^\d+$/
+            STDERR.puts 'Invalid group ID'
+            exit(-1)
         end
+
+        group_id = group_id.to_i
+
+        helper.chgrp(helper.client(options), provider_ids, group_id)
+    rescue Interrupt
+        puts
+        exit(1)
     end
 
-    ###
-
     chown_desc = <<-EOT.unindent
-        Changes the Provider owner and group
+        Change the owner of a provider.
     EOT
 
     command :chown,
@@ -210,22 +219,59 @@ CommandParser::CmdParser.new(ARGV) do
             [:range, :providerid_list],
             :userid,
             [:groupid, nil] do
-        args[2].nil? ? gid = -1 : gid = args[2].to_i
+        provider_ids = args[0]
+        user_id      = args[1]
+        group_id     = args[2]
 
-        helper.perform_actions(args[0], options, 'Owner/Group changed') do |p|
-            p.chown(args[1].to_i, gid)
+        if user_id.to_s !~ /^\d+$/
+            STDERR.puts 'Invalid user ID'
+            exit(-1)
         end
+
+        if group_id && group_id.to_s !~ /^\d+$/
+            STDERR.puts 'Invalid group ID'
+            exit(-1)
+        end
+
+        user_id  = user_id.to_i
+        group_id = group_id&.to_i
+
+        helper.chown(helper.client(options), provider_ids, user_id, group_id)
+    rescue Interrupt
+        puts
+        exit(1)
     end
 
-    ###
-
     chmod_desc = <<-EOT.unindent
-        Changes the Provider permissions
+        Change the permissions of a provider.
     EOT
 
     command :chmod, chmod_desc, [:range, :providerid_list], :octet do
-        helper.perform_actions(args[0], options, 'Permissions changed') do |p|
-            p.chmod_octet(args[1])
+        provider_ids = args[0]
+        octet        = args[1]
+
+        if !/\A\d+\z/.match(octet)
+            STDERR.puts "Invalid '#{octet}' octed permissions"
+            exit(-1)
         end
+
+        permissions = OpenNebulaHelper.to_octet(octet)
+        helper.chmod(helper.client(options), provider_ids, permissions)
+    rescue Interrupt
+        puts
+        exit(1)
+    end
+
+    delete_desc = <<-EOT.unindent
+        Delete a provider template by ID.
+    EOT
+
+    command :delete, delete_desc, [:range, :providerid_list] do
+        provider_ids = args[0]
+
+        helper.delete(helper.client(options), provider_ids)
+    rescue Interrupt
+        puts
+        exit(1)
     end
 end

@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -31,30 +31,36 @@
 /**
  *  This class represents the NUMA nodes in a hypervisor for the following attr:
  *    NODE_ID = 0
- *    HUGEPAGE = [ SIZE = "2048", PAGES = "0", FREE = "0"]
- *    HUGEPAGE = [ SIZE = "1048576", PAGES = "0", FREE = "0"]
- *    CORE = [ ID = "3", CPUS = "3:-1,7:-1", FREE = 2]
- *    CORE = [ ID = "1", CPUS = "1:23,5:-1", FREE = 0 ]
- *    CORE = [ ID = "2", CPUS = "2:47,6:-1", FREE = 1]
- *    CORE = [ ID = "0", CPUS = "0:23,4:-1", FREE = 0]
- *    MEMORY = [ TOTAL = "66806708", FREE = "390568", USED = "66416140",
- *               DISTANCE = "0 1", USAGE = "8388608" ]
+ *    HUGEPAGE = [ SIZE = "2048", PAGES = "0", USAGE = "0" ]
+ *    HUGEPAGE = [ SIZE = "1048576", PAGES = "0", USAGE = "0" ]
+ *    CORE = [ ID = "3", CPUS = "3:-1,7:-1", FREE = 2, DEDICATED="NO"]
+ *    CORE = [ ID = "1", CPUS = "1:23,5:-1", FREE = 0, DEDICATED="YES" ]
+ *    CORE = [ ID = "2", CPUS = "2:47,6:-1", FREE = 1, DEDICATED="NO"]
+ *    CORE = [ ID = "0", CPUS = "0:23,4:-1", FREE = 0, DEDICATED="NO"]
+ *    MEMORY = [ TOTAL = "66806708", DISTANCE = "0 1", USAGE = "8388608" ]
  *
  *  - NODE_ID
- *  - HUGEPAGE is the total PAGES and FREE hugepages of a given SIZE in the node
+ *  - HUGEPAGE is the total PAGES and USAGE hugepages of a given SIZE in the node
  *  - CORE is a CPU core with its ID and sibling CPUs for HT architectures
+ *  - USAGE - hugepages or memory allocated by oned
+ *
+ *  The free hugaepages and memory capacity is stored in the monitoring node,
+ *  see HostMonitoringTemplate.h
  */
 class HostShareNode : public Template
 {
 public:
-    HostShareNode() : Template(false, '=', "NODE"){};
+    HostShareNode()
+        : Template(false, '=', "NODE")
+        , node_id(-1)
+    {}
 
-    HostShareNode(unsigned int i) : Template(false, '=', "NODE"), node_id(i)
+    HostShareNode(int i)
+        : Template(false, '=', "NODE")
+        , node_id(i)
     {
         replace("NODE_ID", i);
-    };
-
-    virtual ~HostShareNode(){};
+    }
 
     /**
      *  Builds the node from its XML representation. This function is used when
@@ -95,7 +101,7 @@ public:
      *    @return 0 on success
      */
     int allocate_ht_cpus(int id, unsigned int tcpus, unsigned int tc,
-            std::string &c_s);
+                         std::string &c_s);
 
     /**
      *  Remove allocation for the given CPUs
@@ -118,6 +124,12 @@ public:
      *    @param rcpus list of reserved cpu ids (comma separated)
      */
     void reserve_cpus(const std::string& rcpus);
+
+    /**
+     * List the cpus of this node (as a , separated string)
+     *   @param inc_reserved include reserved CPUs or not
+     */
+    void ls_cpus(bool inc_reserved, std::string &cpu_s);
 
     /**
      *  Prints the NUMA node to an output stream.
@@ -195,23 +207,21 @@ private:
         unsigned long size_kb;
 
         unsigned int  nr;
-        unsigned int  free;
 
         unsigned long  usage;
         unsigned long  allocated;
 
         /**
          *  @return a VectorAttribute representing this core in the form:
-         *    HUGEPAGE = [ SIZE = "1048576", PAGES = "200", FREE = "100",
-         *          USAGE = "100"]
+         *    HUGEPAGE = [ SIZE = "1048576", PAGES = "200", USAGE = "100"]
          */
-        VectorAttribute * to_attribute();
+        VectorAttribute * to_attribute() const;
     };
 
     /**
      *  ID of this node as reported by the Host
      */
-    unsigned int node_id;
+    int node_id;
 
     /**
      *  CPU Cores in this node
@@ -225,17 +235,15 @@ private:
 
     /**
      *  Memory information for this node:
-     *    - total, free and used memory as reported by IM (meminfo file)
-     *    - mem_used memory allocated to VMs by oned in this node
+     *    - total_mem total memory available
+     *    - mem_usage memory allocated to VMs by oned in this node
      *    - distance sorted list of nodes, first is the closest (this one)
      */
     long long total_mem = 0;
-    long long free_mem  = 0;
-    long long used_mem  = 0;
 
     long long mem_usage = 0;
 
-    std::vector<unsigned int> distance;
+    std::vector<int> distance;
 
     /**
      *  Temporal allocation on the node. This is used by the scheduling
@@ -255,7 +263,7 @@ private:
      *    @param update if true also adds the core to the object Template
      */
     void set_core(unsigned int id, std::string& cpus, unsigned int vms_thread,
-            bool dedicated, bool update);
+                  bool dedicated, bool update);
 
     /**
      *  Regenerate the template representation of the CORES for this node.
@@ -272,11 +280,10 @@ private:
      *  hugepage of the same size already exists this function does nothing
      *    @param size in kb of the page
      *    @param nr number of pages
-     *    @param free pages
      *    @param update if true also adds the page to the object Template
      */
-    void set_hugepage(unsigned long size, unsigned int nr, unsigned int fr,
-            unsigned long usage, bool update);
+    void set_hugepage(unsigned long size, unsigned int nr,
+                      unsigned long usage, bool update);
 
     void update_hugepage(unsigned long size);
 
@@ -323,7 +330,7 @@ private:
 class HostShareNUMA
 {
 public:
-    HostShareNUMA():threads_core(1){};
+    HostShareNUMA():threads_core(1) {};
 
     virtual ~HostShareNUMA()
     {
@@ -350,7 +357,7 @@ public:
      *  @return the NUMA node for the the fiven index. If the node does not
      *  exit it is created
      */
-    HostShareNode& get_node(unsigned int idx);
+    HostShareNode& get_node(int idx);
 
     /**
      * Function to print the HostShare object into a string in
@@ -430,7 +437,7 @@ private:
      */
     unsigned int threads_core;
 
-    std::map<unsigned int, HostShareNode *> nodes;
+    std::map<int, HostShareNode *> nodes;
 
     /* ---------------------------------------------------------------------- */
     /* ---------------------------------------------------------------------- */
@@ -447,6 +454,30 @@ private:
      */
     int make_topology(HostShareCapacity &sr, int vm_id, bool do_alloc);
 
+    /*
+     * Computes the virtual topology for this VM setting the affinity to a given
+     * NUMA node. If hugepages are used it checks that enough pages are available
+     * in the nod,
+     *
+     *   @param sr the resource allocation request
+     *   @param node_id of the NUMA node
+     *   @param hpsz_kb size of the requested huge page (in KB) 0 if none
+     *   @param do_alloc actually allocate the node (true) or just test (false).
+     *   @return 0 success (vm was allocated) -1 otherwise
+     */
+    int make_affined_topology(HostShareCapacity &sr, int node_id,
+                              unsigned long hpsz_kb, bool do_alloc);
+
+    /*
+     * Computes the virtual topology for the VM based on the huge pages allocation
+     *
+     *   @param sr the resource allocation request
+     *   @param hpsz_kb size of the requested huge page (in KB)
+     *   @param do_alloc actually allocate the node (true) or just test (false).
+     *   @return 0 success (vm was allocated) -1 otherwise
+     */
+    int make_hugepage_topology(HostShareCapacity &sr, unsigned long hpzs_kb,
+                               bool do_alloc);
     /**
      *  This is an internal structure to represent a virtual node allocation
      *  request and the resulting schedule
@@ -467,7 +498,7 @@ private:
     };
 
     bool schedule_nodes(NUMANodeRequest &nr, unsigned int thr, bool dedicated,
-        unsigned long hpsz_kb, std::set<unsigned int> &pci, bool do_alloc);
+                        unsigned long hpsz_kb, int pci_idx, bool do_alloc);
 };
 
 #endif /*HOST_SHARE_NUMA_H_*/

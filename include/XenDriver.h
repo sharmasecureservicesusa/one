@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -30,11 +30,9 @@ class XenDriver : public VirtualMachineManagerDriver
 public:
 
     XenDriver(const std::string& mad_location,
-              const std::map<std::string, std::string> &attrs):
+              const std::map<std::string, std::string, std::less<>> &attrs):
         VirtualMachineManagerDriver(mad_location, attrs)
     {}
-
-    ~XenDriver() = default;
 
 private:
     /**
@@ -44,8 +42,8 @@ private:
      *    @return 0 on success
      */
     int deployment_description(
-        const VirtualMachine *  vm,
-        const std::string&      file_name) const override;
+            const VirtualMachine *  vm,
+            const std::string&      file_name) const override;
 };
 
 #endif /*XEN_DRIVER_H_*/

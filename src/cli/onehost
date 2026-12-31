@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -28,14 +28,9 @@ else
     REMOTES_LOCATION  = ONE_LOCATION + '/var/remotes/'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 $LOAD_PATH << RUBY_LIB_LOCATION + '/cli'
@@ -90,15 +85,21 @@ CommandParser::CmdParser.new(ARGV) do
                         'deleted in the hosts.'
     }
 
-    TYPE = {
-        :name => 'type',
-        :short => '-t remote_provider',
-        :large => '--type remote_provider',
-        :description => 'Use type to create a host using Cloud Bursting',
-        :format => String
+    IPV4 = {
+        :name  => 'ipv4',
+        :large => '--ipv4 ip1,ip2',
+        :description => 'Comma separated IPV4 to set',
+        :format => Array
     }
 
-    CREAT_OPTIONS = [IM, VMM, OneClusterHelper::CLUSTER, TYPE]
+    IPV6 = {
+        :name  => 'ipv6',
+        :large => '--ipv6 ip1,ip2',
+        :description => 'Comma separated IPV6 to set',
+        :format => Array
+    }
+
+    CREAT_OPTIONS = [IM, VMM, OneClusterHelper::CLUSTER]
     SYNC_OPTIONS  = [OneClusterHelper::CLUSTER, FORCE, SSH]
 
     ########################################################################
@@ -178,10 +179,8 @@ CommandParser::CmdParser.new(ARGV) do
 
         cid = options[:cluster] || ClusterPool::NONE_CLUSTER_ID
         helper.create_resource(options) do |host|
-            if !options[:type].nil?
-                str = helper.set_hybrid(options[:type], args[1])
-            end
             rc = host.allocate(args[0], options[:im], options[:vm], cid)
+
             if !OpenNebula.is_error?(rc) && !options[:type].nil?
                 host.update(str, true)
             end
@@ -272,7 +271,7 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     list_desc = <<-EOT.unindent
-        Lists Hosts in the pool
+        Lists Hosts in the pool. #{OneHostHelper.list_layout_help}
     EOT
 
     command :list, list_desc,
@@ -314,7 +313,7 @@ CommandParser::CmdParser.new(ARGV) do
         rescue StandardError => e
             STDERR.puts e
         end
-        helper.perform_actions(args[0], options, 'flush') do |host|
+        helper.perform_actions(args[0], options, 'flushing') do |host|
             host.flush action
         end
     end
@@ -329,21 +328,9 @@ CommandParser::CmdParser.new(ARGV) do
         end
     end
 
-    importvm_desc = <<-EOT.unindent
-        Import VM to OpenNebula
-    EOT
-
-    command :importvm, importvm_desc, :hostid, :name do
-        helper.perform_action(args[0], options, 'imported') do |o|
-            rc = o.info
-            next rc if OpenNebula.is_error?(rc)
-
-            o.import_wild(args[1])
-        end
-    end
-
     forceupdate_desc = <<-EOT.unindent
-        Forces host monitoring update
+        Restarts host monitoring. Disabled hosts stay disabled. Offline hosts
+        are reported as errors.
         Examples:
             onehost forceupdate host01
             onehost forceupdate host01,host02,host03

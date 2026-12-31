@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -15,9 +15,12 @@
 #--------------------------------------------------------------------------- #
 
 require 'one_helper'
+require 'opennebula/marketplaceapp'
+require 'opennebula/marketplaceapp_pool'
 require 'opennebula/marketplaceapp_ext'
 require 'opennebula/template_ext'
 require 'opennebula/virtual_machine_ext'
+require 'opennebula/flow/service_template'
 require 'opennebula/flow/service_template_ext'
 
 require 'securerandom'
@@ -60,7 +63,7 @@ class OneMarketPlaceAppHelper < OpenNebulaHelper::OneHelper
     }
 
     # Available market place mads to import apps on them
-    MARKETS = %w[http s3]
+    MARKETS = ['http', 's3']
 
     def self.rname
         'MARKETPLACEAPP'
@@ -96,6 +99,14 @@ class OneMarketPlaceAppHelper < OpenNebulaHelper::OneHelper
                 OpenNebulaHelper.unit_to_str(d['SIZE'].to_i, {}, 'M')
             end
 
+            column :ARCH, 'OS Architecture', :size =>7 do |d|
+                d['TEMPLATE']['ARCHITECTURE']
+            end
+
+            column :HYPERVISOR, 'Hypervisor to use for VMs', :left, :size =>10 do |d|
+                d['TEMPLATE']['HYPERVISOR']
+            end
+
             column :STAT, 'State of the app', :size=>4 do |d|
                 OneMarketPlaceAppHelper.state_to_str(d['STATE'])
             end
@@ -121,6 +132,8 @@ class OneMarketPlaceAppHelper < OpenNebulaHelper::OneHelper
                     :NAME,
                     :VERSION,
                     :SIZE,
+                    :ARCH,
+                    :HYPERVISOR,
                     :STAT,
                     :TYPE,
                     :REGTIME,
@@ -129,16 +142,17 @@ class OneMarketPlaceAppHelper < OpenNebulaHelper::OneHelper
         end
     end
 
-    def self.create_template_options_used?(options)
+    def self.create_template_options_used?(options, conflicting_opts)
         # Get the template options names as symbols. options hash
         # uses symbols
         template_options=self::TEMPLATE_OPTIONS.map do |o|
             o[:name].to_sym
         end
 
-        # Check if one at least one of the template options is
-        # in options hash
-        (template_options-options.keys)!=template_options
+        # Check if at least one of the template options is in options hash
+        conflicting_opts.replace(options.keys & template_options)
+
+        !conflicting_opts.empty?
     end
 
     # Import object into marketplace
@@ -413,7 +427,7 @@ class OneMarketPlaceAppHelper < OpenNebulaHelper::OneHelper
 
         CLIHelper.print_header(str_h1 % 'PERMISSIONS', false)
 
-        %w[OWNER GROUP OTHER].each do |e|
+        ['OWNER', 'GROUP', 'OTHER'].each do |e|
             mask = '---'
             mask[0] = 'u' if app["PERMISSIONS/#{e}_U"] == '1'
             mask[1] = 'm' if app["PERMISSIONS/#{e}_M"] == '1'
@@ -546,7 +560,7 @@ class OneMarketPlaceAppHelper < OpenNebulaHelper::OneHelper
             # Iterate all the roles to ask for the marketplace
             body['roles'].each do |role|
                 # Read role VM template information from OpenNebula
-                template = Template.new_with_id(role['vm_template'], @client)
+                template = Template.new_with_id(role['template_id'], @client)
                 rc       = template.info
 
                 return rc if OpenNebula.is_error?(rc)
@@ -580,7 +594,7 @@ class OneMarketPlaceAppHelper < OpenNebulaHelper::OneHelper
             # Do not ask for marketplaces, just fill templates information
             body['roles'].each do |role|
                 # Read role VM template information from OpenNebula
-                template = Template.new_with_id(role['vm_template'], @client)
+                template = Template.new_with_id(role['template_id'], @client)
                 rc       = template.info
 
                 return rc if OpenNebula.is_error?(rc)

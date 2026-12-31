@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -70,16 +70,6 @@ namespace one_db
 
     extern const char * vm_template_table;
 
-    // -------------------------------------------------------------------------
-    // Virtual Machine ID - Deploy ID index for imported VMs
-    // The index is managed by the VirtualMachinePool
-    // -------------------------------------------------------------------------
-    extern const char * vm_import_table;
-
-    extern const char * vm_import_db_names;
-
-    extern const char * vm_import_db_bootstrap;
-
     /* ---------------------------------------------------------------------- */
     /* Cluster tables                                                         */
     /* ---------------------------------------------------------------------- */
@@ -96,6 +86,13 @@ namespace one_db
     extern const char * cluster_network_db_bootstrap;
 
     extern const char * cluster_bitmap_table;
+
+    /* ---------------------------------------------------------------------- */
+    /* Plan tables                                                         */
+    /* ---------------------------------------------------------------------- */
+    extern const char * plan_table;
+    extern const char * plan_db_names;
+    extern const char * plan_db_bootstrap;
 
     /* ---------------------------------------------------------------------- */
     /* ACL tables                                                             */
@@ -262,6 +259,32 @@ namespace one_db
     extern const char * zone_db_bootstrap;
 
     extern const char * zone_table;
+
+    /* ---------------------------------------------------------------------- */
+    /* Backup Job tables                                                      */
+    /* ---------------------------------------------------------------------- */
+    extern const char * backup_job_table;
+
+    extern const char * backup_job_db_names;
+
+    extern const char * backup_job_db_bootstrap;
+
+    /* ---------------------------------------------------------------------- */
+    /* Scheduled Action tables                                                */
+    /* ---------------------------------------------------------------------- */
+    extern const char * scheduled_action_table;
+
+    extern const char * scheduled_action_db_names;
+
+    extern const char * scheduled_action_db_bootstrap;
+
+    /* ---------------------------------------------------------------------- */
+    /* VLAN rules tables                                                      */
+    /* ---------------------------------------------------------------------- */
+    extern const char * group_vlans_db_names;
+    extern const char * group_vlans_db_bootstrap;
+    extern const char * group_vlans_db_table;
+    extern const char * group_vlans_db_oid_column;
 }
 
 

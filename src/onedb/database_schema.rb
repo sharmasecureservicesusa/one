@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -54,7 +54,15 @@ class OneDBBacKEnd
 
         document_pool: "oid INTEGER PRIMARY KEY, name VARCHAR(128), " <<
             "body MEDIUMTEXT, type INTEGER, uid INTEGER, gid INTEGER, " <<
-            "owner_u INTEGER, group_u INTEGER, other_u INTEGER"
+            "owner_u INTEGER, group_u INTEGER, other_u INTEGER",
+
+        backupjob_pool: "oid INTEGER PRIMARY KEY, name VARCHAR(128), " <<
+            "body MEDIUMTEXT, uid INTEGER, gid INTEGER, " <<
+            "owner_u INTEGER, group_u INTEGER, other_u INTEGER, " <<
+            "priority INTEGER,  outdated_vms INTEGER",
+
+        schedaction_pool: "oid INTEGER PRIMARY KEY, parent_id INTEGER, "<<
+            "type VARCHAR(128), body MEDIUMTEXT, time INTEGER, done INTEGER"
     }
 
     VERSION_SCHEMA = {
@@ -98,13 +106,8 @@ class OneDBBacKEnd
                 "body MEDIUMTEXT, uid INTEGER, gid INTEGER," <<
                 "owner_u INTEGER, group_u INTEGER, other_u INTEGER",
             index_sql: [{ :name =>'state_oid_idx', :table => 'vm_pool', :columns => '(state, oid)' },
-                        { :name =>'ftidx', :table => 'vm_pool', :columns => '(search_token)', :type => 'FULLTEXT' },
                         { :name =>'applied_idx', :table => 'logdb', :columns => '(applied)' },
-                        { :name =>'fed_index_idx', :table => 'logdb', :columns => '(fed_index)' }],
-
-            index_sqlite: [{ :name =>'state_oid_idx', :table => 'vm_pool', :columns => '(state, oid)' },
-                           { :name =>'applied_idx', :table => 'logdb', :columns => '(applied)' },
-                           { :name =>'fed_index_idx', :table => 'logdb', :columns => '(fed_index)' }]
+                        { :name =>'fed_index_idx', :table => 'logdb', :columns => '(fed_index)' }]
         },
         "5.10.0" => {
             logdb: "log_index BIGINT UNSIGNED PRIMARY KEY, term INTEGER, sqlcmd MEDIUMTEXT, " <<
@@ -129,11 +132,37 @@ class OneDBBacKEnd
                 "search_token MEDIUMTEXT",
             acl: "oid INT PRIMARY KEY, userset BIGINT, resource BIGINT, " <<
                  "rights BIGINT, zone BIGINT, UNIQUE(userset, resource, rights, zone)"
+        },
+        "7.0.0" => {
+            vm_pool: "oid INTEGER PRIMARY KEY, name VARCHAR(128), " <<
+                "body MEDIUMTEXT, uid INTEGER, gid INTEGER, " <<
+                "state INTEGER, lcm_state INTEGER, resched INTEGER," <<
+                "owner_u INTEGER, group_u INTEGER, other_u INTEGER, short_body MEDIUMTEXT, " <<
+                "body_json JSON",
+            plan_pool: "cid INTEGER PRIMARY KEY, state INTEGER, body MEDIUMTEXT"
+        },
+        "7.4.0" => {
+            group_vlans: "group_oid INTEGER PRIMARY KEY, body MEDIUMTEXT"
+        },
+        '7.6.0' => {
+            index_sql: [
+                { :name => 'state_oid_idx', :table => 'vm_pool', :columns => '(state, oid)' },
+                { :name => 'applied_idx', :table => 'logdb', :columns => '(applied)' },
+                { :name => 'fed_index_idx', :table => 'logdb', :columns => '(fed_index)' },
+                { :name => 'fed_applied_log_idx', :table => 'logdb',
+                  :columns => '(fed_index, applied, log_index)' }
+            ],
+            pki: "oid INTEGER PRIMARY KEY, key_type VARCHAR(16), " <<
+                "ca_cert MEDIUMTEXT, ca_key MEDIUMTEXT, created BIGINT, " <<
+                "not_after BIGINT, next_serial BIGINT UNSIGNED",
+            pki_issued: "serial BIGINT UNSIGNED PRIMARY KEY, service VARCHAR(128), " <<
+                "target VARCHAR(256), sans MEDIUMTEXT, not_before BIGINT, " <<
+                "not_after BIGINT"
         }
     }
 
-    LATEST_DB_VERSION = '6.0.0'
-    LATEST_LOCAL_DB_VERSION = '6.0.0'
+    LATEST_DB_VERSION = '7.6.0'
+    LATEST_LOCAL_DB_VERSION = '7.6.0'
 
     def get_schema(type, version = nil)
         if !version

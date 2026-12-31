@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright 2002-2021, OpenNebula Project, OpenNebula Systems
+ * Copyright 2002-2026, OpenNebula Project, OpenNebula Systems
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -43,6 +43,7 @@ public class VirtualMachine extends PoolElement{
     private static final String RESIZE  = METHOD_PREFIX + "resize";
     private static final String ATTACHNIC = METHOD_PREFIX + "attachnic";
     private static final String DETACHNIC = METHOD_PREFIX + "detachnic";
+    private static final String UPDATENIC = METHOD_PREFIX + "updatenic";
     private static final String SNAPSHOTCREATE = METHOD_PREFIX + "snapshotcreate";
     private static final String SNAPSHOTREVERT = METHOD_PREFIX + "snapshotrevert";
     private static final String SNAPSHOTDELETE = METHOD_PREFIX + "snapshotdelete";
@@ -54,6 +55,23 @@ public class VirtualMachine extends PoolElement{
     private static final String DISKSNAPSHOTRENAME  = METHOD_PREFIX + "disksnapshotrename";
     private static final String DISKRESIZE          = METHOD_PREFIX + "diskresize";
     private static final String UPDATECONF          = METHOD_PREFIX + "updateconf";
+    private static final String SCHEDADD            = METHOD_PREFIX + "schedadd";
+    private static final String SCHEDDELETE         = METHOD_PREFIX + "scheddelete";
+    private static final String SCHEDUPDATE         = METHOD_PREFIX + "schedupdate";
+    private static final String LOCK                = METHOD_PREFIX + "lock";
+    private static final String UNLOCK              = METHOD_PREFIX + "unlock";
+    private static final String ATTACHSG            = METHOD_PREFIX + "attachsg";
+    private static final String DETACHSG            = METHOD_PREFIX + "detachsg";
+    private static final String ATTACHPCI           = METHOD_PREFIX + "attachpci";
+    private static final String DETACHPCI           = METHOD_PREFIX + "detachpci";
+    private static final String BACKUP              = METHOD_PREFIX + "backup";
+    private static final String BACKUPCANCEL        = METHOD_PREFIX + "backupcancel";
+    private static final String RESTORE             = METHOD_PREFIX + "restore";
+    private static final String EXEC                = METHOD_PREFIX + "exec";
+    private static final String EXEC_RETRY          = METHOD_PREFIX + "exec_retry";
+    private static final String EXEC_CANCEL         = METHOD_PREFIX + "exec_cancel";
+    private static final String VMGROUPADD          = METHOD_PREFIX + "vmgroupadd";
+    private static final String VMGROUPDEL          = METHOD_PREFIX + "vmgroupdel";
 
     private static final String[] VM_STATES =
     {
@@ -157,7 +175,10 @@ public class VirtualMachine extends PoolElement{
         "HOTPLUG_NIC_POWEROFF",
         "HOTPLUG_RESIZE",
         "HOTPLUG_SAVEAS_UNDEPLOYED",
-        "HOTPLUG_SAVEAS_STOPPED"
+        "HOTPLUG_SAVEAS_STOPPED",
+        "BACKUP",
+        "BACKUP_POWEROFF",
+        "RESTORE"
     };
 
     private static final String[] SHORT_LCM_STATES =
@@ -230,7 +251,10 @@ public class VirtualMachine extends PoolElement{
         "hotp",     // HOTPLUG_NIC_POWEROFF
         "hotp",     // HOTPLUG_RESIZE
         "hotp",     // HOTPLUG_SAVEAS_UNDEPLOYED
-        "hotp"      // HOTPLUG_SAVEAS_STOPPED
+        "hotp",     // HOTPLUG_SAVEAS_STOPPED
+        "back",     // BACKUP
+        "back",     // BACKUP_POWEROFF
+        "rest"      // RESTORE
     };
 
     /**
@@ -502,6 +526,23 @@ public class VirtualMachine extends PoolElement{
     }
 
     /**
+     * Updates a NIC for a VM. In case the VM is running, trigger NIC
+     * update on the host.
+     *
+     * @param client XML-RPC Client.
+     * @param id The virtual machine id (vid) of the target instance.
+     * @param nicId The NIC_ID of the NIC to detach
+     * @param nicTemplate Template containing the updated NIC definition
+     * @param append True to append new attributes instead of replace the whole template
+     * @return If an error occurs the error message contains the reason.
+     */
+    public static OneResponse nicUpdate(Client client, int id,
+            int nicId, String nicTemplate, boolean append)
+    {
+        return client.call(UPDATENIC, id, nicId, nicTemplate, append ? 1 : 0);
+    }
+
+    /**
      * Renames this VM
      *
      * @param client XML-RPC Client.
@@ -565,7 +606,23 @@ public class VirtualMachine extends PoolElement{
     public static OneResponse diskSnapshotCreate(Client client, int id,
         int diskId, String name)
     {
-        return client.call(DISKSNAPSHOTCREATE, id, diskId, name);
+        return diskSnapshotCreate(client, id, diskId, name, "NONE");
+    }
+
+    /**
+     * Takes a new snapshot of a disk with optional guest filesystem quiescing.
+     *
+     * @param client XML-RPC Client.
+     * @param id The VM id of the target VM.
+     * @param diskId Id of the disk
+     * @param name description for the snapshot
+     * @param fs_freeze NONE, AGENT, SUSPEND or AGENT_TRY
+     * @return New snapshot Id, or the error message
+     */
+    public static OneResponse diskSnapshotCreate(Client client, int id,
+        int diskId, String name, String fs_freeze)
+    {
+        return client.call(DISKSNAPSHOTCREATE, id, diskId, name, fs_freeze);
     }
 
     /**
@@ -643,6 +700,43 @@ public class VirtualMachine extends PoolElement{
     }
 
     /**
+     * Create new scheduled action
+     * @param client XML-RPC Client.
+     * @param id The VM id of the target VM.
+     * @param new_sched New scheduled action
+     * @return If an error occurs the error message contains the reason.
+     */
+    public static OneResponse schedadd(Client client, int id, String new_sched)
+    {
+        return client.call(SCHEDADD, id, new_sched);
+    }
+
+    /**
+     * Delete scheduled action
+     * @param client XML-RPC Client.
+     * @param id The VM id of the target VM.
+     * @param sched_id The sched action id to delete
+     * @return If an error occurs the error message contains the reason.
+     */
+    public static OneResponse scheddelete(Client client, int id, int sched_id)
+    {
+        return client.call(SCHEDDELETE, id, sched_id);
+    }
+
+    /**
+     * Update VM scheduled action
+     * @param client XML-RPC Client.
+     * @param id The VM id of the target VM.
+     * @param sched_id The sched action id
+     * @param updated_sched Updated template of the sched action
+     * @return If an error occurs the error message contains the reason.
+     */
+    public static OneResponse schedupdate(Client client, int id, int sched_id, String updated_sched)
+    {
+        return client.call(SCHEDUPDATE, id, sched_id, updated_sched);
+    }
+
+    /**
      * Recovers a stuck VM.
      *
      * @param client XML-RPC Client.
@@ -654,6 +748,197 @@ public class VirtualMachine extends PoolElement{
     public static OneResponse recover(Client client, int id, int operation)
     {
         return client.call(RECOVER, id, operation);
+    }
+
+    /**
+     * Lock this VM
+     *
+     * @param client XML-RPC Client.
+     * @param id The VM id.
+     * @param level Lock level (use (1), manage (2), admin (3), all (4))
+     * @return If an error occurs the error message contains the reason.
+     */
+    public static OneResponse lock(Client client, int id, int level)
+    {
+        return client.call(LOCK, id, level);
+    }
+
+    /**
+     * Unlock this VM
+     *
+     * @param client XML-RPC Client.
+     * @param id The VM id.
+     * @return If an error occurs the error message contains the reason.
+     */
+    public static OneResponse unlock(Client client, int id)
+    {
+        return client.call(UNLOCK, id);
+    }
+
+    /**
+     * Attaches a SG to a VM NIC
+     *
+     * @param client XML-RPC Client.
+     * @param id The Virtual Machine id (vid) of the target instance.
+     * @param nicid The NIC id, where to attach the Security Group
+     * @param sgid The Security Group id to attach
+     * @return If an error occurs the error message contains the reason.
+     */
+    public static OneResponse sgAttach(Client client, int id,
+            int nicid, int sgid)
+    {
+        return client.call(ATTACHSG, id, nicid, sgid);
+    }
+
+    /**
+     * Detaches a SG from a VM NIC
+     *
+     * @param client XML-RPC Client.
+     * @param id The virtual machine id (vid) of the target instance.
+     * @param nicid The NIC id from which the Security Group should be detached
+     * @param sgid The Security Group id to detach
+     * @return If an error occurs the error message contains the reason.
+     */
+    public static OneResponse sgDetach(Client client, int id,
+            int nicid, int sgid)
+    {
+        return client.call(DETACHSG, id, nicid, sgid);
+    }
+
+    /**
+     * Attaches a PCI to a VM
+     *
+     * @param client XML-RPC Client.
+     * @param id The Virtual Machine id (vid) of the target instance.
+     * @param pciTemplate The PCI Template to attach
+     * @return If an error occurs the error message contains the reason.
+     */
+    public static OneResponse pciAttach(Client client, int id,
+            String pciTemplate)
+    {
+        return client.call(ATTACHPCI, id, pciTemplate);
+    }
+
+    /**
+     * Detaches a PCI from a VM
+     *
+     * @param client XML-RPC Client.
+     * @param id The virtual machine id (vid) of the target instance.
+     * @param pciid The PCI id to detach
+     * @return If an error occurs the error message contains the reason.
+     */
+    public static OneResponse pciDetach(Client client, int id, int pciid)
+    {
+        return client.call(DETACHPCI, id, pciid);
+    }
+
+    /**
+     * Backup Virtual Machine
+     *
+     * @param client XML-RPC Client.
+     * @param id The Virtual Machine ID (vid) of the target instance.
+     * @param ds_id Id of the datastore to save the backup
+     * @param reset Reset incremental backup, do full backup
+     * @return If an error occurs the error message contains the reason.
+     */
+    public static OneResponse backup(Client client, int id, int ds_id,
+            boolean reset)
+    {
+        return client.call(BACKUP, id, ds_id, reset);
+    }
+
+    /**
+     * Cancel ongoing backup operation
+     *
+     * @param client XML-RPC Client.
+     * @param id The Virtual Machine ID (vid) of the target instance.
+     * @return If an error occurs the error message contains the reason.
+     */
+    public static OneResponse backupCancel(Client client, int id)
+    {
+        return client.call(BACKUPCANCEL, id);
+    }
+
+    /**
+     * Restore Virtual Machine disks from backup Image
+     *
+     * @param client XML-RPC Client.
+     * @param id The Virtual Machine ID (vid) of the target instance.
+     * @param imageId Id of the backup Image
+     * @param incrementId ID of the backup increment. Use -1 for latest or with full backup
+     * @param diskId ID of the disk to restore. Use -1 to restore all disks
+     * @return If an error occurs the error message contains the reason.
+     */
+    public static OneResponse restore(Client client, int id, int imageId,
+            int incrementId, int diskId)
+    {
+        return client.call(RESTORE, id, imageId, incrementId, diskId);
+    }
+
+    /**
+     * Execute a command in the Virtual Machine.
+     *
+     * @param client XML-RPC Client.
+     * @param id The Virtual Machine ID (vid) of the target instance.
+     * @param cmd The command to execute.
+     * @param cmd_stdin Standard input passed to the command.
+     * @return If an error occurs the error message contains the reason.
+     */
+    public static OneResponse exec(Client client, int id, String cmd, String cmd_stdin)
+    {
+        return client.call(EXEC, id, cmd, cmd_stdin);
+    }
+
+    /**
+     * Retry the last command executed in the Virtual Machine.
+     *
+     * @param client XML-RPC Client.
+     * @param id The Virtual Machine ID (vid) of the target instance.
+     * @return If an error occurs the error message contains the reason.
+     */
+    public static OneResponse execRetry(Client client, int id)
+    {
+        return client.call(EXEC_RETRY, id);
+    }
+
+    /**
+     * Cancel the last command being executed in the Virtual Machine.
+     *
+     * @param client XML-RPC Client.
+     * @param id The Virtual Machine ID (vid) of the target instance.
+     * @return If an error occurs the error message contains the reason.
+     */
+    public static OneResponse execCancel(Client client, int id)
+    {
+        return client.call(EXEC_CANCEL, id);
+    }
+
+    /**
+     * Adds the VM to a VM group and role.
+     *
+     * @param client XML-RPC Client.
+     * @param id The VM id of the target VM.
+     * @param vmgId Id of the VM group.
+     * @param role Name of the role.
+     * @return If successful the message contains the associated
+     * id generated for this VM.
+     */
+    public static OneResponse vmgroupAdd(Client client, int id, int vmgId, String role)
+    {
+        return client.call(VMGROUPADD, id, vmgId, role);
+    }
+
+    /**
+     * Removes the VM from its VM group.
+     *
+     * @param client XML-RPC Client.
+     * @param id The VM id of the target VM.
+     * @return If successful the message contains the associated
+     * id generated for this VM.
+     */
+    public static OneResponse vmgroupDel(Client client, int id)
+    {
+        return client.call(VMGROUPDEL, id);
     }
 
     // =================================
@@ -977,6 +1262,20 @@ public class VirtualMachine extends PoolElement{
     }
 
     /**
+     * Updates a NIC for a VM. In case the VM is running, trigger NIC
+     * update on the host.
+     *
+     * @param nicId The NIC_ID of the NIC to detach
+     * @param nicTemplate Template containing the updated NIC definition
+     * @param append True to append new attributes instead of replace the whole template
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse nicUpdate(int nicId, String nicTemplate, boolean append)
+    {
+        return nicUpdate(client, id, nicId, nicTemplate, append);
+    }
+
+    /**
      * Renames this VM
      *
      * @param name New name for the VM.
@@ -1072,6 +1371,19 @@ public class VirtualMachine extends PoolElement{
     }
 
     /**
+     * Takes a new snapshot of a disk with optional guest filesystem quiescing.
+     *
+     * @param diskId Id of the disk
+     * @param name description for the snapshot
+     * @param fs_freeze NONE, AGENT, SUSPEND or AGENT_TRY
+     * @return New snapshot Id, or the error message
+     */
+    public OneResponse diskSnapshotCreate(int diskId, String name, String fs_freeze)
+    {
+        return diskSnapshotCreate(client, id, diskId, name, fs_freeze);
+    }
+
+    /**
      * Reverts disk state to a previously taken snapshot
      *
      * @param diskId Id of the disk
@@ -1108,6 +1420,47 @@ public class VirtualMachine extends PoolElement{
     }
 
     /**
+     * Update VM Configuration
+     * @param new_conf New Configuration of the target VM
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse updateconf(String new_conf)
+    {
+        return updateconf(client, id, new_conf);
+    }
+
+    /**
+     * Create new scheduled action
+     * @param new_sched New scheduled action
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse schedadd(String new_sched)
+    {
+        return schedadd(client, id, new_sched);
+    }
+
+    /**
+     * Delete scheduled action
+     * @param sched_id The sched action id to delete
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse scheddelete(int sched_id)
+    {
+        return scheddelete(client, id, sched_id);
+    }
+
+    /**
+     * Update VM scheduled action
+     * @param sched_id The sched action id
+     * @param updated_sched Updated template of the sched action
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse schedupdate(int sched_id, String updated_sched)
+    {
+        return schedupdate(client, id, sched_id, updated_sched);
+    }
+
+    /**
      * Recovers a stuck VM.
      *
      * @param operation to recover the VM:
@@ -1124,6 +1477,162 @@ public class VirtualMachine extends PoolElement{
     public OneResponse recover(int operation)
     {
         return recover(client, id, operation);
+    }
+
+    /**
+     * Lock this VM
+     *
+     * @param level Lock level (use (1), manage (2), admin (3), all (4))
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse lock(int level)
+    {
+        return lock(client, id, level);
+    }
+
+    /**
+     * Unlock this VM
+     *
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse unlock()
+    {
+        return unlock(client, id);
+    }
+
+    /**
+     * Attaches a NIC to a running VM
+     *
+     * @param nicid The NIC id, where to attach the Security Group
+     * @param sgid The Security Group id to attach
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse sgAttach(int nicid, int sgid)
+    {
+        return sgAttach(client, id, nicid, sgid);
+    }
+
+    /**
+     * Detaches a NIC from a running VM
+     *
+     * @param nicid The NIC id from which the Security Group should be detached
+     * @param sgid The Security Group /id to detach
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse sgDetach(int nicid, int sgid)
+    {
+        return sgDetach(client, id, nicid, sgid);
+    }
+
+    /**
+     * Attaches a PCI to a VM
+     *
+     * @param pciTemplate The PCI template to attach
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse pciAttach(String pciTemplate)
+    {
+        return pciAttach(client, id, pciTemplate);
+    }
+
+    /**
+     * Detaches a PCI from a VM
+     *
+     * @param pciid The PCI id to detach
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse pciDetach(int pciid)
+    {
+        return pciDetach(client, id, pciid);
+    }
+
+    /**
+     * Backup VM
+     *
+     * @param ds_id Id of the datastore to save the backup
+     * @param reset Reset incremental backup, do full backup
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse backup(int ds_id, boolean reset)
+    {
+        return backup(client, id, ds_id, reset);
+    }
+
+    /**
+     * Cancel ongoing backup operation
+     *
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse backupCancel()
+    {
+        return backupCancel(client, id);
+    }
+
+    /**
+     * Restore Virtual Machine disks from backup Image
+     *
+     * @param imageId Id of the backup Image
+     * @param incrementId ID of the backup increment. Use -1 for latest or with full backup
+     * @param diskId ID of the disk to restore. Use -1 to restore all disks
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse restore(int imageId, int incrementId, int diskId)
+    {
+        return restore(client, id, imageId, incrementId, diskId);
+    }
+
+    /**
+     * Execute a command in the Virtual Machine.
+     *
+     * @param cmd The command to execute.
+     * @param cmd_stdin Standard input passed to the command.
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse exec(String cmd, String cmd_stdin)
+    {
+        return exec(client, id, cmd, cmd_stdin);
+    }
+
+    /**
+     * Retry the last command executed in the Virtual Machine.
+     *
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse execRetry()
+    {
+        return execRetry(client, id);
+    }
+
+    /**
+     * Cancel the last command being executed in the Virtual Machine.
+     *
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse execCancel()
+    {
+        return execCancel(client, id);
+    }
+
+    /**
+     * Adds the VM to a VM group and role.
+     *
+     * @param vmgId Id of the VM group.
+     * @param role Name of the role.
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse vmgroupAdd(int vmgId, String role)
+    {
+        return vmgroupAdd(client, id, vmgId, role);
+    }
+
+    /**
+     * Removes the VM from its VM group.
+     *
+     * @return If an error occurs the error message contains the reason.
+     */
+    public OneResponse vmgroupDel()
+    {
+        return vmgroupDel(client, id);
     }
 
     // =================================

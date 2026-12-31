@@ -10,12 +10,13 @@ AssertFileNotEmpty=/var/lib/one/.one/sunstone_auth
 Type=simple
 Group=oneadmin
 User=oneadmin
-ExecStartPre=-/usr/sbin/logrotate -f /etc/logrotate.d/opennebula-fireedge -s /var/lib/one/.logrotate.status
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 ExecStart=/bin/sh -c 'exec node /usr/lib/one/fireedge/dist/index.js >>/var/log/one/fireedge.log 2>>/var/log/one/fireedge.error'
 StartLimitInterval=60
 StartLimitBurst=3
 Restart=on-failure
 RestartSec=5
+SyslogIdentifier=opennebula-fireedge
 
 [Install]
 WantedBy=multi-user.target

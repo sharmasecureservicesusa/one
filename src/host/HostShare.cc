@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------*/
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems             */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems             */
 /*                                                                         */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may */
 /* not use this file except in compliance with the License. You may obtain */
@@ -31,15 +31,15 @@ using namespace std;
 /* ------------------------------------------------------------------------ */
 
 HostShare::HostShare():
-        ObjectXML(),
-        mem_usage(0),
-        cpu_usage(0),
-        total_mem(0),
-        total_cpu(0),
-        max_mem(0),
-        max_cpu(0),
-        running_vms(0),
-        vms_thread(1){};
+    ObjectXML(),
+    mem_usage(0),
+    cpu_usage(0),
+    total_mem(0),
+    total_cpu(0),
+    max_mem(0),
+    max_cpu(0),
+    running_vms(0),
+    vms_thread(1) {};
 
 ostream& operator<<(ostream& os, const HostShare& hs)
 {
@@ -59,17 +59,17 @@ string& HostShare::to_xml(string& xml) const
     ostringstream   oss;
 
     oss << "<HOST_SHARE>"
-          << "<MEM_USAGE>"  << mem_usage  << "</MEM_USAGE>"
-          << "<CPU_USAGE>"  << cpu_usage  << "</CPU_USAGE>"
-          << "<TOTAL_MEM>"  << total_mem  << "</TOTAL_MEM>"
-          << "<TOTAL_CPU>"  << total_cpu  << "</TOTAL_CPU>"
-          << "<MAX_MEM>"    << max_mem    << "</MAX_MEM>"
-          << "<MAX_CPU>"    << max_cpu    << "</MAX_CPU>"
-          << "<RUNNING_VMS>"<<running_vms <<"</RUNNING_VMS>"
-          << "<VMS_THREAD>" << vms_thread <<"</VMS_THREAD>"
-          << ds.to_xml(ds_xml)
-          << pci.to_xml(pci_xml)
-          << numa.to_xml(numa_xml)
+        << "<MEM_USAGE>"  << mem_usage  << "</MEM_USAGE>"
+        << "<CPU_USAGE>"  << cpu_usage  << "</CPU_USAGE>"
+        << "<TOTAL_MEM>"  << total_mem  << "</TOTAL_MEM>"
+        << "<TOTAL_CPU>"  << total_cpu  << "</TOTAL_CPU>"
+        << "<MAX_MEM>"    << max_mem    << "</MAX_MEM>"
+        << "<MAX_CPU>"    << max_cpu    << "</MAX_CPU>"
+        << "<RUNNING_VMS>"<<running_vms <<"</RUNNING_VMS>"
+        << "<VMS_THREAD>" << vms_thread <<"</VMS_THREAD>"
+        << ds.to_xml(ds_xml)
+        << pci.to_xml(pci_xml)
+        << numa.to_xml(numa_xml)
         << "</HOST_SHARE>";
 
     xml = oss.str();
@@ -94,8 +94,8 @@ int HostShare::from_xml_node(const xmlNodePtr node)
     rc += xpath<long long>(total_mem, "/HOST_SHARE/TOTAL_MEM", -1);
     rc += xpath<long long>(total_cpu, "/HOST_SHARE/TOTAL_CPU", -1);
 
-    rc += xpath<long long>(max_mem , "/HOST_SHARE/MAX_MEM", -1);
-    rc += xpath<long long>(max_cpu , "/HOST_SHARE/MAX_CPU", -1);
+    rc += xpath<long long>(max_mem, "/HOST_SHARE/MAX_MEM", -1);
+    rc += xpath<long long>(max_cpu, "/HOST_SHARE/MAX_CPU", -1);
 
     rc += xpath<long long>(running_vms, "/HOST_SHARE/RUNNING_VMS", -1);
 
@@ -113,8 +113,6 @@ int HostShare::from_xml_node(const xmlNodePtr node)
     rc += ds.from_xml_node(content[0]);
 
     ObjectXML::free_nodes(content);
-
-    content.clear();
 
     if (rc != 0)
     {
@@ -134,8 +132,6 @@ int HostShare::from_xml_node(const xmlNodePtr node)
 
     ObjectXML::free_nodes(content);
 
-    content.clear();
-
     if (rc != 0)
     {
         return -1;
@@ -151,8 +147,6 @@ int HostShare::from_xml_node(const xmlNodePtr node)
 
         ObjectXML::free_nodes(content);
 
-        content.clear();
-
         if (rc != 0)
         {
             return -1;
@@ -166,7 +160,7 @@ int HostShare::from_xml_node(const xmlNodePtr node)
 /* -------------------------------------------------------------------------- */
 
 static void set_reserved_metric(long long& value, long long mvalue,
-        string& reserved)
+                                string& reserved)
 {
     bool abs = true;
 
@@ -210,24 +204,23 @@ static void set_reserved_metric(long long& value, long long mvalue,
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-void HostShare::set_monitorization(Template& ht, string& rcpu, string& rmem)
+void HostShare::set_monitorization(Template& ht, HostShareConf &conf)
 {
-    ht.get("TOTALCPU", total_cpu);
-    ht.erase("TOTALCPU");
-    set_reserved_metric(max_cpu, total_cpu, rcpu);
+    if (conf.total_cpu != -1)
+    {
+        total_cpu = conf.total_cpu;
+        set_reserved_metric(max_cpu, total_cpu, conf.rcpu);
+    }
 
-    ht.get("TOTALMEMORY", total_mem);
-    ht.erase("TOTALMEMORY");
-    set_reserved_metric(max_mem, total_mem, rmem);
+    if (conf.total_mem != -1)
+    {
+        total_mem = conf.total_mem;
+        set_reserved_metric(max_mem, total_mem, conf.rmem);
+    }
 
-    set_monitorization(ht);
-}
-
-void HostShare::set_monitorization(Template& ht)
-{
     ds.set_monitorization(ht);
 
-    pci.set_monitorization(ht);
+    pci.set_monitorization(ht, conf);
 
     numa.set_monitorization(ht, vms_thread);
 }
@@ -246,7 +239,7 @@ void HostShare::update_capacity(Template& ht, string& rcpu, string& rmem)
 
     if ( ht.get("VMS_THREAD", vthread) )
     {
-        if ( vthread <= 0 )
+        if ( vthread == 0 )
         {
             vthread = 1;
 
@@ -326,22 +319,18 @@ bool HostShare::test_compute(int cpu, long long mem, std::string &error) const
 
 bool HostShare::test_pci(vector<VectorAttribute *>& pci_devs, string& error) const
 {
-    bool fits = pci.test(pci_devs);
-
     error = "Unavailable PCI device.";
 
-    return fits;
+    return pci.test(pci_devs);
 }
 
 /* -------------------------------------------------------------------------- */
 
 bool HostShare::test_numa(HostShareCapacity &sr, string& error) const
 {
-    bool fits = numa.test(sr);
-
     error = "Cannot allocate NUMA topology";
 
-    return fits;
+    return numa.test(sr);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -354,7 +343,7 @@ void HostShare::add(HostShareCapacity &sr)
 
     ds.add(sr);
 
-    pci.add(sr.pci, sr.vmid);
+    pci.add(sr);
 
     numa.add(sr);
 
@@ -370,7 +359,7 @@ void HostShare::del(HostShareCapacity &sr)
 
     ds.del(sr);
 
-    pci.del(sr.pci, sr.vmid);
+    pci.del(sr);
 
     numa.del(sr);
 
@@ -386,9 +375,9 @@ void HostShare::revert_pci(HostShareCapacity &sr)
 
 /* -------------------------------------------------------------------------- */
 
-bool HostShare::test(HostShareCapacity& sr, string& error) const
+bool HostShare::test(HostShareCapacity& sr, string& error, bool enforce) const
 {
-    if ( !test_compute(sr.cpu, sr.mem, error) )
+    if ( enforce && !test_compute(sr.cpu, sr.mem, error) )
     {
         return false;
     }

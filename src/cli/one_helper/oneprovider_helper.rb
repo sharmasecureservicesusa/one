@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -15,197 +15,384 @@
 #--------------------------------------------------------------------------- #
 
 require 'json'
+require 'tempfile'
 require 'yaml'
 
-require 'provision_element'
+require 'ods_helper'
+require 'cloud/CloudClient'
 
-# OneProvider Helper
-class OneProviderHelper < OpenNebulaHelper::OneHelper
+# OneForm provider command helper
+class OneProviderHelper < ODSHelper
 
-    TAG = OneProvision::ProvisionElement::TEMPLATE_TAG
+    REDACTED_MARK = '__redacted__'
+    SECRET_MARK   = '************'
+    UPDATE_ATTRS  = [:name, :description, :connection]
 
-    # Resource name
-    def self.rname
-        'DOCUMENT'
-    end
-
-    # Configuration file name
+    # Configuration file
     def self.conf_file
         'oneprovider.yaml'
     end
 
-    # Format pool for CLI list operation
-    def format_pool(_)
+    def self.client_class
+        OneForm::Client
+    end
+
+    def self.template_tag
+        :PROVIDER_BODY
+    end
+
+    # Get provider pool
+    def format_provider_pool
         config_file = self.class.table_conf
 
         CLIHelper::ShowTable.new(config_file, self) do
-            column :ID, 'Provider identifier', :size => 4 do |p|
-                p['ID']
+            column :ID, 'ID', :size => 10 do |d|
+                d[:ID]
             end
 
-            column :NAME, 'Name of the provider', :left, :size => 25 do |p|
-                p['NAME']
+            column :USER, 'Username', :left, :size => 15 do |d|
+                d[:UNAME]
+            end
+
+            column :GROUP, 'Group', :left, :size => 15 do |d|
+                d[:GNAME]
+            end
+
+            column :NAME, 'Name', :left, :expand => true do |d|
+                d[:NAME]
             end
 
             column :REGTIME,
                    'Registration time of the Provider',
-                   :size => 15 do |p|
-                p.extend(CLIHelper::HashWithSearch)
-                p = JSON.parse(p.dsearch("TEMPLATE/#{TAG}"))
+                   :size => 15 do |d|
+                begin
+                    provider_body = d[:TEMPLATE][:PROVIDER_BODY]
+                    timestamp     = provider_body[:registration_time]
 
-                OpenNebulaHelper.time_to_str(p['registration_time'])
+                    OpenNebulaHelper.time_to_str(timestamp)
+                rescue NoMethodError, KeyError, TypeError
+                    'N/A'
+                end
             end
 
-            default :ID, :NAME, :REGTIME
+            default :ID, :USER, :GROUP, :NAME, :REGTIME
         end
     end
 
-    # Shows provider information
+    # List provider pool
     #
-    # @param id      [Integer] Provider ID
-    # @param options [Hash]    User CLI options
-    #
-    # @return [Array] [rc, information to show]
-    def show_resource(id, options)
-        # Add body paremter to get resource in hash format
-        options[:body]    = true
-        options[:decrypt] = true
-        info              = super
+    # @param client  [Service::Client] Petition client
+    # @param options [Hash]            CLI options
+    def list(client, options)
+        params = {}
+        params[:include_sensitive] = true if options[:sensitive]
+        params[:enabled] = true if options[:enabled]
 
-        return info if info[0] != 0
+        response = client.list_providers(params)
 
-        if options[:json]
-            info[1]['DOCUMENT']['TEMPLATE'][TAG] = JSON.parse(
-                info[1]['DOCUMENT']['TEMPLATE'][TAG]
-            )
-            info[1] = JSON.pretty_generate(info[1])
-        elsif options[:yaml]
-            yaml = YAML.safe_load(info[1])
-            yaml['DOCUMENT']['TEMPLATE'][TAG] = JSON.parse(
-                yaml['DOCUMENT']['TEMPLATE'][TAG]
-            )
-            info[1] = yaml.to_yaml(:indent => 4)
-        end
-
-        info
-    end
-
-    # Format resource to output it in show command
-    #
-    # @param provider [Hash] Provider information
-    def format_resource(provider, _)
-        str_h1 = '%-80s'
-        id     = provider['ID']
-        body   = provider.body
-
-        CLIHelper.print_header(str_h1 % "PROVIDER #{id} INFORMATION")
-        puts format('ID   : %<s>s', :s => id)
-        puts format('NAME : %<s>s', :s => provider['NAME'])
-
-        # Get max size to adjust all the values
-        size = body['connection'].keys.map {|k| k.size }.max
-        data = {}
-
-        # Generate data value with the new key adjusted format
-        body['connection'].map {|k, v| data[k.ljust(size)] = v }
-
-        puts
-        CLIHelper.print_header(str_h1 % 'CONNECTION INFORMATION')
-        data.each do |key, value|
-            CLIHelper.scr_bold
-            print "#{key} : "
-            CLIHelper.scr_restore
-            puts value
-        end
-    end
-
-    #######################################################################
-    # Helper provider functions
-    #######################################################################
-
-    # Creates a new provider
-    #
-    # @param template [String] Path to file with template information
-    #
-    # @param [Integer] Provider ID
-    def create(template)
-        rc = validate(template)
-
-        return rc if OpenNebula.is_error?(rc)
-
-        xml      = OneProvision::Provider.build_xml
-        provider = OneProvision::Provider.new(xml, @client)
-
-        rc = provider.allocate(rc)
-
-        return rc if OpenNebula.is_error?(rc)
-
-        rc = provider.info(true)
-
-        return rc if OpenNebula.is_error?(rc)
-
-        provider['ID']
-    end
-
-    # Updates provider information
-    #
-    # @param provider [OneProvision::Provider] Provider object
-    # @param file     [String]                 Path to file with update content
-    # @param plain    [Boolean]                True to update plain
-    #
-    # @return [0, OpenNebula::Error]
-    def update(provider, file, plain)
-        OpenNebulaHelper.update_obj(provider, file, plain) do |prov|
-            if plain
-                JSON.pretty_generate(prov.plain)
-            else
-                JSON.pretty_generate(prov.body)
-            end
-        end
-    end
-
-    private
-
-    # Validates that configuration file can be loaded and it follows structure
-    #
-    # @param template [String] Path to file with template information
-    #
-    # @return [YAML] Template in YAML format
-    def validate(template)
-        begin
-            template = YAML.load_file(template)
-
-            raise 'Name not found' unless template['name']
-            raise 'Connection info not found' unless template['connection']
-
-            unless OneProvision::Terraform::PROVIDERS.include?(
-                template['provider']
-            )
-                raise 'Invalid provider, available providers: ' \
-                      "#{OneProvision::Terraform::PROVIDERS.join(', ')}"
-            end
-
-            template
-        rescue StandardError => e
-            OpenNebula::Error.new("ERROR: #{e}")
-        end
-    end
-
-    # Returns a new provider object
-    #
-    # @param id [Integer] Provider ID
-    def factory(id = nil)
-        if id
-            OneProvision::Provider.new_with_id(id, @client)
+        if CloudClient.is_error?(response)
+            [response[:err_code], response[:message]]
         else
-            OneProvision::Provider.new(OneProvision::Provider.build_xml,
-                                       @client)
+            if options[:json]
+                [0, JSON.pretty_generate(response)]
+            elsif options[:yaml]
+                [0, response.to_yaml(:indent => 4)]
+            else
+                table = format_provider_pool
+
+                table.show(response, options)
+                table.describe_columns if options[:describe]
+
+                0
+            end
         end
     end
 
-    # Returns provider pool
-    def factory_pool(_)
-        OneProvision::ProviderPool.new(@client)
+    # List provider pool continuously
+    #
+    # @param client  [Service::Client] Petition client
+    # @param options [Hash]            CLI options
+    def top(client, options)
+        options[:delay] ? delay = options[:delay] : delay = 4
+
+        begin
+            loop do
+                CLIHelper.scr_cls
+                CLIHelper.scr_move(0, 0)
+
+                list(client, options)
+
+                sleep delay
+            end
+        rescue StandardError => e
+            STDERR.puts e.message
+            exit(-1)
+        end
+
+        0
     end
+
+    # Show provider detailed information
+    #
+    # @param client      [OneForm::Client] Petition client
+    # @param provider_id [Integer] Provider ID
+    # @param options     [Hash] CLI options
+    def show(client, provider_id, options)
+        params = {}
+        params[:include_sensitive] = true if options[:sensitive]
+
+        response = client.get_provider(provider_id, params)
+
+        if CloudClient.is_error?(response)
+            [response[:err_code], response[:message]]
+        else
+            if options[:json]
+                [0, JSON.pretty_generate(response)]
+            elsif options[:yaml]
+                [0, response.to_yaml(:indent => 4)]
+            else
+                str    = '%-20s: %-20s'
+                str_h1 = '%-80s'
+
+                body     = response[:TEMPLATE][:PROVIDER_BODY]
+                reg_time = OpenNebulaHelper.time_to_str(body[:registration_time])
+
+                CLIHelper.print_header(
+                    str_h1 % "PROVIDER #{response[:ID]} INFORMATION"
+                )
+
+                puts Kernel.format str, 'ID',   response[:ID]
+                puts Kernel.format str, 'NAME', response[:NAME]
+                puts Kernel.format str, 'DESCRIPTION', body[:description]
+                puts Kernel.format str, 'USER', response[:UNAME]
+                puts Kernel.format str, 'GROUP', response[:GNAME]
+                puts Kernel.format str, 'DRIVER', body[:driver]
+                puts Kernel.format str, 'VERSION', body[:version]
+                puts Kernel.format str, 'REGISTRATION TIME', reg_time
+
+                puts
+
+                CLIHelper.print_header(str_h1 % 'PERMISSIONS', false)
+
+                ['OWNER', 'GROUP', 'OTHER'].each do |e|
+                    mask = '---'
+                    permissions_hash = response[:PERMISSIONS]
+                    mask[0] = 'u' if permissions_hash["#{e}_U".to_sym] == '1'
+                    mask[1] = 'm' if permissions_hash["#{e}_M".to_sym] == '1'
+                    mask[2] = 'a' if permissions_hash["#{e}_A".to_sym] == '1'
+
+                    puts Kernel.format str, e, mask
+                end
+
+                puts
+
+                CLIHelper.print_header(str_h1 % 'CONNECTION VALUES', false)
+
+                connection_values = body[:connection] || {}
+                connection_values.each do |key, value|
+                    value_text = value.to_s == REDACTED_MARK ? SECRET_MARK : value.to_s
+                    puts Kernel.format(str, key.to_s, value_text)
+                end
+
+                puts
+
+                CLIHelper.print_header(str_h1 % 'ASSOCIATED PROVISIONS', false)
+                ids = body[:provision_ids]
+                puts Kernel.format str, 'IDS:', ids.empty? ? '--' : ids.join(', ')
+
+                puts
+
+                remaining = body.reject do |k, _|
+                    [
+                        :name,
+                        :description,
+                        :fireedge,
+                        :user_inputs,
+                        :connection,
+                        :registration_time,
+                        :provision_ids,
+                        :version,
+                        :driver
+                    ].include?(k)
+                end
+
+                if remaining.any?
+                    CLIHelper.print_header('USER TEMPLATE', false)
+                    puts JSON.pretty_generate(remaining)
+                end
+
+                0
+            end
+        end
+    end
+
+    # Create a provider from a driver
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param driver_name [String] Driver name
+    # @param file_path [String, nil] Optional JSON input path
+    # @return [Integer, Array] CLI result
+    def create(client, driver_name, file_path)
+        body = self.class.read_json_input(file_path) || {}
+        doc  = client.get_driver(driver_name)
+
+        return [doc[:err_code], doc[:message]] if CloudClient.is_error?(doc)
+
+        body[:connection_values] = get_user_values(doc[:connection]) unless body[:connection_values]
+
+        response = client.create_provider(driver_name, body)
+        return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+
+        puts "ID: #{response[:ID]}"
+
+        0
+    end
+
+    # Update a provider from a file or editor
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param provider_id [Integer] Provider ID
+    # @param file_path [String, nil] Optional JSON input path
+    # @return [Integer, Array] CLI result
+    def update(client, provider_id, file_path)
+        original_connection = nil
+
+        if file_path
+            path = file_path
+        else
+            response = client.get_provider(provider_id, :include_sensitive => true)
+            return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+
+            body = response[:TEMPLATE][:PROVIDER_BODY].select do |key, _|
+                UPDATE_ATTRS.include?(key.to_sym)
+            end
+            original_connection = body[:connection]
+
+            tmp  = Tempfile.new("provider_#{provider_id}_tmp")
+            path = tmp.path
+
+            tmp.write(JSON.pretty_generate(body))
+            tmp.flush
+
+            if ENV['EDITOR']
+                editor_path = ENV['EDITOR']
+            else
+                editor_path = OpenNebulaHelper::EDITOR_PATH
+            end
+
+            system("#{editor_path} #{path}")
+
+            unless $CHILD_STATUS.exitstatus.zero?
+                STDERR.puts 'Editor not defined'
+                exit(-1)
+            end
+
+            tmp.close
+        end
+
+        body = self.class.read_json_input(path)
+
+        # Do not request a connection update when the editor left it unchanged.
+        body.delete(:connection) if !file_path && body[:connection] == original_connection
+
+        response = client.update_provider(provider_id, body)
+
+        if CloudClient.is_error?(response)
+            [response[:err_code], response[:message]]
+        else
+            0
+        end
+    end
+
+    # Rename a provider
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param provider_id [Integer] Provider ID
+    # @param name [String] New name
+    # @return [Integer, Array] CLI result
+    def rename(client, provider_id, name)
+        response = client.update_provider(provider_id, { :name => name })
+        return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+
+        0
+    end
+
+    # Change the group of providers
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param ids [Array<Integer>] Provider IDs
+    # @param group_id [Integer] New group ID
+    # @return [Integer, Array] CLI result
+    def chgrp(client, ids, group_id)
+        ids.each do |id|
+            response = client.chgrp_provider(id, group_id)
+            return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+        end
+
+        0
+    end
+
+    # Change the owner and optional group of providers
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param ids [Array<Integer>] Provider IDs
+    # @param user_id [Integer] New owner ID
+    # @param group_id [Integer, nil] Optional group ID
+    # @return [Integer, Array] CLI result
+    def chown(client, ids, user_id, group_id = nil)
+        ids.each do |id|
+            response = client.chown_provider(id, user_id, group_id)
+            return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+        end
+
+        0
+    end
+
+    # Change provider permissions
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param ids [Array<Integer>] Provider IDs
+    # @param octet [Integer] Permission octet
+    # @return [Integer, Array] CLI result
+    def chmod(client, ids, octet)
+        ids.each do |id|
+            response = client.chmod_provider(id, octet)
+            return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+        end
+
+        0
+    end
+
+    # Delete providers
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param ids [Array<Integer>] Provider IDs
+    # @return [Integer, Array] CLI result
+    def delete(client, ids)
+        ids.each do |id|
+            response = client.delete_provider(id)
+            return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+        end
+
+        0
+    end
+
+    def get_user_values(user_inputs)
+        super || {}
+    end
+
+    # Provider connection strings without defaults must not be empty
+    def ask_string_input(header, default, match)
+        return super if match&.dig(:type) == 'list'
+
+        loop do
+            answer = super
+            return answer unless answer.to_s.empty?
+
+            puts '    Input cannot be empty. Please try again.'
+        end
+    end
+
+    private :format_provider_pool, :get_user_values, :ask_user_inputs, :ask_string_input
 
 end

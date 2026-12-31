@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright 2002-2021, OpenNebula Project, OpenNebula Systems
+ * Copyright 2002-2026, OpenNebula Project, OpenNebula Systems
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -190,7 +190,7 @@ public abstract class Pool{
 
             builder = DocumentBuilderFactory.newInstance().newDocumentBuilder();
             doc = builder.parse(
-                new ByteArrayInputStream(info.getMessage().getBytes()));
+                new ByteArrayInputStream(info.getMessage().getBytes("UTF-8")));
             xml = doc.getDocumentElement();
 
             poolElements = (NodeList) xpath.evaluate(elementName, xml, XPathConstants.NODESET);

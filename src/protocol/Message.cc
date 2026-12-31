@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -19,7 +19,8 @@
 #include "ProtocolMessages.h"
 
 template<>
-const EString<MonitorDriverMessages> monitor_msg_t::_type_str({
+const EString<MonitorDriverMessages> monitor_msg_t::_type_str(
+{
     {"UNDEFINED", MonitorDriverMessages::UNDEFINED},
     {"INIT", MonitorDriverMessages::INIT},
     {"FINALIZE", MonitorDriverMessages::FINALIZE},
@@ -28,13 +29,15 @@ const EString<MonitorDriverMessages> monitor_msg_t::_type_str({
     {"BEACON_HOST", MonitorDriverMessages::BEACON_HOST},
     {"SYSTEM_HOST", MonitorDriverMessages::SYSTEM_HOST},
     {"STATE_VM", MonitorDriverMessages::STATE_VM},
+    {"EXEC_VM", MonitorDriverMessages::EXEC_VM},
     {"START_MONITOR", MonitorDriverMessages::START_MONITOR},
     {"STOP_MONITOR", MonitorDriverMessages::STOP_MONITOR},
     {"LOG", MonitorDriverMessages::LOG}
 });
 
 template<>
-const EString<InformationManagerMessages> im_msg_t::_type_str({
+const EString<InformationManagerMessages> im_msg_t::_type_str(
+{
     {"UNDEFINED", InformationManagerMessages::UNDEFINED},
     {"INIT", InformationManagerMessages::INIT},
     {"FINALIZE", InformationManagerMessages::FINALIZE},
@@ -45,12 +48,14 @@ const EString<InformationManagerMessages> im_msg_t::_type_str({
     {"STOP_MONITOR", InformationManagerMessages::STOP_MONITOR},
     {"HOST_STATE", InformationManagerMessages::HOST_STATE},
     {"VM_STATE", InformationManagerMessages::VM_STATE},
+    {"VM_EXEC", InformationManagerMessages::VM_EXEC},
     {"HOST_SYSTEM", InformationManagerMessages::HOST_SYSTEM},
     {"RAFT_STATUS", InformationManagerMessages::RAFT_STATUS},
 });
 
 template<>
-const EString<ImageManagerMessages> image_msg_t::_type_str({
+const EString<ImageManagerMessages> image_msg_t::_type_str(
+{
     {"UNDEFINED", ImageManagerMessages::UNDEFINED},
     {"INIT", ImageManagerMessages::INIT},
     {"FINALIZE", ImageManagerMessages::FINALIZE},
@@ -63,11 +68,14 @@ const EString<ImageManagerMessages> image_msg_t::_type_str({
     {"SNAP_DELETE", ImageManagerMessages::SNAP_DELETE},
     {"SNAP_REVERT", ImageManagerMessages::SNAP_REVERT},
     {"SNAP_FLATTEN", ImageManagerMessages::SNAP_FLATTEN},
+    {"INCREMENT_FLATTEN", ImageManagerMessages::INCREMENT_FLATTEN},
+    {"RESTORE", ImageManagerMessages::RESTORE},
     {"LOG", ImageManagerMessages::LOG},
 });
 
 template<>
-const EString<AuthManagerMessages> auth_msg_t::_type_str({
+const EString<AuthManagerMessages> auth_msg_t::_type_str(
+{
     {"UNDEFINED", AuthManagerMessages::UNDEFINED},
     {"INIT", AuthManagerMessages::INIT},
     {"FINALIZE", AuthManagerMessages::FINALIZE},
@@ -77,7 +85,8 @@ const EString<AuthManagerMessages> auth_msg_t::_type_str({
 });
 
 template<>
-const EString<IPAMManagerMessages> ipam_msg_t::_type_str({
+const EString<IPAMManagerMessages> ipam_msg_t::_type_str(
+{
     {"UNDEFINED", IPAMManagerMessages::UNDEFINED},
     {"INIT", IPAMManagerMessages::INIT},
     {"FINALIZE", IPAMManagerMessages::FINALIZE},
@@ -86,11 +95,14 @@ const EString<IPAMManagerMessages> ipam_msg_t::_type_str({
     {"GET_ADDRESS", IPAMManagerMessages::GET_ADDRESS},
     {"ALLOCATE_ADDRESS", IPAMManagerMessages::ALLOCATE_ADDRESS},
     {"FREE_ADDRESS", IPAMManagerMessages::FREE_ADDRESS},
+    {"VNET_CREATE", IPAMManagerMessages::VNET_CREATE},
+    {"VNET_DELETE", IPAMManagerMessages::VNET_DELETE},
     {"LOG", IPAMManagerMessages::LOG},
 });
 
 template<>
-const EString<MarketPlaceManagerMessages> market_msg_t::_type_str({
+const EString<MarketPlaceManagerMessages> market_msg_t::_type_str(
+{
     {"UNDEFINED", MarketPlaceManagerMessages::UNDEFINED},
     {"INIT", MarketPlaceManagerMessages::INIT},
     {"FINALIZE", MarketPlaceManagerMessages::FINALIZE},
@@ -101,7 +113,8 @@ const EString<MarketPlaceManagerMessages> market_msg_t::_type_str({
 });
 
 template<>
-const EString<TransferManagerMessages> transfer_msg_t::_type_str({
+const EString<TransferManagerMessages> transfer_msg_t::_type_str(
+{
     {"UNDEFINED", TransferManagerMessages::UNDEFINED},
     {"INIT", TransferManagerMessages::INIT},
     {"FINALIZE", TransferManagerMessages::FINALIZE},
@@ -111,7 +124,8 @@ const EString<TransferManagerMessages> transfer_msg_t::_type_str({
 });
 
 template<>
-const EString<VMManagerMessages> vm_msg_t::_type_str({
+const EString<VMManagerMessages> vm_msg_t::_type_str(
+{
     {"UNDEFINED", VMManagerMessages::UNDEFINED},
     {"INIT", VMManagerMessages::INIT},
     {"FINALIZE", VMManagerMessages::FINALIZE},
@@ -140,14 +154,31 @@ const EString<VMManagerMessages> vm_msg_t::_type_str({
     {"DRIVER_CANCEL", VMManagerMessages::DRIVER_CANCEL},
     {"LOG", VMManagerMessages::LOG},
     {"RESIZE", VMManagerMessages::RESIZE},
+    {"BACKUP", VMManagerMessages::BACKUP},
+    {"UPDATENIC", VMManagerMessages::UPDATENIC},
+    {"BACKUPCANCEL", VMManagerMessages::BACKUPCANCEL},
+    {"EXEC", VMManagerMessages::EXEC},
+    {"EXEC_CANCEL", VMManagerMessages::EXEC_CANCEL},
 });
 
 template<>
-const EString<HookManagerMessages> hook_msg_t::_type_str({
+const EString<HookManagerMessages> hook_msg_t::_type_str(
+{
     {"UNDEFINED", HookManagerMessages::UNDEFINED},
     {"INIT", HookManagerMessages::INIT},
     {"FINALIZE", HookManagerMessages::FINALIZE},
     {"EXECUTE", HookManagerMessages::EXECUTE},
     {"RETRY", HookManagerMessages::RETRY},
     {"LOG", HookManagerMessages::LOG},
+});
+
+template<>
+const EString<SchedulerManagerMessages> scheduler_msg_t::_type_str(
+{
+    {"UNDEFINED", SchedulerManagerMessages::UNDEFINED},
+    {"INIT", SchedulerManagerMessages::INIT},
+    {"FINALIZE", SchedulerManagerMessages::FINALIZE},
+    {"PLACE", SchedulerManagerMessages::PLACE},
+    {"OPTIMIZE", SchedulerManagerMessages::OPTIMIZE},
+    {"LOG", SchedulerManagerMessages::LOG},
 });

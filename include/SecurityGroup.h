@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -26,8 +26,6 @@
 class SecurityGroup : public PoolObjectSQL
 {
 public:
-
-    virtual ~SecurityGroup() = default;
 
     /**
      * Function to print the SecurityGroup object into a string in XML format
@@ -109,14 +107,14 @@ public:
      *
      * @return a group of vector attributes
      */
-     void get_rules(std::vector<VectorAttribute*>& result) const;
+    void get_rules(std::vector<VectorAttribute*>& result) const;
 
-     /**
-      * Commit SG changes to associated VMs
-      *   @param recover, if true It will propagate the changes to VMs in error
-      *   and those being updated. Otherwise all VMs associated with the SG will
-      *   be updated
-      */
+    /**
+     * Commit SG changes to associated VMs
+     *   @param recover, if true It will propagate the changes to VMs in error
+     *   and those being updated. Otherwise all VMs associated with the SG will
+     *   be updated
+     */
     void commit(bool recover)
     {
         if (!recover)
@@ -139,9 +137,24 @@ public:
         return outdated.pop(id);
     }
 
+    bool is_outdated(int id)
+    {
+        return outdated.contains(id);
+    }
+
+    int add_outdated(int id)
+    {
+        return outdated.add(id);
+    }
+
     int add_updating(int id)
     {
         return updating.add(id);
+    }
+
+    bool is_updating(int id)
+    {
+        return updating.contains(id);
     }
 
     int del_updating(int id)
@@ -193,7 +206,7 @@ private:
      *    @param error string describing the error if any
      *    @return 0 on success
      */
-    int post_update_template(std::string& error) override;
+    int post_update_template(std::string& error, Template *_old_tmpl) override;
 
     // *************************************************************************
     // DataBase implementation (Private)

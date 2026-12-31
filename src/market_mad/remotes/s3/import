@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -34,14 +34,9 @@ end
 
 UTILS_PATH = File.join(File.dirname(__FILE__), '../../datastore')
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 $LOAD_PATH << RUBY_LIB_LOCATION + '/cli'
@@ -81,7 +76,8 @@ app_prefix        = xpath(xml, 'MARKETPLACE/TEMPLATE/APP_PREFIX')        || 'mar
 signature_version = xpath(xml, 'MARKETPLACE/TEMPLATE/SIGNATURE_VERSION')
 endpoint          = xpath(xml, 'MARKETPLACE/TEMPLATE/ENDPOINT')
 force_path_style  = xpath(xml, 'MARKETPLACE/TEMPLATE/FORCE_PATH_STYLE')
-read_length       = xpath(xml, 'MARKETPLACE/TEMPLATE/READx_LENGTH')
+read_length       = xpath(xml, 'MARKETPLACE/TEMPLATE/READ_LENGTH') ||
+                    xpath(xml, 'MARKETPLACE/TEMPLATE/READx_LENGTH')
 
 name   = "#{app_prefix}-#{id}"
 source = "s3://#{bucket}/#{name}"

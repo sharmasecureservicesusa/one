@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # ---------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                  #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                  #
 #                                                                              #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may      #
 # not use this file except in compliance with the License. You may obtain      #
@@ -28,14 +28,9 @@ else
     ETC_LOCATION      = ONE_LOCATION + '/etc/'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 
@@ -58,7 +53,7 @@ begin
     xml.initialize_xml(STDIN.read, 'AUTHN')
 
     user   = URI_PARSER.unescape(xml['/AUTHN/USERNAME'])
-    secret = URI_PARSER.unescape(xml['/AUTHN/SECRET'])
+    secret = xml['/AUTHN/SECRET']
 rescue StandardError
     STDERR.puts 'Invalid XML input'
     exit(-1)
@@ -89,7 +84,7 @@ order.each do |servers|
             Timeout.timeout(timeout) do
                 ldap=OpenNebula::LdapAuth.new(server_conf)
 
-                user_dn, user_uid, user_group_name = ldap.find_user(user)
+                user_dn, user_uid, user_group_name, memberof = ldap.find_user(user)
 
                 if !user_dn
                     STDERR.puts "User #{user} not found"
@@ -103,7 +98,7 @@ order.each do |servers|
                 end
 
                 if server_conf[:group]
-                    if !ldap.is_in_group?(user_group_name, server_conf[:group])
+                    if !ldap.is_in_group?(user_group_name, server_conf[:group], memberof)
                         STDERR.puts "User #{user} is not in group #{server_conf[:group]}"
                         break
                     end

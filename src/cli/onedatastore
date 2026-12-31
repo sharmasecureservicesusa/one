@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -26,14 +26,9 @@ else
     GEMS_LOCATION     = ONE_LOCATION + '/share/gems'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 $LOAD_PATH << RUBY_LIB_LOCATION + '/cli'
@@ -91,16 +86,22 @@ CommandParser::CmdParser.new(ARGV) do
     ########################################################################
 
     create_desc = <<-EOT.unindent
-        Creates a new Datastore from the given template file
+        Creates a new Datastore from the given template
+
+        #{OpenNebulaHelper::TEMPLATE_INPUT}
     EOT
 
-    command :create, create_desc, :file,
+    command :create, create_desc, [:file, nil],
             :options => [OneClusterHelper::CLUSTER] do
         cid = options[:cluster] || ClusterPool::NONE_CLUSTER_ID
 
         helper.create_resource(options) do |datastore|
             begin
-                template = File.read(args[0])
+                if args[0]
+                    template = File.read(args[0])
+                elsif !(stdin = OpenNebulaHelper.read_stdin).empty?
+                    template = stdin
+                end
                 datastore.allocate(template, cid)
             rescue StandardError => e
                 STDERR.puts e.message
@@ -147,12 +148,12 @@ CommandParser::CmdParser.new(ARGV) do
 
     command :chmod, chmod_desc, [:range, :datastoreid_list], :octet do
         helper.perform_actions(args[0], options, 'Permissions changed') do |obj|
-            obj.chmod_octet(args[1])
+            obj.chmod_octet(OpenNebulaHelper.to_octet(args[1]))
         end
     end
 
     list_desc = <<-EOT.unindent
-        Lists Datastores in the pool
+        Lists Datastores in the pool. #{OneDatastoreHelper.list_layout_help}
     EOT
 
     command :list, list_desc, :options => list_options do

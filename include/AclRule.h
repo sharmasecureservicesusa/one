@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -64,11 +64,11 @@ public:
     /**
      *  Set the fields of the ACL, and updates its representation
      */
-     void set(int       _oid,
-              long long _user,
-              long long _resource,
-              long long _rights,
-              long long _zone)
+    void set(int       _oid,
+             long long _user,
+             long long _resource,
+             long long _rights,
+             long long _zone)
     {
         oid      = _oid;
         user     = _user;
@@ -255,16 +255,12 @@ private:
     /**
      *  Array of PoolObjectSQL types to iterate over all types
      */
-    static const int num_pool_objects;
-
-    static const PoolObjectSQL::ObjectType pool_objects[];
+    static const std::array<PoolObjectSQL::ObjectType, 19> pool_objects;
 
     /**
      *  Array of Auth operation types to iterate over all types
      */
-    static const int num_auth_operations;
-
-    static const AuthRequest::Operation auth_operations[];
+    static const std::array<AuthRequest::Operation, 4> auth_operations;
 
     /**
      *  Objects that cannot be used with the CLUSTER(%) selector

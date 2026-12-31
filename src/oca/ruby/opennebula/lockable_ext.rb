@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -16,23 +16,12 @@
 
 require 'date'
 
-require 'opennebula/document'
-require 'opennebula/hook'
-require 'opennebula/image'
-require 'opennebula/marketplaceapp'
-require 'opennebula/template'
-require 'opennebula/virtual_machine'
-require 'opennebula/virtual_network'
-require 'opennebula/virtual_router'
-require 'opennebula/vm_group'
-require 'opennebula/vntemplate'
-
 # Module to decorate Lockable classes with the following methods:
 #   - Lock
 #   - Unlock
 #   - Synchronize
 #
-# rubocop:disable Style/ClassAndModuleChildren
+# rubocop:disable-next Style/ClassAndModuleChildren
 module OpenNebula::LockableExt
 
     # Expire timeout for locking operation
@@ -125,28 +114,28 @@ module OpenNebula::LockableExt
     def self.lockable?(obj)
         # Lockable classes
         lockable = [
-            OpenNebula::Document,
-            OpenNebula::Hook,
-            OpenNebula::Image,
-            OpenNebula::MarketPlaceApp,
-            OpenNebula::Template,
-            OpenNebula::VirtualMachine,
-            OpenNebula::VirtualNetwork,
-            OpenNebula::VirtualRouter,
-            OpenNebula::VMGroup,
-            OpenNebula::VNTemplate
+            'OpenNebula::BackupJob',
+            'OpenNebula::Document',
+            'OpenNebula::Hook',
+            'OpenNebula::Image',
+            'OpenNebula::MarketPlaceApp',
+            'OpenNebula::Template',
+            'OpenNebula::VirtualMachine',
+            'OpenNebula::VirtualNetwork',
+            'OpenNebula::VirtualRouter',
+            'OpenNebula::VMGroup',
+            'OpenNebula::VNTemplate'
         ]
 
         # Get obj class to find parents in lockable class
-        # rubocop:disable Style/TernaryParentheses
+        # rubocop:disable-next Style/TernaryParentheses
         (obj.is_a? Class) ? o_class = obj : o_class = obj.class
-        # rubocop:enable Style/TernaryParentheses
 
         found   = false
         i_class = o_class
 
         while i_class
-            if lockable.include?(i_class)
+            if lockable.include?(i_class.name)
                 found = true
                 break
             end
@@ -160,4 +149,3 @@ module OpenNebula::LockableExt
     end
 
 end
-# rubocop:enable Style/ClassAndModuleChildren

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -104,7 +104,6 @@ void TransferManager::_transfer(unique_ptr<transfer_msg_t> msg)
             case VirtualMachine::DISK_SNAPSHOT_REVERT_POWEROFF:
             case VirtualMachine::DISK_SNAPSHOT_DELETE_POWEROFF:
             case VirtualMachine::DISK_SNAPSHOT_SUSPENDED:
-            case VirtualMachine::DISK_SNAPSHOT_REVERT_SUSPENDED:
             case VirtualMachine::DISK_SNAPSHOT_DELETE_SUSPENDED:
             case VirtualMachine::DISK_SNAPSHOT_DELETE:
                 lcm->trigger_disk_snapshot_success(id);
@@ -113,6 +112,10 @@ void TransferManager::_transfer(unique_ptr<transfer_msg_t> msg)
             case VirtualMachine::DISK_RESIZE_POWEROFF:
             case VirtualMachine::DISK_RESIZE_UNDEPLOYED:
                 lcm->trigger_disk_resize_success(id);
+                break;
+
+            case VirtualMachine::RESTORE:
+                lcm->trigger_disk_restore_success(id);
                 break;
 
             default:
@@ -175,7 +178,6 @@ void TransferManager::_transfer(unique_ptr<transfer_msg_t> msg)
             case VirtualMachine::DISK_SNAPSHOT_REVERT_POWEROFF:
             case VirtualMachine::DISK_SNAPSHOT_DELETE_POWEROFF:
             case VirtualMachine::DISK_SNAPSHOT_SUSPENDED:
-            case VirtualMachine::DISK_SNAPSHOT_REVERT_SUSPENDED:
             case VirtualMachine::DISK_SNAPSHOT_DELETE_SUSPENDED:
             case VirtualMachine::DISK_SNAPSHOT_DELETE:
                 lcm->trigger_disk_snapshot_failure(id);
@@ -184,6 +186,10 @@ void TransferManager::_transfer(unique_ptr<transfer_msg_t> msg)
             case VirtualMachine::DISK_RESIZE_POWEROFF:
             case VirtualMachine::DISK_RESIZE_UNDEPLOYED:
                 lcm->trigger_disk_resize_failure(id);
+                break;
+
+            case VirtualMachine::RESTORE:
+                lcm->trigger_disk_restore_failure(id);
                 break;
 
             default:

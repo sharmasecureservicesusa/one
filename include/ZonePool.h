@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -27,8 +27,6 @@ class ZonePool : public PoolSQL
 public:
     ZonePool(SqlDB * db,
              bool    is_federation_slave);
-
-    ~ZonePool(){};
 
     /* ---------------------------------------------------------------------- */
     /* Methods for DB management                                              */
@@ -74,7 +72,7 @@ public:
      *    @param zone pointer to Zone
      *    @return 0 on success
      */
-    int update(PoolObjectSQL * objsql);
+    int update(PoolObjectSQL * objsql) override;
 
     /**
      *  Drops the Zone from the data base. The object mutex SHOULD be
@@ -85,7 +83,7 @@ public:
      *          -1 DB error,
      *          -2 object is a default Zone (ID < 100)
      */
-    int drop(PoolObjectSQL * objsql, std::string& error_msg);
+    int drop(PoolObjectSQL * objsql, std::string& error_msg) override;
 
     /**
      *  Bootstraps the database table(s) associated to the Zone pool
@@ -108,10 +106,10 @@ public:
      *  @return 0 on success
      */
     int dump(std::string& oss, const std::string& where, int sid, int eid,
-        bool desc)
+             bool desc) override
     {
         return PoolSQL::dump(oss, "ZONE_POOL", "body", one_db::zone_table,
-                where, sid, eid, desc);
+                             where, sid, eid, desc);
     };
 
     /**
@@ -120,17 +118,8 @@ public:
      *    @param _serv list of servers and associated xml-rpc endpoints
      *    @return the number of servers in the zone
      */
-    unsigned int get_zone_servers(int zone_id, std::map<int, std::string>& srv);
-
-    /**
-     *  Return the list of zones defined
-     *    @param zone_ids of the zones
-     *    @return 0 on success
-     */
-    int list_zones(std::vector<int>& zone_ids)
-    {
-        return list( zone_ids, one_db::zone_table);
-    }
+    unsigned int get_zone_servers(int zone_id,
+                                  std::map<int, std::pair<std::string, std::string>>& srv);
 
     /**
      * ID for the special local zone in stand-alone mode
@@ -143,9 +132,9 @@ private:
      *  Factory method to produce objects
      *    @return a pointer to the new object
      */
-    PoolObjectSQL * create()
+    PoolObjectSQL * create() override
     {
-        return new Zone(-1,0);
+        return new Zone(-1, 0);
     };
 };
 

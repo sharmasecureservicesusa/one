@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -16,9 +16,7 @@
 
 require 'opennebula'
 
-# rubocop:disable Style/MixinUsage
 include OpenNebula
-# rubocop:enable Style/MixinUsage
 
 require 'opennebula/document_json'
 require 'opennebula/document_pool_json'
@@ -29,4 +27,6 @@ require 'opennebula/flow/service_template'
 require 'opennebula/flow/validator'
 
 require 'models/role'
+require 'models/vmrole'
+require 'models/vrrole'
 require 'models/service'

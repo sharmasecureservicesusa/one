@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -37,7 +37,7 @@ public:
 
     // ---------------------- Constructors ------------------------------------
 
-    ObjectXML():xml(0), ctx(0) {}
+    ObjectXML(): xml(nullptr) , ctx(nullptr) {};
 
     /**
      *  Constructs an object using a XML document
@@ -65,7 +65,7 @@ public:
         xmlNodePtr cur;
         xmlChar *  str_ptr;
 
-        obj = xmlXPathEvalExpression(reinterpret_cast<const xmlChar *>(expr),ctx);
+        obj = xmlXPathEvalExpression(reinterpret_cast<const xmlChar *>(expr), ctx);
 
         if (obj == 0)
         {
@@ -81,7 +81,7 @@ public:
             case XPATH_NODESET:
                 if (obj->nodesetval == 0)
                 {
-                    return;
+                    break;
                 }
 
                 for (int i = 0; i < obj->nodesetval->nodeNr ; ++i)
@@ -134,17 +134,15 @@ public:
     template<typename T>
     int xpath(T& value, const char * xpath_expr, const T& def)
     {
-        std::vector<std::string> values;
+        std::string content;
 
-        xpaths(values, xpath_expr);
-
-        if (values.empty() == true)
+        if (xpath(content, xpath_expr, "") != 0)
         {
             value = def;
             return -1;
         }
 
-        std::istringstream iss(values[0]);
+        std::istringstream iss(content);
 
         iss >> std::dec >> value;
 
@@ -158,16 +156,6 @@ public:
     }
 
     int xpath(std::string& value, const char * xpath_expr, const char * def);
-
-    /**
-     *  Gets the value of an element from an xml string
-     *    @param value the value of the element
-     *    @param xml the xml string
-     *    @param xpath the xpath of the target element
-     *
-     *    @return -1 if the element was not found
-     */
-    static int xpath_value(std::string& value, const char *xml, const char *xpath);
 
     /**
      *  Search the Object for a given attribute in a set of object specific
@@ -206,7 +194,7 @@ public:
         {
             xpaths(results, name);
         }
-        else if (num_paths == 0)
+        else if (paths.empty())
         {
             results.clear();
         }
@@ -216,7 +204,7 @@ public:
 
             xpath << paths[0] << name;
 
-            for (int i = 1; i < num_paths ; i++)
+            for (size_t i = 1; i < paths.size() ; i++)
             {
                 xpath << '|' << paths[i] << name;
             }
@@ -234,6 +222,13 @@ public:
      */
     int get_nodes(const std::string& xpath_expr,
                   std::vector<xmlNodePtr>& content) const;
+
+    /**
+     *  Count number of nodes matching a given xpath_expr
+     *    @param xpath_expr the Xpath for the elements
+     *    @return the number of nodes found
+     */
+    int count_nodes(const std::string& xpath_expr) const;
 
     /**
      * Adds a copy of the node as a child of the node in the xpath expression.
@@ -260,13 +255,15 @@ public:
      *  Frees a vector of XMLNodes, as returned by the get_nodes function
      *    @param content the vector of xmlNodePtr
      */
-    void free_nodes(std::vector<xmlNodePtr>& content) const
+    static void free_nodes(std::vector<xmlNodePtr>& content)
     {
         for (auto it : content)
         {
             xmlFreeNode(it);
         }
-    };
+
+        content.clear();
+    }
 
     /**
      *   Updates the object representation with a new XML document. Previous
@@ -361,12 +358,7 @@ protected:
     /**
      *  Array of paths to look for attributes in search methods
      */
-    const char **paths;
-
-    /**
-     *  Number of elements in paths array
-     */
-    int num_paths;
+    std::vector<std::string> paths;
 
 private:
     /**

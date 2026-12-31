@@ -1,9 +1,25 @@
 {
-  "presets": [ "@babel/preset-env", "@babel/preset-react" ],
+  "sourceType": "unambiguous",
+  "presets": [
+    [
+      "@babel/preset-env",
+      {
+        "targets": {
+          "node": "10"
+        },
+        "useBuiltIns": "entry",
+        "corejs": 3.18
+      }
+    ],
+    ["@babel/preset-react", {
+      "runtime": "automatic"
+    }]
+  ],
   "plugins": [
     ["module-resolver", {
       "root": ["./src"],
       "alias": {
+        "modules": "./node_modules",
         "client": "./src/client",
         "server": "./src/server"
       }

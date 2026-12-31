@@ -40,11 +40,11 @@ module OneDBFsck
                           'but it does not exist')
 
                 doc.root.xpath('CLUSTER_ID').each do |e|
-                    e.text = '-1'
+                    e.content = '-1'
                 end
 
                 doc.root.xpath('CLUSTER').each do |e|
-                    e.text = ''
+                    e.content = ''
                 end
 
                 hosts_fix[row[:oid]] = { :body => doc.root.to_s, :cid => -1 }
@@ -57,7 +57,7 @@ module OneDBFsck
                               "It will be changed to #{new_cluster}")
 
                     doc.root.xpath('CLUSTER').each do |e|
-                        e.text = new_cluster
+                        e.content = new_cluster
                     end
 
                     hosts_fix[row[:oid]] = { :body => doc.root.to_s,
@@ -86,7 +86,7 @@ module OneDBFsck
 
         # DATA: FIX: Calculate the host's xml and write them to host_pool_new
         @db[:host_pool].each do |row|
-            host_doc      = nokogiri_doc(row[:body])
+            host_doc      = nokogiri_doc(row[:body], 'host_pool')
             hid           = row[:oid]
             counters_host = counters[:host][hid]
 

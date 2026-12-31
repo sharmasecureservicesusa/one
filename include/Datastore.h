@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -38,7 +38,8 @@ public:
     {
         IMAGE_DS  = 0, /** < Standard datastore for disk images */
         SYSTEM_DS = 1, /** < System datastore for disks of running VMs */
-        FILE_DS   = 2  /** < File datastore for context, kernel, initrd files */
+        FILE_DS   = 2, /** < File datastore for context, kernel, initrd files */
+        BACKUP_DS = 3  /** < Backup datastore for VMs */
     };
 
     /**
@@ -53,6 +54,7 @@ public:
             case IMAGE_DS:  return "IMAGE_DS" ; break;
             case SYSTEM_DS: return "SYSTEM_DS" ; break;
             case FILE_DS:   return "FILE_DS" ; break;
+            case BACKUP_DS: return "BACKUP_DS" ; break;
             default:        return "";
         }
     };
@@ -70,7 +72,7 @@ public:
     enum DatastoreState
     {
         READY     = 0, /** < Datastore ready to use */
-        DISABLED  = 1  /** < System Datastore can not be used */
+        DISABLED  = 1  /** < System Datastore cannot be used */
     };
 
     /**
@@ -87,8 +89,6 @@ public:
             default:        return "";
         }
     };
-
-    virtual ~Datastore() = default;
 
     /**
      * Function to print the Datastore object into a string in XML format
@@ -186,6 +186,8 @@ public:
         return type;
     };
 
+    Image::DiskType context_disk_type() const;
+
     /**
      * Modifies the given VM disk attribute adding the relevant datastore
      * attributes
@@ -219,6 +221,15 @@ public:
      */
     bool get_avail_mb(long long &avail) const;
 
+
+    /**
+     *  @return true if the datastored has been monitored
+     */
+    bool is_monitored()
+    {
+        return (free_mb != 0 || total_mb != 0 || used_mb != 0);
+    }
+
     /**
      * Returns true if the DS contains the SHARED = YES attribute
      * @return true if the DS is shared
@@ -236,10 +247,23 @@ public:
     };
 
     /**
-     * Returns true if the DS_MAD_CONF has PERSISTENT_ONLY = "YES" flag
-     * @return true if persistent only
+     * @return true if the DS_MAD_CONF has PERSISTENT_ONLY = "YES" flag
      */
     bool is_persistent_only() const;
+
+    /**
+     * (only relevant for backup datastores)
+     * @return true if the DS_MAD_CONF has CONCURRENT_FORGET = "YES" flag
+     */
+    bool is_concurrent_forget() const;
+
+    /**
+     * @return true if the datastore is enabled (only for system ds)
+     */
+    bool is_enabled() const
+    {
+        return state == READY;
+    };
 
     /**
      * Enable or disable the DS. Only for System DS.
@@ -280,8 +304,18 @@ public:
      *
      *    @return driver name or "" if not set or missing DS
      */
-
     std::string get_ds_driver();
+
+    /**
+     *  Selects a single bridge (host) from the BRIDGE_LIST attribute
+     *  by using vm_id modulo the number of entries.
+     *
+     *    @param vm_id id of the VM
+     *
+     *    @return Name of the selected bridge, or empty string if none defined
+     */
+    std::string bridge(int vm_id) const;
+
 
 private:
 
@@ -318,22 +352,22 @@ private:
     /**
      * Disk types for the Images created in this datastore
      */
-     Image::DiskType disk_type;
+    Image::DiskType disk_type;
 
     /**
      * Total datastore capacity in MB
      */
-     long long total_mb;
+    long long total_mb;
 
     /**
      * Available datastore capacity in MB
      */
-     long long free_mb;
+    long long free_mb;
 
     /**
      * Used datastore capacity in MB
      */
-     long long used_mb;
+    long long used_mb;
 
     /**
      *  Datastore state
@@ -420,13 +454,13 @@ private:
      *  related to the DS defined in DS_MAD_CONF specified in the Datastore
      *  template
      */
-    int set_ds_mad(std::string &ds_mad, std::string &error_str);
+    int set_ds_mad(const std::string &ds_mad, std::string &error_str);
 
     /**
      *  Verify the proper definition of the TM_MAD by checking the attributes
      *  related to the TM defined in TM_MAD_CONF
      */
-    int set_tm_mad(std::string &tm_mad, std::string &error_str);
+    int set_tm_mad(const std::string &tm_mad, std::string &error_str);
 
     /**
      * Child classes can process the new template set with replace_template or
@@ -435,7 +469,7 @@ private:
      *    @return 0 on success
      * - encrypt secret attributes.
      */
-    int post_update_template(std::string& error) override;
+    int post_update_template(std::string& error, Template *old_tmp) override;
 };
 
 #endif /*DATASTORE_H_*/

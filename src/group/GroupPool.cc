@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -32,21 +32,15 @@ using namespace std;
 /* -------------------------------------------------------------------------- */
 
 const string GroupPool::ONEADMIN_NAME = "oneadmin";
-const int    GroupPool::ONEADMIN_ID   = 0;
-
 const string GroupPool::USERS_NAME    = "users";
-const int    GroupPool::USERS_ID      = 1;
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
 GroupPool::GroupPool(SqlDB * db, bool is_slave,
-        vector<const SingleAttribute *>& restricted_attrs)
+                     const vector<const SingleAttribute *>& restricted_attrs)
     : PoolSQL(db, one_db::group_table)
 {
-    ostringstream oss;
-    string        error_str;
-
     //Federation slaves do not need to init the pool
     if (is_slave)
     {
@@ -56,28 +50,36 @@ GroupPool::GroupPool(SqlDB * db, bool is_slave,
     //lastOID is set in PoolSQL::init_cb
     if (get_lastOID() == -1)
     {
-        int         rc;
-        Group *     group;
-
         // Build the default oneadmins & users group
-        group = new Group(ONEADMIN_ID, ONEADMIN_NAME);
+        Group group_oneadmin {ONEADMIN_ID, ONEADMIN_NAME};
 
-        rc = PoolSQL::allocate(group, error_str);
+        string error_str;
+        auto rc = PoolSQL::allocate(group_oneadmin, error_str);
 
         if (rc < 0)
         {
-            goto error_groups;
+            ostringstream oss;
+
+            oss << "Error trying to create default group: " << error_str;
+            NebulaLog::log("GROUP", Log::ERROR, oss);
+
+            throw runtime_error(oss.str());
         }
 
-        group = new Group(USERS_ID, USERS_NAME);
+        Group group {USERS_ID, USERS_NAME};
 
-        group->sunstone_views("cloud","cloud","groupadmin","groupadmin,cloud");
+        group.sunstone_views("cloud", "cloud", "groupadmin", "groupadmin,cloud");
 
         rc = PoolSQL::allocate(group, error_str);
 
         if (rc < 0)
         {
-            goto error_groups;
+            ostringstream oss;
+
+            oss << "Error trying to create default group: " << error_str;
+            NebulaLog::log("GROUP", Log::ERROR, oss);
+
+            throw runtime_error(oss.str());
         }
 
         set_lastOID(99);
@@ -87,62 +89,48 @@ GroupPool::GroupPool(SqlDB * db, bool is_slave,
     GroupTemplate::parse_restricted(restricted_attrs);
 
     return;
-
-error_groups:
-    oss << "Error trying to create default group: " << error_str;
-    NebulaLog::log("GROUP",Log::ERROR,oss);
-
-    throw runtime_error(oss.str());
 }
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int GroupPool::allocate(string name, int * oid, string& error_str)
+int GroupPool::allocate(const string& name, int * oid, string& error_str)
 {
-    int db_oid;
-
-    Group * group;
-
-    ostringstream   oss;
+    *oid = -1;
 
     if (Nebula::instance().is_federation_slave())
     {
-        NebulaLog::log("ONE",Log::ERROR,
-                "GroupPool::allocate called, but this "
-                "OpenNebula is a federation slave");
+        NebulaLog::log("ONE", Log::ERROR,
+                       "GroupPool::allocate called, but this "
+                       "OpenNebula is a federation slave");
 
-        return -1;
+        return *oid;
     }
 
     // Check name
-    if ( !PoolObjectSQL::name_is_valid(name, error_str) )
+    if ( !PoolObjectSQL::name_is_valid(name, Group::INVALID_NAME_CHARS, error_str) )
     {
-        goto error_name;
+        return *oid;
     }
 
     // Check for duplicates
-    db_oid = exist(name);
+    const auto db_oid = exist(name);
 
     if( db_oid != -1 )
     {
-        goto error_duplicated;
+        ostringstream oss;
+
+        oss << "NAME is already taken by GROUP " << db_oid << ".";
+        error_str = oss.str();
+
+        return *oid;
     }
 
     // Build a new Group object
-    group = new Group(-1, name);
+    Group group{-1, name};
 
     // Insert the Object in the pool
     *oid = PoolSQL::allocate(group, error_str);
-
-    return *oid;
-
-error_duplicated:
-    oss << "NAME is already taken by GROUP " << db_oid << ".";
-    error_str = oss.str();
-
-error_name:
-    *oid = -1;
 
     return *oid;
 }
@@ -154,9 +142,9 @@ int GroupPool::update(PoolObjectSQL * objsql)
 {
     if (Nebula::instance().is_federation_slave())
     {
-        NebulaLog::log("ONE",Log::ERROR,
-                "GroupPool::update called, but this "
-                "OpenNebula is a federation slave");
+        NebulaLog::log("ONE", Log::ERROR,
+                       "GroupPool::update called, but this "
+                       "OpenNebula is a federation slave");
 
         return -1;
     }
@@ -175,6 +163,14 @@ int GroupPool::update_quotas(Group * group)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+int GroupPool::update_vlans(Group * group)
+{
+    return group->update_vlans(db);
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
 int GroupPool::drop(PoolObjectSQL * objsql, string& error_msg)
 {
     Group * group = static_cast<Group*>(objsql);
@@ -183,9 +179,9 @@ int GroupPool::drop(PoolObjectSQL * objsql, string& error_msg)
 
     if (Nebula::instance().is_federation_slave())
     {
-        NebulaLog::log("ONE",Log::ERROR,
-                "GroupPool::drop called, but this "
-                "OpenNebula is a federation slave");
+        NebulaLog::log("ONE", Log::ERROR,
+                       "GroupPool::drop called, but this "
+                       "OpenNebula is a federation slave");
 
         return -1;
     }
@@ -230,9 +226,13 @@ int GroupPool::dump(string& oss, const string& where, int sid, int eid, bool des
     ostringstream cmd;
 
     cmd << "SELECT " << one_db::group_table << ".body, "
-        << one_db::group_quotas_db_table << ".body" << " FROM " << one_db::group_table
+        << one_db::group_quotas_db_table << ".body, "
+        << one_db::group_vlans_db_table << ".body"
+        << " FROM " << one_db::group_table
         << " LEFT JOIN " << one_db::group_quotas_db_table << " ON "
-        << one_db::group_table << ".oid=" << one_db::group_quotas_db_table << ".group_oid";
+        << one_db::group_table << ".oid=" << one_db::group_quotas_db_table << ".group_oid"
+        << " LEFT JOIN " << one_db::group_vlans_db_table << " ON "
+        << one_db::group_table << ".oid=" << one_db::group_vlans_db_table << ".group_oid";
 
     if ( !where.empty() )
     {
@@ -253,7 +253,7 @@ int GroupPool::dump(string& oss, const string& where, int sid, int eid, bool des
 
     oss.append("<GROUP_POOL>");
 
-    string_cb cb(2);
+    string_cb cb(3);
 
     cb.set_callback(&oss);
 

@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -117,8 +117,8 @@ int Zone::insert_replace(SqlDB *db, bool replace, string& error_str)
     char * sql_xml;
 
     // Set oneadmin as the owner and group it belongs to
-    set_user(0,"");
-    set_group(0,"");
+    set_user(0, "");
+    set_group(0, "");
 
     // Update the zone
 
@@ -215,13 +215,13 @@ string& Zone::to_xml(string& xml) const
     string server_xml;
 
     oss <<
-    "<ZONE>"    <<
+        "<ZONE>"    <<
         "<ID>"   << oid  << "</ID>"   <<
         "<NAME>" << name << "</NAME>" <<
         "<STATE>" << state << "</STATE>" <<
         obj_template->to_xml(template_xml) <<
         servers_template.to_xml(server_xml) <<
-    "</ZONE>";
+        "</ZONE>";
 
     xml = oss.str();
 
@@ -243,7 +243,7 @@ int Zone::from_xml(const string& xml)
 
     // Get class base attributes
     rc += xpath(oid, "/ZONE/ID",   -1);
-    rc += xpath(name,"/ZONE/NAME", "not_found");
+    rc += xpath(name, "/ZONE/NAME", "not_found");
     rc += xpath(int_state, "/ZONE/STATE", 0);
 
     state = static_cast<ZoneState>( int_state );
@@ -261,7 +261,6 @@ int Zone::from_xml(const string& xml)
     rc += obj_template->from_xml_node(content[0]);
 
     ObjectXML::free_nodes(content);
-    content.clear();
 
     // -------------------------------------------------------------------------
     // Zone Server template
@@ -276,7 +275,6 @@ int Zone::from_xml(const string& xml)
     rc += servers_template.from_xml_node(content[0]);
 
     ObjectXML::free_nodes(content);
-    content.clear();
 
     if (rc != 0)
     {
@@ -284,8 +282,8 @@ int Zone::from_xml(const string& xml)
     }
 
     // Set oneadmin as the owner and group it belongs to
-    set_user(0,"");
-    set_group(0,"");
+    set_user(0, "");
+    set_group(0, "");
 
     servers = new ZoneServers(&servers_template);
 
@@ -295,7 +293,7 @@ int Zone::from_xml(const string& xml)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int Zone::post_update_template(string& error)
+int Zone::post_update_template(string& error, Template *_old_tmpl)
 {
     string new_endpoint;
     get_template_attribute("ENDPOINT", new_endpoint);
@@ -313,7 +311,7 @@ int Zone::post_update_template(string& error)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int Zone::add_server(Template& tmpl, int& sid, string& xmlep, string& error)
+int Zone::add_server(Template& tmpl, int& sid, string& xmlep, string& grpcep, string& error)
 {
     VectorAttribute * server;
 
@@ -323,6 +321,8 @@ int Zone::add_server(Template& tmpl, int& sid, string& xmlep, string& error)
 
     if ( tmpl_server == 0 )
     {
+        error = "SERVER not found in template";
+
         return -1;
     }
 
@@ -336,6 +336,7 @@ int Zone::add_server(Template& tmpl, int& sid, string& xmlep, string& error)
     }
 
     xmlep = server->vector_value("ENDPOINT");
+    grpcep = server->vector_value("ENDPOINT_GRPC");
 
     servers_template.set(server);
 

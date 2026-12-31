@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -24,6 +24,7 @@
 
 class AuthRequest;
 class VirtualMachineNic;
+class VirtualMachine;
 
 /**
  *  The Virtual Network Pool class. ...
@@ -33,15 +34,15 @@ class VirtualNetworkPool : public PoolSQL
 public:
 
     VirtualNetworkPool(SqlDB * db,
-            const std::string& str_mac_prefix,
-            int default_size,
-            std::vector<const SingleAttribute *>& restricted_attrs,
-            std::vector<const SingleAttribute *>& encrypted_attrs,
-            const std::vector<const SingleAttribute *>& _inherit_attrs,
-            const VectorAttribute * vlan_conf,
-            const VectorAttribute * vxlan_conf);
-
-    ~VirtualNetworkPool(){};
+                       const std::string& str_mac_prefix,
+                       bool mac_global_space,
+                       bool reuse_address,
+                       unsigned long int default_size,
+                       std::vector<const SingleAttribute *>& restricted_attrs,
+                       std::vector<const SingleAttribute *>& encrypted_attrs,
+                       const std::vector<const SingleAttribute *>& _inherit_attrs,
+                       const VectorAttribute * vlan_conf,
+                       const VectorAttribute * vxlan_conf);
 
     //--------------------------------------------------------------------------
     // Virtual Network DB access functions
@@ -53,6 +54,8 @@ public:
      *    @param uname user name
      *    @param gname group name
      *    @param umask permissions umask
+     *    @param parent_vid parent network id, -1 if this is not a reservation
+     *    @param template_id VN Template id, -1 if directly created
      *    @param vn_template a VirtualNetworkTemplate describing the VNET
      *    @param oid the id assigned to the VM (output)
      *    @param cluster_ids the ids of the clusters this VNET will belong to
@@ -60,23 +63,36 @@ public:
      *    @return oid on success, -1 error
      */
     int allocate (
-        int                         uid,
-        int                         gid,
-        const std::string&          uname,
-        const std::string&          gname,
-        int                         umask,
-        int                         parent_vid,
-        std::unique_ptr<VirtualNetworkTemplate> vn_template,
-        int *                       oid,
-        const std::set<int>         &cluster_ids,
-        std::string&                error_str);
+            int                         uid,
+            int                         gid,
+            const std::string&          uname,
+            const std::string&          gname,
+            int                         umask,
+            int                         parent_vid,
+            int                         template_id,
+            std::unique_ptr<VirtualNetworkTemplate> vn_template,
+            int *                       oid,
+            const std::set<int>         &cluster_ids,
+            std::string&                error_str);
+
+    /**
+     *  Updates a Virtual Network in the data base. It also updates the previous state
+     *  after executing the hooks.
+     *    @param objsql a pointer to the Host
+     *
+     *    @return 0 on success.
+     */
+    int update(PoolObjectSQL * objsql) override;
 
     /**
      *  Drops a Virtual Network and the associated VLAN_ID if needed
      */
-    int drop(PoolObjectSQL * vn, std::string& error_msg)
+    int drop(PoolObjectSQL * vn, std::string& error_msg) override
     {
-        release_vlan_id(static_cast<VirtualNetwork *>(vn));
+        auto vnet = static_cast<VirtualNetwork *>(vn);
+
+        release_vlan_id(vnet);
+        vnet->release_mac_ids();
 
         return PoolSQL::drop(vn, error_msg);
     };
@@ -115,7 +131,7 @@ public:
      */
     std::unique_ptr<VirtualNetwork> get(const std::string& name, int uid)
     {
-        return PoolSQL::get<VirtualNetwork>(name,uid);
+        return PoolSQL::get<VirtualNetwork>(name, uid);
     }
 
     /**
@@ -128,7 +144,7 @@ public:
      */
     std::unique_ptr<VirtualNetwork> get_ro(const std::string& name, int uid)
     {
-        return PoolSQL::get_ro<VirtualNetwork>(name,uid);
+        return PoolSQL::get_ro<VirtualNetwork>(name, uid);
     }
 
     /**
@@ -159,10 +175,10 @@ public:
      *  @return 0 on success
      */
     int dump(std::string& oss, const std::string& where, int sid, int eid,
-        bool desc)
+             bool desc) override
     {
         return PoolSQL::dump(oss, "VNET_POOL", "body", one_db::vn_table,
-                where, sid, eid, desc);
+                             where, sid, eid, desc);
     }
 
     /**
@@ -175,10 +191,27 @@ public:
     };
 
     /**
+     *  Returns true if global MAC address space generation is enabled
+     */
+    static bool mac_global_space()
+    {
+        return _mac_global_space;
+    };
+
+    /**
+     *  Returns true if internal address ranges reuse the first free address by
+     *  default.
+     */
+    static bool reuse_address()
+    {
+        return _reuse_address;
+    };
+
+    /**
      *  Get the default network size
      *  @return the size
      */
-    static const unsigned int& default_size()
+    static const unsigned long int& default_size()
     {
         return _default_size;
     };
@@ -193,6 +226,11 @@ public:
     {
         return PoolSQL::search(oids, one_db::vn_table, where);
     };
+
+    const std::set<std::string>& get_inherited_attrs() const
+    {
+        return inherit_attrs;
+    }
 
     //--------------------------------------------------------------------------
     // NIC Attribute build functions
@@ -256,7 +294,7 @@ public:
      *    @return 0 on success
      */
     int reserve_addr(int pid, int rid, unsigned int rsize, unsigned int ar_id,
-            std::string& err);
+                     std::string& err);
 
     /**
      *  Reserve an address range
@@ -269,13 +307,15 @@ public:
      *    @return 0 on success
      */
     int reserve_addr_by_ip(int pid, int rid, unsigned int rsize,
-            unsigned int ar_id, const std::string& ip, std::string& err);
+                           unsigned int ar_id, const std::string& ip, std::string& err);
 
     int reserve_addr_by_ip6(int pid, int rid, unsigned int rsize,
-            unsigned int ar_id, const std::string& ip, std::string& err);
+                            unsigned int ar_id, const std::string& ip, std::string& err);
 
     int reserve_addr_by_mac(int pid, int rid, unsigned int rsize,
-            unsigned int ar_id, const std::string& mac, std::string& err);
+                            unsigned int ar_id, const std::string& mac, std::string& err);
+
+    void delete_success(std::unique_ptr<VirtualNetwork> vn);
 
 private:
     /**
@@ -284,24 +324,37 @@ private:
     static unsigned int _mac_prefix;
 
     /**
+     *  Enables global MAC address space generation
+     */
+    static bool _mac_global_space;
+
+    /** Default allocation algorithm for internal address ranges. */
+    static bool _reuse_address;
+
+    /**
      *  Default size for Virtual Networks
      */
-    static unsigned int _default_size;
+    static unsigned long int _default_size;
 
     /**
      * VNet attributes to be injected into the VM nic
      */
-    std::vector<std::string> inherit_attrs;
+    std::set<std::string> inherit_attrs;
 
     /**
      *  Configuration attributes for the vlan_id pool
      */
     const VectorAttribute vlan_conf;
 
-   /**
-    *  ID for the VLAN_BITMAP, to store it in the DB
-    */
-    static const int VLAN_BITMAP_ID;
+    /**
+     *  ID for the VLAN_BITMAP, to store it in the DB
+     */
+    static constexpr int VLAN_BITMAP_ID = 0;
+
+    /**
+     *  ID for the MAC_BITMAP, to store it in the DB
+     */
+    static constexpr int MAC_BITMAP_ID   = 1;
 
     /**
      *  Configuration attributes for the vxlan_id pool
@@ -311,7 +364,7 @@ private:
     /**
      * Virtual Network bitmap pool for VLANs table
      */
-    static const char * vlan_table;
+    static constexpr const char * vlan_table = "network_vlan_bitmap";
 
     //--------------------------------------------------------------------------
     // NIC Attribute build functions
@@ -332,6 +385,7 @@ private:
                                                   bool ro,
                                                   std::string& error);
 
+public:
     //--------------------------------------------------------------------------
     // VLAN ID management functions
     //--------------------------------------------------------------------------
@@ -342,6 +396,27 @@ private:
      *    @return 0 on success
      */
     int set_vlan_id(VirtualNetwork * vn);
+
+    /**
+     *  Gets a free Global MAC ID, if not set by the user.
+     *    @param preferred_id hint for the MAC ID
+     *    @param allocated_id the allocated MAC ID
+     *    @return 0 on success
+     */
+    static int allocate_mac_id(unsigned int preferred_id, unsigned int& allocated_id);
+
+    /**
+     *  Free a previously allocated Global MAC ID
+     *    @param id the MAC ID to free
+     */
+    static void release_mac_id(int id);
+
+    /**
+     *  Reserves a specific Global MAC ID
+     *    @param id the MAC ID to reserve
+     *    @return 0 on success
+     */
+    static int reserve_mac_id(unsigned int id);
 
     /**
      *  Helper functions to compute the next vlan_id for 802.1Q and VXLAN.
@@ -383,10 +458,10 @@ private:
      *  Factory method to produce VN objects
      *    @return a pointer to the new VN
      */
-    PoolObjectSQL * create()
+    PoolObjectSQL * create() override
     {
         std::set <int> empty;
-        return new VirtualNetwork(-1,-1,"","",0,-1,empty,0);
+        return new VirtualNetwork(-1, -1, "", "", 0, -1, -1, empty, 0);
     };
 };
 

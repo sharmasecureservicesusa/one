@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -15,6 +15,7 @@
 /* -------------------------------------------------------------------------- */
 
 #include "VirtualMachineNic.h"
+#include "AddressRange.h"
 #include "NebulaUtil.h"
 #include "Nebula.h"
 #include "SecurityGroupPool.h"
@@ -25,21 +26,19 @@ using namespace std;
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int VirtualMachineNic::release_network_leases(int vmid)
+int VirtualMachineNic::release_network_leases(int vmid, const VirtualMachineNics * remaining)
 {
     Nebula& nd = Nebula::instance();
     VirtualNetworkPool* vnpool = nd.get_vnpool();
 
     int vnid;
 
-    if ( vector_value("NETWORK_ID", vnid) != 0 )
+    if ( is_dummy() )
     {
-        return -1;
+        return 0;
     }
 
-    string mac = vector_value("MAC");
-
-    if (mac.empty())
+    if ( vector_value("NETWORK_ID", vnid) != 0 )
     {
         return -1;
     }
@@ -51,20 +50,57 @@ int VirtualMachineNic::release_network_leases(int vmid)
         return -1;
     }
 
-    int ar_id;
+    if (!is_floating_only())
+    {
+        int ar_id;
 
-    if (vector_value("AR_ID", ar_id) == 0)
-    {
-        vn->free_addr(ar_id, PoolObjectSQL::VM, vmid, mac);
+        if (vector_value("AR_ID", ar_id) != 0)
+        {
+            ar_id = -1;
+        }
+
+        vn->free_addr(ar_id, PoolObjectSQL::VM, vmid, this);
     }
-    else
-    {
-        vn->free_addr(PoolObjectSQL::VM, vmid, mac);
-    }
+
+    vn->remove_vm(vmid, remaining);
+
+    vn->mirror_release_port(vmid, get_nic_id());
 
     vnpool->update(vn.get());
 
     return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+void VirtualMachineNic::add_security_group(int sg)
+{
+    set<int> sgs;
+    get_security_groups(sgs);
+
+    auto rc = sgs.insert(sg);
+
+    if (rc.second)
+    {
+        replace("SECURITY_GROUPS", one_util::join(sgs.begin(), sgs.end(), ','));
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+void VirtualMachineNic::remove_security_group(int sg)
+{
+    set<int> sgs;
+    get_security_groups(sgs);
+
+    auto rc = sgs.erase(sg);
+
+    if (rc)
+    {
+        replace("SECURITY_GROUPS", one_util::join(sgs.begin(), sgs.end(), ','));
+    }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -113,7 +149,7 @@ int VirtualMachineNic::get_uid(int _uid, string& error)
 /* -------------------------------------------------------------------------- */
 
 void VirtualMachineNic::authorize(PoolObjectSQL::ObjectType ot, int uid,
-        AuthRequest* ar, bool check_lock)
+                                  AuthRequest* ar, bool check_lock)
 {
     Nebula& nd = Nebula::instance();
 
@@ -122,19 +158,17 @@ void VirtualMachineNic::authorize(PoolObjectSQL::ObjectType ot, int uid,
 
     set<int> sgroups;
 
-    string net_mode = "";
-
-    net_mode = this->vector_value("NETWORK_MODE");
-    one_util::toupper(net_mode);
-
-    if ( net_mode == "AUTO" )
+    if ( is_auto() )
     {
         return;
     }
 
     get_security_groups(sgroups);
 
-    vnpool->authorize_nic(ot, this, uid, ar, sgroups, check_lock);
+    if ( !is_dummy() )
+    {
+        vnpool->authorize_nic(ot, this, uid, ar, sgroups, check_lock);
+    }
 
     for (auto sg : sgroups)
     {
@@ -164,17 +198,17 @@ void VirtualMachineNic::authorize(PoolObjectSQL::ObjectType ot, int uid,
 
 void VirtualMachineNic::to_xml_short(std::ostringstream& oss) const
 {
-    std::string ip      = vector_value("IP");
-    std::string ip6     = vector_value("IP6");
-    std::string ip6_ula = vector_value("IP6_ULA");
+    const string& ip      = vector_value("IP");
+    const string& ip6     = vector_value("IP6");
+    const string& ip6_ula = vector_value("IP6_ULA");
 
-    std::string ip6_link    = vector_value("IP6_LINK");
-    std::string ip6_global  = vector_value("IP6_GLOBAL");
-    std::string ip_external = vector_value("EXTERNAL_IP"); /* PROVISION AWS_IPAM */
+    const string& ip6_link    = vector_value("IP6_LINK");
+    const string& ip6_global  = vector_value("IP6_GLOBAL");
+    const string& ip_external = vector_value("EXTERNAL_IP"); /* PROVISION AWS_IPAM */
 
-    std::string reqs = vector_value("SCHED_REQUIREMENTS");
-    std::string rank = vector_value("SCHED_RANK");
-    std::string mode = vector_value("NETWORK_MODE");
+    const string& reqs = vector_value("SCHED_REQUIREMENTS");
+    const string& rank = vector_value("SCHED_RANK");
+    const string& mode = vector_value("NETWORK_MODE");
 
     oss << "<NIC>";
 
@@ -191,6 +225,11 @@ void VirtualMachineNic::to_xml_short(std::ostringstream& oss) const
     if (!ip6.empty())
     {
         oss << "<IP6>" << one_util::escape_xml(ip6) << "</IP6>";
+    }
+
+    if (!vector_value("VROUTER_IP6").empty())
+    {
+        XML_NIC_ATTR(oss, "VROUTER_IP6");
     }
 
     if (!ip6_ula.empty())
@@ -251,7 +290,7 @@ const char * VirtualMachineNics::NIC_ID_NAME = "NIC_ID";
 /* -------------------------------------------------------------------------- */
 struct NicAliasID
 {
-    NicAliasID(int _n):nic_id(_n), alias_id(0){};
+    NicAliasID(int _n):nic_id(_n), alias_id(0) {};
 
     int nic_id;
     int alias_id;
@@ -260,8 +299,8 @@ struct NicAliasID
 };
 
 int VirtualMachineNics::get_network_leases(int vm_id, int uid,
-        vector<Attribute *> nics, VectorAttribute * nic_default,
-        vector<VectorAttribute*>& sgs, std::string& error_str)
+                                           vector<VectorAttribute*>& nics, VectorAttribute * nic_default,
+                                           vector<VectorAttribute*>& sgs, std::string& error_str)
 {
     Nebula& nd = Nebula::instance();
 
@@ -272,17 +311,16 @@ int VirtualMachineNics::get_network_leases(int vm_id, int uid,
 
     int nic_id = 0;
 
-    vector<Attribute *> alias_nics;
+    vector<VectorAttribute *> alias_nics;
 
     std::map<std::string, NicAliasID> nic_map;
 
     /* ---------------------------------------------------------------------- */
     /* Get the interface network information                                  */
     /* ---------------------------------------------------------------------- */
-    for (auto it=nics.begin(); it != nics.end() ; ++it)
+    for (auto vnic : nics)
     {
-        VectorAttribute * vnic = static_cast<VectorAttribute *>(*it);
-        std::string net_mode   = vnic->vector_value("NETWORK_MODE");
+        std::string net_mode = vnic->vector_value("NETWORK_MODE");
 
         one_util::toupper(net_mode);
 
@@ -290,7 +328,7 @@ int VirtualMachineNics::get_network_leases(int vm_id, int uid,
         {
             VirtualMachineNic * nic = new VirtualMachineNic(vnic, nic_id);
 
-            if (net_mode != "AUTO"  )
+            if (net_mode != "AUTO" && net_mode != "DUMMY")
             {
                 if ( nic_default != 0 )
                 {
@@ -298,7 +336,7 @@ int VirtualMachineNics::get_network_leases(int vm_id, int uid,
                 }
 
                 if ( vnpool->nic_attribute(PoolObjectSQL::VM, nic, nic_id, uid,
-                        vm_id, error_str) == -1 )
+                                           vm_id, error_str) == -1 )
                 {
                     delete nic;
                     return -1;
@@ -314,19 +352,36 @@ int VirtualMachineNics::get_network_leases(int vm_id, int uid,
             }
             else
             {
-                // set nic name for NIC_ALIAS
                 nic->set_nic_name();
 
                 nic->replace("NIC_ID", nic_id);
+
+                if (net_mode == "DUMMY")
+                {
+                    if ( nic_default != 0 )
+                    {
+                        nic->merge(nic_default, false);
+                    }
+
+                    if (nic->vector_value("MAC").empty())
+                    {
+                        unsigned int rmac[2];
+
+                        rmac[1] = VirtualNetworkPool::mac_prefix();
+                        rmac[0] = one_util::random<uint32_t>() & 0xFFFFFFFF;
+
+                        nic->replace("MAC", AddressRange::mac_to_s(rmac));
+                    }
+                }
             }
 
             nic_id++;
 
             add_attribute(nic, nic->get_nic_id());
         }
-        else if (net_mode == "AUTO")
+        else if (net_mode == "AUTO" || net_mode == "DUMMY")
         {
-            error_str = "Alias is incompatible with auto mode";
+            error_str = "Alias is incompatible with mode " + net_mode;
 
             return -1;
         }
@@ -346,8 +401,7 @@ int VirtualMachineNics::get_network_leases(int vm_id, int uid,
     /* ---------------------------------------------------------------------- */
     for (auto it=alias_nics.begin(); it != alias_nics.end() ; ++it, ++nic_id)
     {
-        VirtualMachineNic * nic = new
-            VirtualMachineNic(static_cast<VectorAttribute *>(*it), nic_id);
+        VirtualMachineNic * nic = new VirtualMachineNic(*it, nic_id);
 
         std::string pnic = nic->vector_value("PARENT");
 
@@ -377,7 +431,7 @@ int VirtualMachineNics::get_network_leases(int vm_id, int uid,
         nic->replace("NIC_ID", nic_id);
 
         if ( vnpool->nic_attribute(PoolObjectSQL::VM, nic, nic_id, uid,
-                vm_id, error_str) == -1 )
+                                   vm_id, error_str) == -1 )
         {
             delete nic;
             return -1;
@@ -415,9 +469,37 @@ int VirtualMachineNics::get_network_leases(int vm_id, int uid,
     return 0;
 }
 
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int VirtualMachineNics::get_auto_nics(std::set<int>& ids)
+{
+    int num = 0;
+
+    ids.clear();
+
+    for ( nic_iterator nic = begin() ; nic != end() ; ++nic )
+    {
+        if ( !(*nic)->is_auto() )
+        {
+            continue;
+        }
+
+        ids.insert((*nic)->get_nic_id());
+
+        ++num;
+    }
+
+    return num;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
 int VirtualMachineNics::get_auto_network_leases(int vm_id, int uid,
-        VectorAttribute * nic_default, vector<VectorAttribute*>& sgs,
-        std::string& error_str)
+                                                VectorAttribute * nic_default,
+                                                vector<VectorAttribute*>& sgs,
+                                                std::string& error_str)
 {
     Nebula& nd = Nebula::instance();
 
@@ -433,10 +515,7 @@ int VirtualMachineNics::get_auto_network_leases(int vm_id, int uid,
     {
         int nic_id;
 
-        std::string net_mode = (*nic)->vector_value("NETWORK_MODE");
-        one_util::toupper(net_mode);
-
-        if ( net_mode != "AUTO" )
+        if ( !(*nic)->is_auto() )
         {
             continue;
         }
@@ -452,7 +531,7 @@ int VirtualMachineNics::get_auto_network_leases(int vm_id, int uid,
         }
 
         if ( vnpool->nic_attribute(PoolObjectSQL::VM, *nic, nic_id, uid,
-                vm_id, error_str) == -1 )
+                                   vm_id, error_str) == -1 )
         {
             return -1;
         }
@@ -466,6 +545,26 @@ int VirtualMachineNics::get_auto_network_leases(int vm_id, int uid,
     sgpool->get_security_group_rules(vm_id, sg_ids, sgs);
 
     return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+bool VirtualMachineNics::has_floating_only_nic(int vnid) const
+{
+    for (const auto& entry : a_set)
+    {
+        const auto * nic = static_cast<const VirtualMachineNic *>(entry.second);
+        int net_id;
+
+        if (nic->is_floating_only() && nic->vector_value("NETWORK_ID", net_id) == 0 &&
+            net_id == vnid)
+        {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -486,7 +585,7 @@ void VirtualMachineNics::release_network_leases(int vmid)
 
     for (nic_iterator it = begin(); it != end() ; ++it)
     {
-        (*it)->release_network_leases(vmid);
+        (*it)->release_network_leases(vmid, nullptr);
     }
 }
 
@@ -505,8 +604,8 @@ void VirtualMachineNics::get_security_groups(set<int>& sgs)
 /* -------------------------------------------------------------------------- */
 
 int VirtualMachineNics::set_up_attach_nic(int vmid, int uid, int cluster_id,
-        VectorAttribute * vnic, VectorAttribute * nic_default,
-        vector<VectorAttribute*>& sgs, std::string& error_str )
+                                          VectorAttribute * vnic, VectorAttribute * nic_default,
+                                          vector<VectorAttribute*>& sgs, std::string& error_str )
 {
     Nebula&             nd     = Nebula::instance();
     VirtualNetworkPool* vnpool = nd.get_vnpool();
@@ -553,8 +652,6 @@ int VirtualMachineNics::set_up_attach_nic(int vmid, int uid, int cluster_id,
         {
             if ( (*it)->vector_value("NAME") == nic->vector_value("PARENT") )
             {
-                std::set<int> a_ids;
-
                 pnic = *it;
 
                 pid = pnic->get_nic_id();
@@ -604,13 +701,28 @@ int VirtualMachineNics::set_up_attach_nic(int vmid, int uid, int cluster_id,
     // -------------------------------------------------------------------------
     // Acquire a new network lease
     // -------------------------------------------------------------------------
-    int rc = vnpool->nic_attribute(PoolObjectSQL::VM, nic, max_nic_id+1, uid,
-            vmid, error_str);
-
-    if ( rc == -1 ) //-2 is not using a pre-defined network
+    if ( !nic->is_dummy() )
     {
-        delete nic;
-        return -1;
+        if ( vnpool->nic_attribute(PoolObjectSQL::VM, nic, max_nic_id+1, uid,
+                                   vmid, error_str) == -1 )
+        {
+            delete nic;
+            return -1;
+        }
+    }
+    else
+    {
+        nic->replace("NIC_ID", max_nic_id + 1);
+
+        if (nic->vector_value("MAC").empty())
+        {
+            unsigned int rmac[2];
+
+            rmac[1] = VirtualNetworkPool::mac_prefix();
+            rmac[0] = one_util::random<uint32_t>() & 0xFFFFFFFF;
+
+            nic->replace("MAC", AddressRange::mac_to_s(rmac));
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -627,7 +739,7 @@ int VirtualMachineNics::set_up_attach_nic(int vmid, int uid, int cluster_id,
         {
             ostringstream oss;
 
-            nic->release_network_leases(vmid);
+            nic->release_network_leases(vmid, this);
 
             delete nic;
 

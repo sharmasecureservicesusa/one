@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -34,24 +34,51 @@ class BitMap : public Callbackable
 {
 public:
     /**
+     *  Parsed bitmap configuration, reusable across independent bitmaps.
+     */
+    struct Configuration
+    {
+        explicit Configuration(const VectorAttribute& bs_conf)
+        {
+            std::string reserved;
+
+            bs_conf.vector_value("START", start_bit);
+            bs_conf.vector_value("RESERVED", reserved);
+
+            if (!reserved.empty())
+            {
+                set_reserved_bit(reserved, reserved_bit);
+            }
+        }
+
+        unsigned int start_bit = 0;
+        std::bitset<N> reserved_bit;
+    };
+
+    /**
      *  Creates a new bitmap, it stores a pointer to the DB parameters
      *  that MUST exists during the object lifetime.
      */
     BitMap(const VectorAttribute& bs_conf, int _id, const char * _db_table)
+        : BitMap(Configuration(bs_conf), _id, _db_table)
+    {};
+
+    /**
+     *  Creates a bitmap from cached configuration. Allocation state is not shared.
+     */
+    BitMap(const Configuration& conf, int _id, const char * _db_table)
+        : id(_id), start_bit(conf.start_bit), reserved_bit(conf.reserved_bit),
+          bs(0), db_table(_db_table)
+    {};
+
+    BitMap(int _id, const char * _db_table)
         : id(_id), start_bit(0), bs(0), db_table(_db_table)
-    {
-        std::string reserved;
+    {};
 
-        bs_conf.vector_value("START", start_bit);
-        bs_conf.vector_value("RESERVED", reserved);
+    BitMap(const BitMap&) = delete;
+    BitMap& operator=(const BitMap&) = delete;
 
-        if (!reserved.empty())
-        {
-            set_reserved_bit(reserved);
-        }
-    };
-
-    virtual ~BitMap()
+    ~BitMap() override
     {
         delete bs;
     };
@@ -137,7 +164,7 @@ public:
     {
         if ( hint != 0 )
         {
-            if ( bs->test(hint) == false && reserved_bit.count(hint) == 0 )
+            if ( !bs->test(hint) && !reserved_bit.test(hint) )
             {
                 bs->set(hint);
 
@@ -150,7 +177,7 @@ public:
         {
             try
             {
-                if ( bs->test(bit) == false && reserved_bit.count(bit) == 0)
+                if ( !bs->test(bit) && !reserved_bit.test(bit) )
                 {
                     bs->set(bit);
                     return 0;
@@ -175,7 +202,7 @@ public:
         {
             bs->reset(bit);
         }
-        catch(const std::out_of_range& oor){};
+        catch(const std::out_of_range& oor) {};
     }
 
     /**
@@ -196,7 +223,7 @@ public:
                 rc = 0;
             }
         }
-        catch(const std::out_of_range& oor){};
+        catch(const std::out_of_range& oor) {};
 
         return rc;
     }
@@ -217,7 +244,7 @@ private:
 
     unsigned int start_bit;
 
-    std::set<unsigned int> reserved_bit;
+    std::bitset<N> reserved_bit;
 
     std::bitset<N> * bs;
 
@@ -287,8 +314,19 @@ private:
         std::ostringstream oss;
 
         std::string zipped;
+        std::string s;
 
-        if (ssl_util::zlib_compress64(bs->to_string(), zipped) != 0)
+        if (bs->none())
+        {
+            s = "0";
+        }
+        else
+        {
+            s = bs->to_string();
+            s.erase(0, s.find_first_not_of('0'));
+        }
+
+        if (ssl_util::zlib_compress64(s, zipped) != 0)
         {
             return -1;
         }
@@ -304,7 +342,7 @@ private:
         else
         {
             oss << "INSERT INTO " << db_table << " (id, map) VALUES ("
-            << id << ",'" << ezipped64 << "')";
+                << id << ",'" << ezipped64 << "')";
         }
 
         int rc = db->exec_wr(oss);
@@ -318,9 +356,10 @@ private:
      * The reserved bit string is separated by ',' for each element
      * and by ':' for ranges.
      *   @param string with reserved bits
+     *   @param reserved_bit destination reservation mask
      */
 
-    void set_reserved_bit(std::string& reserved)
+    static void set_reserved_bit(const std::string& reserved, std::bitset<N>& reserved_bit)
     {
         std::vector<std::string> strings;
         std::vector<std::string> range;
@@ -365,9 +404,9 @@ private:
                 continue;
             }
 
-            for (bit = bit_start; bit <= bit_end; bit++)
+            for (bit = bit_start; bit <= bit_end && bit < N; bit++)
             {
-                reserved_bit.insert(bit);
+                reserved_bit.set(bit);
             }
         }
 

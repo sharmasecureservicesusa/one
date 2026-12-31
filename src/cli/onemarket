@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -26,14 +26,9 @@ else
     GEMS_LOCATION     = ONE_LOCATION + '/share/gems'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 $LOAD_PATH << RUBY_LIB_LOCATION + '/cli'
@@ -87,13 +82,18 @@ CommandParser::CmdParser.new(ARGV) do
     ########################################################################
 
     create_desc = <<-EOT.unindent
-        Creates a new Marketplace from the given template file
+        Creates a new Marketplace from the given template
+        #{OpenNebulaHelper::TEMPLATE_INPUT}
     EOT
 
-    command :create, create_desc, :file do
+    command :create, create_desc, [:file, nil] do
         helper.create_resource(options) do |marketplace|
             begin
-                template = File.read(args[0])
+                if args[0]
+                    template = File.read(args[0])
+                elsif !(stdin = OpenNebulaHelper.read_stdin).empty?
+                    template = stdin
+                end
                 marketplace.allocate(template)
             rescue StandardError => e
                 STDERR.puts e.message
@@ -140,12 +140,12 @@ CommandParser::CmdParser.new(ARGV) do
 
     command :chmod, chmod_desc, [:range, :marketplaceid_list], :octet do
         helper.perform_actions(args[0], options, 'Permissions changed') do |obj|
-            obj.chmod_octet(args[1])
+            obj.chmod_octet(OpenNebulaHelper.to_octet(args[1]))
         end
     end
 
     list_desc = <<-EOT.unindent
-        Lists Marketplaces
+        Lists Marketplaces. #{OneMarketPlaceHelper.list_layout_help}
     EOT
 
     command :list, list_desc, :options => list_options do
@@ -186,6 +186,26 @@ CommandParser::CmdParser.new(ARGV) do
     command :rename, rename_desc, :marketplaceid, :name do
         helper.perform_action(args[0], options, 'renamed') do |o|
             o.rename(args[1])
+        end
+    end
+
+    enable_desc = <<-EOT.unindent
+        Enables the marketplace
+    EOT
+
+    command :enable, enable_desc, [:range, :marketplaceid_list] do
+        helper.perform_actions(args[0], options, 'enabled') do |obj|
+            obj.enable
+        end
+    end
+
+    disable_desc = <<-EOT.unindent
+        Disables the marketplace. Remove all its apps.
+    EOT
+
+    command :disable, disable_desc, [:range, :marketplaceid_list] do
+        helper.perform_actions(args[0], options, 'disabled') do |obj|
+            obj.disable
         end
     end
 end

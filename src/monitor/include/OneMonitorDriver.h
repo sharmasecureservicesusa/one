@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -36,14 +36,19 @@ public:
      *    @param oid host id
      *    @param state for the host
      */
-    void host_state(int oid, const std::string& state);
+    static void host_state(int oid, const std::string& state);
 
     /**
      *  Send a VM state message to oned
      *    @param oid host id
      *    @param state for the host
      */
-    void vm_state(int oid, const std::string& state);
+    static void vm_state(int oid, const std::string& state);
+
+    /**
+     *  Send a message with the VM command execution result to oned
+     */
+    static void vm_exec(int oid, const std::string& qemu_ga_exec);
 
     /**
      *  Send host system information to oned
@@ -51,7 +56,7 @@ public:
      *    @param status result of the system monitor
      *    @param payload system data
      */
-    void host_system_info(int oid, const std::string& status, const std::string& payload);
+    static void host_system_info(int oid, const std::string& status, const std::string& payload);
 
 private:
     //--------------------------------------------------------------------------

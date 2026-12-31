@@ -1,7 +1,18 @@
 ---
 :ID:
-  :desc: Provision identifier
+  :desc: ONE identifier for Provision
   :size: 4
+  :adjust: true
+
+:USER:
+  :desc: Username of the Provision owner
+  :size: 8
+  :left: true
+
+:GROUP:
+  :desc: Group of the Provision
+  :size: 8
+  :left: true
 
 :NAME:
   :desc: Name of the Provision
@@ -9,31 +20,21 @@
   :left: true
   :expand: true
 
-:CLUSTERS:
-  :desc: Number of Clusters
-  :size: 8
+:STATE:
+  :desc: State of the Provision
+  :size: 30
+  :left: true
+  :adjust: true
 
-:HOSTS:
-  :desc: Number of Hosts
-  :size: 5
-
-:NETWORKS:
-  :desc: Number of Networks
-  :size: 8
-
-:DATASTORES:
-  :desc: Number of Datastores
-  :size: 10
-
-:STAT:
-  :desc: Provision state
-  :size: 12
+:REGTIME:
+  :desc: Registration time of the Provision
+  :size: 15
 
 :default:
 - :ID
+- :USER
+- :GROUP
 - :NAME
-- :CLUSTERS
-- :HOSTS
-- :NETWORKS
-- :DATASTORES
-- :STAT
+- :STATE
+- :REGTIME
+

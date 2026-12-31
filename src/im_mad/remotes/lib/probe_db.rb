@@ -1,7 +1,6 @@
 #!/usr/bin/ruby
-
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -15,29 +14,6 @@
 # See the License for the specific language governing permissions and        #
 # limitations under the License.                                             #
 #--------------------------------------------------------------------------- #
-
-ONE_LOCATION = ENV['ONE_LOCATION'] if !defined? ONE_LOCATION
-
-if !ONE_LOCATION
-    RUBY_LIB_LOCATION ||= '/usr/lib/one/ruby'
-    GEMS_LOCATION     ||= '/usr/share/one/gems'
-else
-    RUBY_LIB_LOCATION ||= ONE_LOCATION + '/lib/ruby'
-    GEMS_LOCATION     ||= ONE_LOCATION + '/share/gems'
-end
-
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
-
-$LOAD_PATH << RUBY_LIB_LOCATION
-$LOAD_PATH << RUBY_LIB_LOCATION + '/cli'
-
 require 'sqlite3'
 require 'yaml'
 require 'fileutils'
@@ -83,14 +59,12 @@ class VirtualMachineDB
         @host_id = host_id
         @conf = VirtualMachineDB.load_conf(hyperv, @host_id, opts)
 
-        @mtime = 0
-        @mtime = File.mtime(@conf[:db_path]) if File.exist?(@conf[:db_path])
-
         @db = SQLite3::Database.new(@conf[:db_path])
 
         bootstrap
 
         @dataset = 'states'
+        @settings = 'settings'
     end
 
     # Deletes obsolete VM entries
@@ -104,13 +78,18 @@ class VirtualMachineDB
     # as VMs that have been reported as missing more than missing_times
     def to_status
         time = Time.now.to_i
-        last = @db.execute("SELECT MAX(timestamp) from #{@dataset}").flatten![0]
-        last ||= @mtime.to_i
+        last = @db.execute("SELECT value from #{@settings} where key = 'LAST_SYNC'").flatten[0].to_i
 
-        return sync_status(@host, @host_id) if last == 0 || time > (last + @conf[:sync].to_i)
+        sync_state = last == 0 || time > (last + @conf[:sync].to_i)
 
         status_str  = ''
         monitor_ids = []
+
+        if sync_state then
+            status_str = "SYNC_STATE=yes\nMISSING_STATE=#{@conf[:missing_state]}\n"
+
+            @db.execute("REPLACE INTO #{@settings} VALUES ('LAST_SYNC', #{time.to_s})")
+        end
 
         vms = DomainList.state_info(@host, @host_id)
 
@@ -119,6 +98,7 @@ class VirtualMachineDB
         # ----------------------------------------------------------------------
         vms.each do |uuid, vm|
             next if vm[:ignore] == true
+            next if vm[:id].to_i < 0 # Skip wild VMs
 
             if vm[:id] == -1
                 filter = "WHERE uuid = '#{uuid}'"
@@ -145,6 +125,7 @@ class VirtualMachineDB
                 )
 
                 status_str << vm_to_status(vm)
+
                 next
             end
 
@@ -159,7 +140,7 @@ class VirtualMachineDB
                 "#{filter}"
             )
 
-            if vm_db[col_name_to_idx('state')] != vm[:state]
+            if sync_state || vm_db[col_name_to_idx('state')] != vm[:state]
                 status_str << vm_to_status(vm)
             end
         end
@@ -167,7 +148,7 @@ class VirtualMachineDB
         # ----------------------------------------------------------------------
         # check missing VMs
         # ----------------------------------------------------------------------
-        uuids = @db.execute("SELECT uuid FROM #{@dataset}").flatten!
+        uuids = @db.execute("SELECT uuid FROM #{@dataset}").flatten
         uuids ||= []
 
         (uuids - monitor_ids).each do |uuid|
@@ -184,6 +165,8 @@ class VirtualMachineDB
 
                 @db.execute("DELETE FROM #{@dataset} WHERE uuid = \"#{uuid}\"")
             else
+                status_str << vm_db_to_status(vm_db) if sync_state
+
                 @db.execute(
                     "UPDATE #{@dataset} SET " \
                     "timestamp = #{time}, " \
@@ -205,35 +188,14 @@ class VirtualMachineDB
         sql << ' missing INTEGER, state VARCHAR(128), hyperv VARCHAR(128))'
 
         @db.execute(sql)
+
+        sql = 'CREATE TABLE IF NOT EXISTS settings(key VARCHAR(128) PRIMARY KEY,'
+        sql << ' value VARCHAR(128))'
+
+        @db.execute(sql)
     end
 
     private
-
-    def sync_status(host, host_id)
-        time = Time.now.to_i
-
-        @db.execute("DELETE FROM #{@dataset}")
-
-        status_str = "SYNC_STATE=yes\nMISSING_STATE=#{@conf[:missing_state]}\n"
-
-        DomainList.state_info(host, host_id).each do |uuid, vm|
-            @db.execute(
-                "INSERT INTO #{@dataset} VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                [uuid,
-                 vm[:id].to_i,
-                 vm[:name],
-                 vm[:deploy_id],
-                 time,
-                 0,
-                 vm[:state],
-                 @conf[:hyperv]]
-            )
-
-            status_str << vm_to_status(vm)
-        end
-
-        status_str
-    end
 
     def vm_to_status(vm, state = vm[:state])
         "VM = [ ID=\"#{vm[:id]}\", DEPLOY_ID=\"#{vm[:deploy_id]}\", " \

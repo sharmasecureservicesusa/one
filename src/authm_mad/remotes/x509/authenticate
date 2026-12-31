@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -28,22 +28,17 @@ else
     ETC_LOCATION      = ONE_LOCATION + '/etc/'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 
 require 'opennebula/x509_auth'
-require 'scripts_common'
 require 'rexml/document'
 require 'opennebula/error'
 require 'opennebula/xml_utils'
+require 'DriverLogger'
 
 begin
     xml = OpenNebula::XMLElement.new
@@ -57,7 +52,7 @@ rescue
     exit(-1)
 end
 
-#OpenNebula.log_debug("Authenticating #{user}, with password #{pass} (#{secret})")
+# OpenNebula::DriverLogger.log_debug("Authenticating #{user}, with password #{pass} (#{secret})")
 
 begin
     dsecret = Base64::decode64(secret)
@@ -70,13 +65,13 @@ begin
 
     rc = x509_auth.authenticate(user, pass, token)
 rescue => e
-    OpenNebula.error_message e.message
-    exit -1
+    OpenNebula::DriverLogger.report e.message
+    exit(-1)
 end
 
 if rc == true
     exit 0
 else
-    OpenNebula.error_message rc
-    exit -1
+    OpenNebula::DriverLogger.report rc
+    exit(-1)
 end

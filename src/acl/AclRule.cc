@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -23,41 +23,42 @@ using namespace std;
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-const long long AclRule::INDIVIDUAL_ID  = 0x0000000100000000LL;
-const long long AclRule::GROUP_ID       = 0x0000000200000000LL;
-const long long AclRule::ALL_ID         = 0x0000000400000000LL;
-const long long AclRule::CLUSTER_ID     = 0x0000000800000000LL;
+const long long AclRule::INDIVIDUAL_ID = 0x0000000100000000LL;
+const long long AclRule::GROUP_ID      = 0x0000000200000000LL;
+const long long AclRule::ALL_ID        = 0x0000000400000000LL;
+const long long AclRule::CLUSTER_ID    = 0x0000000800000000LL;
 
-const long long AclRule::NONE_ID        = 0x1000000000000000LL;
+const long long AclRule::NONE_ID       = 0x1000000000000000LL;
 
-const int AclRule::num_pool_objects = 18;
-const PoolObjectSQL::ObjectType AclRule::pool_objects[] = {
-            PoolObjectSQL::VM,
-            PoolObjectSQL::HOST,
-            PoolObjectSQL::NET,
-            PoolObjectSQL::IMAGE,
-            PoolObjectSQL::USER,
-            PoolObjectSQL::TEMPLATE,
-            PoolObjectSQL::GROUP,
-            PoolObjectSQL::DATASTORE,
-            PoolObjectSQL::CLUSTER,
-            PoolObjectSQL::DOCUMENT,
-            PoolObjectSQL::ZONE,
-            PoolObjectSQL::SECGROUP,
-            PoolObjectSQL::VDC,
-            PoolObjectSQL::VROUTER,
-            PoolObjectSQL::MARKETPLACE,
-            PoolObjectSQL::MARKETPLACEAPP,
-            PoolObjectSQL::VMGROUP,
-            PoolObjectSQL::VNTEMPLATE
+const std::array<PoolObjectSQL::ObjectType, 19> AclRule::pool_objects =
+{
+    PoolObjectSQL::VM,
+    PoolObjectSQL::HOST,
+    PoolObjectSQL::NET,
+    PoolObjectSQL::IMAGE,
+    PoolObjectSQL::USER,
+    PoolObjectSQL::TEMPLATE,
+    PoolObjectSQL::GROUP,
+    PoolObjectSQL::DATASTORE,
+    PoolObjectSQL::CLUSTER,
+    PoolObjectSQL::DOCUMENT,
+    PoolObjectSQL::ZONE,
+    PoolObjectSQL::SECGROUP,
+    PoolObjectSQL::VDC,
+    PoolObjectSQL::VROUTER,
+    PoolObjectSQL::MARKETPLACE,
+    PoolObjectSQL::MARKETPLACEAPP,
+    PoolObjectSQL::VMGROUP,
+    PoolObjectSQL::VNTEMPLATE,
+    PoolObjectSQL::BACKUPJOB
 };
 
-const int AclRule::num_auth_operations = 4;
-const AuthRequest::Operation AclRule::auth_operations[] = {
-            AuthRequest::USE,
-            AuthRequest::MANAGE,
-            AuthRequest::ADMIN,
-            AuthRequest::CREATE
+const std::array<AuthRequest::Operation, 4> AclRule::auth_operations =
+{
+    AuthRequest::USE,
+    AuthRequest::MANAGE,
+    AuthRequest::ADMIN,
+    AuthRequest::CREATE
 };
 
 const long long AclRule::INVALID_CLUSTER_OBJECTS =
@@ -154,7 +155,7 @@ bool AclRule::malformed(string& error_str) const
          ( (resource & GROUP_ID)      != 0 && (resource & 0xF00000000LL) != GROUP_ID ) ||
          ( (resource & CLUSTER_ID)    != 0 && (resource & 0xF00000000LL) != CLUSTER_ID ) ||
          ( (resource & ALL_ID)        != 0 && (resource & 0xF00000000LL) != ALL_ID )
-        )
+       )
     {
         if ( error )
         {
@@ -242,7 +243,7 @@ bool AclRule::malformed(string& error_str) const
         oss << "[resource] type is missing";
     }
 
-    if ( (resource & 0xFF80000000000000LL) != 0 )
+    if ( (resource & 0xFE80000000000000LL) != 0 )
     {
         if ( error )
         {
@@ -382,16 +383,16 @@ void AclRule::build_str()
 
     bool prefix = false;
 
-    for ( int i = 0; i < num_pool_objects; i++ )
+    for (const auto& pobject: pool_objects)
     {
-        if ( (resource & pool_objects[i]) != 0 )
+        if ( (resource & pobject) != 0 )
         {
             if ( prefix )
             {
                 oss << "+";
             }
 
-            oss << PoolObjectSQL::type_to_str( pool_objects[i] );
+            oss << PoolObjectSQL::type_to_str(pobject);
             prefix = true;
         }
     }
@@ -423,16 +424,16 @@ void AclRule::build_str()
 
     prefix = false;
 
-    for ( int i = 0; i < num_auth_operations; i++ )
+    for (const auto &aoperation : auth_operations)
     {
-        if ( (rights & auth_operations[i]) != 0 )
+        if ( (rights & aoperation) != 0 )
         {
             if ( prefix )
             {
                 oss << "+";
             }
 
-            oss << AuthRequest::operation_to_str( auth_operations[i] );
+            oss << AuthRequest::operation_to_str(aoperation);
             prefix = true;
         }
     }
@@ -463,14 +464,14 @@ string& AclRule::to_xml(string& xml) const
     ostringstream   oss;
 
     oss <<
-    "<ACL>"
+        "<ACL>"
         "<ID>"       << oid              << "</ID>"          <<
         "<USER>"     << hex << user      << "</USER>"        <<
         "<RESOURCE>" << hex << resource  << "</RESOURCE>"    <<
         "<RIGHTS>"   << hex << rights    << "</RIGHTS>"      <<
         "<ZONE>"     << hex << zone      << "</ZONE>"        <<
         "<STRING>"   << str              << "</STRING>"      <<
-    "</ACL>";
+        "</ACL>";
 
     xml = oss.str();
 

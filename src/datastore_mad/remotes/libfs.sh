@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -57,7 +57,7 @@ function set_up_datastore {
 #   @return string representation of the format, empty if error
 #-------------------------------------------------------------------------------
 function image_format {
-    echo "$($QEMU_IMG info $1 2>/dev/null | grep -Po '(?<=file format: )\w+')"
+    $QEMU_IMG info "$1" 2>/dev/null | grep -Po '(?<=^file format: )\w+'
 }
 
 #-------------------------------------------------------------------------------
@@ -65,7 +65,7 @@ function image_format {
 #   @return string representation of the format, empty if error
 #-------------------------------------------------------------------------------
 function image_vsize {
-    echo "$($QEMU_IMG info "${1}" 2>/dev/null | sed -n 's/.*(\([0-9]*\) bytes).*/\1/p')"
+    echo "$($QEMU_IMG info --output json "${1}" | jq '."virtual-size"')"
 }
 
 #-------------------------------------------------------------------------------
@@ -78,7 +78,7 @@ function image_size_required {
     OUT=$($QEMU_IMG info "${1}" 2>&1)
     if [ $? -ne 0 ]; then
         if file "${1}" | grep -q 'LUKS encrypted file'; then
-            REQUIRED="$(du -sb ${2} | cut -f1)"
+            REQUIRED="$(du -sb -- "${2}" | cut -f1)"
         else
             REQUIRED=$(echo "${OUT}" | \
                 grep 'expecting at least [0-9]* bytes' | \
@@ -140,11 +140,11 @@ function set_downloader_args {
     HASHES=" "
 
     if [ -n "$1" ]; then
-        HASHES="--md5 $1"
+        printf -v HASHES -- '--md5 %q' "$1"
     fi
 
     if [ -n "$2" ]; then
-        HASHES="$HASHES --sha1 $2"
+        printf -v HASHES '%s --sha1 %q' "$HASHES" "$2"
     fi
 
     if [ "x$(echo "$3" | tr A-Z a-z)" = "xyes" ]; then
@@ -152,12 +152,12 @@ function set_downloader_args {
     fi
 
     if [ -n "$4" ]; then
-        HASHES="$HASHES --limit $4"
+        printf -v HASHES '%s --limit %q' "$HASHES" "$4"
     fi
 
-    [ -n "$HASHES" ] && echo -ne "$HASHES "
-    [ -n "$5" ]      && echo -ne "'$5' "
-    [ -n "$6" ]      && echo -ne "'$6'"
+    [ -n "$HASHES" ] && printf '%s ' "$HASHES"
+    [ -n "$5" ]      && printf -- '-- %q ' "$5"
+    [ -n "$6" ]      && printf '%q' "$6"
 }
 
 #------------------------------------------------------------------------------
@@ -255,24 +255,6 @@ function fs_size {
     if [ -d "${SRC}" ]; then
         SIZE=`set -o pipefail; du -sb "${SRC}" | cut -f1`
         error=$?
-    elif (echo "${SRC}" | grep -qe '^docker\?://\|^dockerfile\?://'); then
-        if [[ $SRC == dockerfile* ]]; then
-            url=`echo ${SRC} | grep -oP "^"dockerfile://"\K.*"`
-        elif [[ $SRC == docker* ]]; then
-            url=`echo ${SRC} | grep -oP "^"docker://"\K.*"`
-        fi
-
-        arguments=`echo $url | cut -d '?' -f 2`
-
-        for p in ${arguments//&/ }; do
-            kvp=( ${p/=/ } );
-
-            if [ ${kvp[0]} == 'size' ]; then
-                SIZE=$((${kvp[1]} * 1024 * 1024));
-                error=0
-                break
-            fi
-        done
     elif [ -f "${SRC}" ] || (echo "${SRC}" | grep -qe '^https\?://'); then
         IMAGE=$(mktemp)
 
@@ -283,11 +265,15 @@ function fs_size {
             HEAD_SIZE=${NEW_HEAD_SIZE}
 
             # try first download only a part of image
-            $UTILS_PATH/downloader.sh ${DOWNLOADER_ARGS} -c "${HEAD_SIZE}" "${SRC}" - >"${IMAGE}" 2>/dev/null
+            $UTILS_PATH/downloader.sh ${DOWNLOADER_ARGS} -c "${HEAD_SIZE}" -- "${SRC}" - >"${IMAGE}" 2>/dev/null
             error=$?
             if [ $error -ne 0 ]; then
                 # better fail here ...
-                echo "Failed to get image head"
+                if [ ! -r "$SRC" ]; then
+                    echo "cannot access '$SRC' (Permission denied)"
+                else
+                    echo "Failed to get image head"
+                fi
                 return 1
             fi
 
@@ -310,7 +296,7 @@ function fs_size {
         # with size available and we can't predict image virtual size just
         # from a part of the file
         if [ "${TYPE}" = 'raw' ] || [ "${TYPE}" = 'luks' ]; then
-            $UTILS_PATH/downloader.sh ${DOWNLOADER_ARGS} --nodecomp -c "${HEAD_SIZE}" "${SRC}" - >"${IMAGE}" 2>/dev/null
+            $UTILS_PATH/downloader.sh ${DOWNLOADER_ARGS} --nodecomp -c "${HEAD_SIZE}" -- "${SRC}" - >"${IMAGE}" 2>/dev/null
             error=$?
             if [ $error -ne 0 ]; then
                 # better fail here ...
@@ -362,7 +348,7 @@ function fs_size {
                 case ${ORIG_TYPE} in
                 "application/x-gzip"|"application/gzip")
                     if [ "${ALLOW_DOWNLOADS}" = 'yes' ]; then
-                        $UTILS_PATH/downloader.sh ${DOWNLOADER_ARGS} --nodecomp "${SRC}" - >"${IMAGE}" 2>/dev/null
+                        $UTILS_PATH/downloader.sh ${DOWNLOADER_ARGS} --nodecomp -- "${SRC}" - >"${IMAGE}" 2>/dev/null
                         error=$?
                         if [ $error -eq 0 ]; then
                             SIZE=$(gzip_file_size "${IMAGE}")
@@ -375,7 +361,7 @@ function fs_size {
                     ;;
                 "application/x-xz")
                     if [ "${ALLOW_DOWNLOADS}" = 'yes' ]; then
-                        $UTILS_PATH/downloader.sh ${DOWNLOADER_ARGS} --nodecomp "${SRC}" - >"${IMAGE}" 2>/dev/null
+                        $UTILS_PATH/downloader.sh ${DOWNLOADER_ARGS} --nodecomp -- "${SRC}" - >"${IMAGE}" 2>/dev/null
                         error=$?
                         if [ $error -eq 0 ]; then
                             SIZE=$(xz_file_size "${IMAGE}")
@@ -388,7 +374,7 @@ function fs_size {
                     ;;
                 "application/x-bzip2")
                     if [ "${ALLOW_DOWNLOADS}" = 'yes' ]; then
-                        $UTILS_PATH/downloader.sh ${DOWNLOADER_ARGS} "${SRC}" - >"${IMAGE}" 2>/dev/null
+                        $UTILS_PATH/downloader.sh ${DOWNLOADER_ARGS} -- "${SRC}" - >"${IMAGE}" 2>/dev/null
                         error=$?
                         if [ $error -eq 0 ]; then
                             SIZE=$(image_vsize "${IMAGE}")
@@ -406,7 +392,7 @@ function fs_size {
 
                     if [ -z "${SIZE}" ]; then
                         if [ "${ALLOW_DOWNLOADS}" = 'yes' ]; then
-                            $UTILS_PATH/downloader.sh ${DOWNLOADER_ARGS} "${SRC}" - >"${IMAGE}" 2>/dev/null
+                            $UTILS_PATH/downloader.sh ${DOWNLOADER_ARGS} -- "${SRC}" - >"${IMAGE}" 2>/dev/null
                             error=$?
                             if [ $error -eq 0 ]; then
                                 SIZE=$(image_vsize "${IMAGE}")
@@ -428,7 +414,11 @@ function fs_size {
             unlink "${IMAGE}" 2>/dev/null
         fi
     else
-        echo 'File not found'
+        # Print to stdout the error message generated by `ls`, to distinguish for example between
+        # non-existent file or permission issue. Example:
+        #   Output from ls: "ls: cannot access 'image.raw': Permission denied"
+        #   After sed: "cannot access 'image.raw' (Permission denied)"
+        ls "$SRC" 2>&1 | sed -e 's/^ls: //' -e 's/: \(.*\)/ (\1)/'
         return 1
     fi
 
@@ -458,14 +448,14 @@ function fs_size {
 #-------------------------------------------------------------------------------
 function check_restricted {
     for path in $SAFE_DIRS ; do
-        if [ -n "`readlink -f $1 | grep -E "^$path"`" ] ; then
+        if [ -n "`readlink -f -- "$1" | grep -E "^$path"`" ] ; then
             echo 0
             return
         fi
     done
 
     for path in $RESTRICTED_DIRS ; do
-        if [ -n "`readlink -f $1 | grep -E "^$path"`" ] ; then
+        if [ -n "`readlink -f -- "$1" | grep -E "^$path"`" ] ; then
             echo 1
             return
         fi
@@ -482,7 +472,7 @@ function check_restricted {
 #-------------------------------------------------------------------------------
 function remove_off_hosts {
     ALL_HOSTS_ARRAY=($1)
-    OFF_HOSTS_STR=$(onehost list --no-pager --csv \
+    OFF_HOSTS_STR=$(onehost list --operator OR --no-pager --csv \
 		--filter="STAT=off,STAT=err,STAT=dsbl" --list=NAME,STAT 2>/dev/null)
 
     if [ $? -eq 0 ]; then
@@ -526,23 +516,4 @@ function get_destination_host {
     fi
 
     echo ${HOSTS_ARRAY[$ARRAY_INDEX]}
-}
-
-#--------------------------------------------------------------------------------
-# Rebase backing files of snapshots in current directory
-#  @param $1 name of the backing_file symlink used internally
-#--------------------------------------------------------------------------------
-rebase_backing_files() {
-    local DST_FILE=$1
-
-    for SNAP_ID in $(find * -maxdepth 0 -type f -print); do
-        INFO=$(qemu-img info --output=json $SNAP_ID)
-
-        if [[ $INFO =~ "backing-filename" ]]; then
-            BACKING_FILE=${INFO/*backing-filename\": \"/}
-            BACKING_FILE=${BACKING_FILE/\"*/}
-            BACKING_FILE=$(basename ${BACKING_FILE})
-            qemu-img rebase -f qcow2 -u -b "${DST_FILE}.snap/$BACKING_FILE" $SNAP_ID
-        fi
-    done
 }

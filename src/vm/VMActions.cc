@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -73,7 +73,7 @@ int VMActions::set_auth_ops(const Template& tmpl, string& error)
 /* -------------------------------------------------------------------------- */
 
 int VMActions::set_auth_ops(const string& ops_str,
-        ActionSet<Action>& ops_set, string& error)
+                            ActionSet<Action>& ops_set, string& error)
 {
     std::set<std::string> ops;
 
@@ -89,6 +89,8 @@ int VMActions::set_auth_ops(const string& ops_str,
         {
             ops_set.set(MIGRATE_ACTION);
             ops_set.set(LIVE_MIGRATE_ACTION);
+            ops_set.set(POFF_MIGRATE_ACTION);
+            ops_set.set(POFF_HARD_MIGRATE_ACTION);
         }
         else if ( the_op == "delete" )
         {
@@ -156,6 +158,9 @@ int VMActions::set_auth_ops(const string& ops_str,
         {
             ops_set.set(NIC_ATTACH_ACTION);
             ops_set.set(NIC_DETACH_ACTION);
+            ops_set.set(ALIAS_ATTACH_ACTION);
+            ops_set.set(ALIAS_DETACH_ACTION);
+            ops_set.set(NIC_UPDATE_ACTION);
         }
         else if ( the_op == "disk-snapshot" )
         {
@@ -199,6 +204,42 @@ int VMActions::set_auth_ops(const string& ops_str,
         {
             ops_set.set(DISK_SAVEAS_ACTION);
         }
+        else if ( the_op == "backup" )
+        {
+            ops_set.set(BACKUP_ACTION);
+            ops_set.set(BACKUP_CANCEL_ACTION);
+        }
+        else if ( the_op == "sched-action" )
+        {
+            ops_set.set(SCHED_ADD_ACTION);
+            ops_set.set(SCHED_UPDATE_ACTION);
+            ops_set.set(SCHED_DELETE_ACTION);
+        }
+        else if ( the_op == "sg-attach" )
+        {
+            ops_set.set(SG_ATTACH_ACTION);
+            ops_set.set(SG_DETACH_ACTION);
+        }
+        else if ( the_op == "pci-attach" )
+        {
+            ops_set.set(PCI_ATTACH_ACTION);
+            ops_set.set(PCI_DETACH_ACTION);
+        }
+        else if ( the_op == "restore" )
+        {
+            ops_set.set(RESTORE_ACTION);
+        }
+        else if ( the_op == "exec" )
+        {
+            ops_set.set(EXEC_ACTION);
+            ops_set.set(EXEC_RETRY_ACTION);
+            ops_set.set(EXEC_CANCEL_ACTION);
+        }
+        else if ( the_op == "vmgroup" )
+        {
+            ops_set.set(VMGROUP_ADD_ACTION);
+            ops_set.set(VMGROUP_DEL_ACTION);
+        }
         else
         {
             error = "Unknown vm operation: " + the_op;
@@ -220,7 +261,7 @@ string VMActions::action_to_str(Action action)
     {
         case MIGRATE_ACTION:
             st = "migrate";
-        break;
+            break;
         case POFF_MIGRATE_ACTION:
             st = "poweroff-migrate";
             break;
@@ -229,136 +270,184 @@ string VMActions::action_to_str(Action action)
             break;
         case LIVE_MIGRATE_ACTION:
             st = "live-migrate";
-        break;
+            break;
         case TERMINATE_ACTION:
             st = "terminate";
-        break;
+            break;
         case TERMINATE_HARD_ACTION:
             st = "terminate-hard";
-        break;
+            break;
         case UNDEPLOY_ACTION:
             st = "undeploy";
-        break;
+            break;
         case UNDEPLOY_HARD_ACTION:
             st = "undeploy-hard";
-        break;
+            break;
         case HOLD_ACTION:
             st = "hold";
-        break;
+            break;
         case RELEASE_ACTION:
             st = "release";
-        break;
+            break;
         case STOP_ACTION:
             st = "stop";
-        break;
+            break;
         case SUSPEND_ACTION:
             st = "suspend";
-        break;
+            break;
         case RESUME_ACTION:
             st = "resume";
-        break;
+            break;
         case DELETE_ACTION:
             st = "delete";
-        break;
+            break;
         case DELETE_RECREATE_ACTION:
             st = "delete-recreate";
-        break;
+            break;
         case REBOOT_ACTION:
             st = "reboot";
-        break;
+            break;
         case REBOOT_HARD_ACTION:
             st = "reboot-hard";
-        break;
+            break;
         case RESCHED_ACTION:
             st = "resched";
-        break;
+            break;
         case UNRESCHED_ACTION:
             st = "unresched";
-        break;
+            break;
         case POWEROFF_ACTION:
             st = "poweroff";
-        break;
+            break;
         case POWEROFF_HARD_ACTION:
             st = "poweroff-hard";
-        break;
+            break;
         case DISK_ATTACH_ACTION:
             st = "disk-attach";
-        break;
+            break;
         case DISK_DETACH_ACTION:
             st = "disk-detach";
-        break;
+            break;
         case NIC_ATTACH_ACTION:
             st = "nic-attach";
-        break;
+            break;
         case NIC_DETACH_ACTION:
             st = "nic-detach";
-        break;
+            break;
         case ALIAS_ATTACH_ACTION:
             st = "alias-attach";
-        break;
+            break;
         case ALIAS_DETACH_ACTION:
             st = "alias-detach";
-        break;
+            break;
         case DISK_SNAPSHOT_CREATE_ACTION:
             st = "disk-snapshot-create";
-        break;
+            break;
         case DISK_SNAPSHOT_DELETE_ACTION:
             st = "disk-snapshot-delete";
-        break;
+            break;
         case DISK_SNAPSHOT_RENAME_ACTION:
             st = "disk-snapshot-rename";
-        break;
+            break;
         case DISK_RESIZE_ACTION:
             st = "disk-resize";
-        break;
+            break;
         case DEPLOY_ACTION:
             st = "deploy";
-        break;
+            break;
         case CHOWN_ACTION:
             st = "chown";
-        break;
+            break;
         case CHMOD_ACTION:
             st = "chmod";
-        break;
+            break;
         case UPDATECONF_ACTION:
             st = "updateconf";
-        break;
+            break;
         case RENAME_ACTION:
             st = "rename";
-        break;
+            break;
         case RESIZE_ACTION:
             st = "resize";
-        break;
+            break;
         case UPDATE_ACTION:
             st = "update";
-        break;
+            break;
         case SNAPSHOT_CREATE_ACTION:
             st = "snapshot-create";
-        break;
+            break;
         case SNAPSHOT_DELETE_ACTION:
             st = "snapshot-delete";
-        break;
+            break;
         case SNAPSHOT_REVERT_ACTION:
             st = "snapshot-revert";
-        break;
+            break;
         case DISK_SAVEAS_ACTION:
             st = "disk-saveas";
-        break;
+            break;
         case DISK_SNAPSHOT_REVERT_ACTION:
             st = "disk-snapshot-revert";
-        break;
+            break;
         case RECOVER_ACTION:
             st = "recover";
-        break;
+            break;
         case RETRY_ACTION:
             st = "retry";
-        break;
+            break;
         case MONITOR_ACTION:
             st = "monitor";
-        break;
+            break;
+        case BACKUP_ACTION:
+            st = "backup";
+            break;
+        case BACKUP_CANCEL_ACTION:
+            st = "backup-cancel";
+            break;
+        case NIC_UPDATE_ACTION:
+            st = "nic-update";
+            break;
+        case SCHED_ADD_ACTION:
+            st = "sched-add";
+            break;
+        case SCHED_UPDATE_ACTION:
+            st = "sched-update";
+            break;
+        case SCHED_DELETE_ACTION:
+            st = "sched-delete";
+            break;
+        case SG_ATTACH_ACTION:
+            st = "sg-attach";
+            break;
+        case SG_DETACH_ACTION:
+            st = "sg-detach";
+            break;
+        case PCI_ATTACH_ACTION:
+            st = "pci-attach";
+            break;
+        case PCI_DETACH_ACTION:
+            st = "pci-detach";
+            break;
+        case RESTORE_ACTION:
+            st = "restore";
+            break;
+        case EXEC_ACTION:
+            st = "exec";
+            break;
+        case EXEC_RETRY_ACTION:
+            st = "exec-retry";
+            break;
+        case EXEC_CANCEL_ACTION:
+            st = "exec-cancel";
+            break;
+        case VMGROUP_ADD_ACTION:
+            st = "vmgroup-add";
+            break;
+        case VMGROUP_DEL_ACTION:
+            st = "vmgroup-del";
+            break;
         case NONE_ACTION:
             st = "none";
-        break;
+            break;
     }
 
     return st;
@@ -466,6 +555,14 @@ int VMActions::action_from_str(const string& st, Action& action)
     {
         action = ALIAS_DETACH_ACTION;
     }
+    else if (st == "poweroff-migrate")
+    {
+        action = POFF_MIGRATE_ACTION;
+    }
+    else if (st == "poweroff-hard-migrate")
+    {
+        action = POFF_HARD_MIGRATE_ACTION;
+    }
     else if (st == "disk-snapshot-create")
     {
         action = DISK_SNAPSHOT_CREATE_ACTION;
@@ -541,6 +638,70 @@ int VMActions::action_from_str(const string& st, Action& action)
     else if ( st == "monitor")
     {
         action = MONITOR_ACTION;
+    }
+    else if ( st == "backup")
+    {
+        action = BACKUP_ACTION;
+    }
+    else if ( st == "nic-update")
+    {
+        action = NIC_UPDATE_ACTION;
+    }
+    else if ( st == "backup-cancel")
+    {
+        action = BACKUP_CANCEL_ACTION;
+    }
+    else if ( st == "sched-add")
+    {
+        action = SCHED_ADD_ACTION;
+    }
+    else if ( st == "sched-update")
+    {
+        action = SCHED_UPDATE_ACTION;
+    }
+    else if ( st == "sched-delete")
+    {
+        action = SCHED_DELETE_ACTION;
+    }
+    else if ( st == "sg-attach")
+    {
+        action = SG_ATTACH_ACTION;
+    }
+    else if ( st == "sg-detach")
+    {
+        action = SG_DETACH_ACTION;
+    }
+    else if ( st == "pci-attach")
+    {
+        action = PCI_ATTACH_ACTION;
+    }
+    else if ( st == "pci-detach")
+    {
+        action = PCI_DETACH_ACTION;
+    }
+    else if ( st == "restore")
+    {
+        action = RESTORE_ACTION;
+    }
+    else if ( st == "exec")
+    {
+        action = EXEC_ACTION;
+    }
+    else if ( st == "exec-retry")
+    {
+        action = EXEC_RETRY_ACTION;
+    }
+    else if ( st == "exec-cancel")
+    {
+        action = EXEC_CANCEL_ACTION;
+    }
+    else if ( st == "vmgroup-add")
+    {
+        action = VMGROUP_ADD_ACTION;
+    }
+    else if ( st == "vmgroup-del")
+    {
+        action = VMGROUP_DEL_ACTION;
     }
     else
     {

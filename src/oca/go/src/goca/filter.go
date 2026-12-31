@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -32,14 +32,23 @@ type VMFilter struct {
 	EndID   int
 	State   int
 
-	// Pair is optional. Format: "KEY=VALUE"
+	// Pair is optional. Use = for substring matching. Use == and != for
+	// case-sensitive equality and inequality on the entire string.
+	// If the attribute is missing, != matches and == does not.
+	// The operators >, <, >= and <= require numeric values.
+	// All operators except = require a path starting with "VM.".
+	// Otherwise, text such as "version>2" searches the whole VM.
+	// Join conditions with &, e.g. "VM.TEMPLATE.CPU>=4&VM.NAME!=test".
+	// Each [*] condition can match a different element. With ==, at least
+	// one element must equal the value. With !=, none may equal it, so an
+	// empty array also matches.
 	Pair string
 }
 
 // NewVMFilterDefault return a VM filter configured by default
 func NewVMFilterDefault() *VMFilter {
 	return &VMFilter{
-		Who:     param.PoolWhoMine,
+		Who:     param.PoolWhoAll,
 		StartID: -1,
 		EndID:   -1,
 		State:   -1,
@@ -81,12 +90,12 @@ func (f *VMFilter) toArgs() []interface{} {
 
 }
 
-func handleArgs(args []int) ([]interface{}, error) {
+func handleArgs(args []int) ([]int, error) {
 	var who, start, end int
 
 	switch len(args) {
 	case 0:
-		who = parameters.PoolWhoMine
+		who = parameters.PoolWhoAll
 		start = -1
 		end = -1
 	case 1:
@@ -103,10 +112,10 @@ func handleArgs(args []int) ([]interface{}, error) {
 		return nil, errors.New("Info method: too many arguments")
 	}
 
-	return []interface{}{who, start, end}, nil
+	return []int{who, start, end}, nil
 }
 
-func handleVMArgs(args []int) ([]interface{}, error) {
+func handleVMArgs(args []int) ([]int, error) {
 
 	if len(args) > 4 {
 		return nil, errors.New("Info method: too many arguments")

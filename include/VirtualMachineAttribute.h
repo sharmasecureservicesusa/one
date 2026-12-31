@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -36,12 +36,12 @@ protected:
      *    @param va pointer to the VectorAttribute.
      */
     VirtualMachineAttribute(VectorAttribute *_va):
-        ExtendedAttribute(_va){};
+        ExtendedAttribute(_va) {};
 
     VirtualMachineAttribute(VectorAttribute *_va, int _id):
         ExtendedAttribute(_va, _id) {};
 
-    virtual ~VirtualMachineAttribute(){};
+    ~VirtualMachineAttribute() override = default;
 
     /* ---------------------------------------------------------------------- */
     /* VirtualMachineAttribute Interface                                      */
@@ -86,9 +86,9 @@ protected:
      *  Creates the VirtualMachineAttribute set
      *    @param dispose elements upon set destruction
      */
-    VirtualMachineAttributeSet(bool _dispose):ExtendedAttributeSet(_dispose){};
+    VirtualMachineAttributeSet(bool _dispose):ExtendedAttributeSet(_dispose) {};
 
-    virtual ~VirtualMachineAttributeSet(){};
+    ~VirtualMachineAttributeSet() override = default;
 
     /* ---------------------------------------------------------------------- */
     /* Methods to access attributes                                           */
@@ -99,7 +99,7 @@ protected:
     VirtualMachineAttribute * get_attribute(int id) const
     {
         return static_cast<VirtualMachineAttribute *>(
-            ExtendedAttributeSet::get_attribute(id));
+                       ExtendedAttributeSet::get_attribute(id));
     }
 
     /**
@@ -126,15 +126,6 @@ protected:
      *    @return the attribute for which the flag was cleared, 0 if none
      */
     VirtualMachineAttribute * clear_flag(const std::string& flag_name);
-
-    /* ---------------------------------------------------------------------- */
-    /* Attribute map interface                                                */
-    /* ---------------------------------------------------------------------- */
-    /**
-     *  Abstract method to create the VirtualMachineAttributes for this set
-     */
-    virtual ExtendedAttribute * attribute_factory(VectorAttribute * va,
-            int id) const = 0;
 };
 
 #endif  /*VIRTUAL_MACHINE_ATTRIBUTE_H_*/

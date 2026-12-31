@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -15,6 +15,7 @@
 /* -------------------------------------------------------------------------- */
 
 #include <iostream>
+#include <vector>
 #include <getopt.h>
 
 #include "Monitor.h"
@@ -34,7 +35,7 @@ static void print_license()
     oss << "\n";
 #endif
 
-    oss << "Copyright 2002-2021, OpenNebula Project, OpenNebula Systems \n\n";
+    oss << "Copyright 2002-2026, OpenNebula Project, OpenNebula Systems \n\n";
 
 #ifdef ENTERPRISE
     oss << "Licensed under the OpenNebula Software License (the \"License\"); "
@@ -79,36 +80,44 @@ int main(int argc, char **argv)
 
     if ( argv[1] !=  0 )
     {
-        //oned passes a single string with all the arguments for monitord
+        // oned passes all arguments as single string, we need to split
+        // the first argument and add the rest to allow also execution from
+        // command line:
+        //    onemonitord -c monitord.conf -o oned.conf
         std::string argv_1 = argv[1];
 
         std::vector<std::string> _argv = one_util::split(argv_1, ' ');
+
+        for (int i = 2; i < argc; ++i)
+        {
+            _argv.push_back(argv[i]);
+        }
+
         int _argc = _argv.size() + 1;
 
-        char ** _argv_c = (char **) malloc(sizeof(char *) * (_argc + 1));
+        std::vector<char *> _argv_c(_argc + 1);
 
         _argv_c[0] = argv[0];
 
         for (int i=1 ; i < _argc ; ++i)
         {
-            _argv_c[i] = const_cast<char *>(_argv[i-1].c_str());
+            _argv_c[i] = _argv[i-1].data();
         }
 
-        _argv_c[_argc] = 0;
-
-        static struct option long_options[] = {
-            {"version",no_argument, 0, 'v'},
+        static struct option long_options[] =
+        {
+            {"version", no_argument, 0, 'v'},
             {"help",   no_argument, 0, 'h'},
-            {"config", no_argument, 0, 'c'},
-            {"oned-config", no_argument, 0, 'o'},
+            {"config", required_argument, 0, 'c'},
+            {"oned-config", required_argument, 0, 'o'},
             {0,        0,           0, 0}
         };
 
         int long_index = 0;
         int opt;
 
-        while ((opt = getopt_long(_argc, _argv_c, "vhc:",
-                        long_options, &long_index)) != -1)
+        while ((opt = getopt_long(_argc, _argv_c.data(), "vhc:o:",
+                                  long_options, &long_index)) != -1)
         {
             switch(opt)
             {

@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -14,11 +14,14 @@
 # limitations under the License.                                             #
 #--------------------------------------------------------------------------- #
 
+require 'opennebula/template'
+require 'opennebula/image_pool'
+
 # Module to decorate MarketApp class with additional helpers not directly
 # exposed through the OpenNebula XMLRPC API. The extensions include
 #   - export helper that creates OpenNebula related objects from a given app.
 #
-# rubocop:disable Style/ClassAndModuleChildren
+# rubocop:disable-next Style/ClassAndModuleChildren
 module OpenNebula::MarketPlaceAppExt
 
     include OpenNebula
@@ -93,12 +96,11 @@ module OpenNebula::MarketPlaceAppExt
             # Exports an OpenNebula Image from this marketplace app
             #   @param options to export the image
             #     :vmtemplate_name [String] name of new image and template
-            #     :url_args [String] optional URL arguments
             #     :dsid [String] Datastore id to create the image
             #     :f_dsid [String] Files Datastore id
             #     :notemplate [Bool] if true do not create vm_template (if any)
             #     :template [Integer] Template id to use with image
-            #     :default_template [String] Default template id for vCenter
+            #     :default_template [String] Default template id
             #   @return [Hash]
             #     :image [Array] of the new image
             #     :image_type [String] of the new image (CONTEXT, KERNEL, CDROM)
@@ -126,10 +128,6 @@ module OpenNebula::MarketPlaceAppExt
                 FROM_APP = "#{self['ID']}"
                 EOT
 
-                if options[:url_args]
-                    tmpl << "URL_ARGS=\"#{options[:url_args]}\"\n"
-                end
-
                 #---------------------------------------------------------------
                 # Kernel or context images stored in a files datastore
                 #---------------------------------------------------------------
@@ -149,16 +147,6 @@ module OpenNebula::MarketPlaceAppExt
                     end
                 end
 
-                ds = OpenNebula::Datastore.new_with_id(dsid, @client)
-                rc = ds.info
-
-                is_vcenter = !OpenNebula.is_error?(rc) &&
-                             (ds['TEMPLATE/DRIVER'] == 'vcenter')
-
-                if is_vcenter && options[:template].nil?
-                    options = update_options_with_template(options)
-                end
-
                 #---------------------------------------------------------------
                 # Allocate the image in OpenNebula
                 #---------------------------------------------------------------
@@ -175,19 +163,15 @@ module OpenNebula::MarketPlaceAppExt
 
                 image.delete_element('TEMPLATE/FORMAT')
                 image.delete_element('TEMPLATE/DRIVER')
-                image.delete_element('TEMPLATE/DEV_PREFIX') if is_vcenter
 
                 image.update(image.template_xml)
 
                 rc_info[:image] = [image.id]
                 rc_info[:image_type] = image.type_str
 
-                #---------------------------------------------------------------
-                # Created an associated VMTemplate if needed
-                #---------------------------------------------------------------
-                if (self['TEMPLATE/VMTEMPLATE64'].nil? && !is_vcenter) ||
-                    options[:notemplate] ||
-                    options[:template] == -1
+                if self['TEMPLATE/VMTEMPLATE64'].nil? ||
+                   options[:notemplate] ||
+                   options[:template] == -1
                     return rc_info
                 end
 
@@ -286,33 +270,6 @@ module OpenNebula::MarketPlaceAppExt
                 rc
             end
 
-            def update_options_with_template(options, _validate = false)
-                vcenterrc_path =
-                    "#{VAR_LOCATION}/remotes/etc/vmm/vcenter/vcenterrc"
-
-                if File.file?(vcenterrc_path)
-                    config_vcenter = YAML.load_file(vcenterrc_path)
-
-                    if config_vcenter.key?(:default_template)
-                        options[:template] =
-                            config_vcenter[:default_template]
-
-                        options
-                    else
-                        raise "Couldn't find default_template " \
-                              'configuration in vcenterrc conf ' \
-                              'file. Please use the --template ' \
-                              'file to define a VM Template ID if ' \
-                              'needed or add default_template to' \
-                              ' vcenterrc conf file'
-                    end
-                else
-                    raise "Couldn't find vcenterrc conf file. " \
-                          ' Please use the --template file to define' \
-                          ' a VM Template ID if needed.'
-                end
-            end
-
             # Creates a VM template based on the APPTEMPLATE64 attribute
             #    @param [Hash] options
             #       :export_name [String] name of the vm template
@@ -321,50 +278,21 @@ module OpenNebula::MarketPlaceAppExt
             #
             #    @return [Integer, OpenNebula::Error] template id or error
             def create_vm_template(options, disks)
-                dsid = options[:dsid]
-                ds = OpenNebula::Datastore.new_with_id(dsid, @client)
-                rc = ds.info
-
-                is_vcenter =
-                    !OpenNebula.is_error?(rc) &&
-                        (ds['TEMPLATE/DRIVER'] == 'vcenter')
-
-                if is_vcenter
-                    if options[:template].nil?
-                        options = update_options_with_template(options)
-                    end
-
-                    template_id = options[:template]
-
-                    if template_id < 0
-                        return
-                    end
-
-                    template = Template.new_with_id(template_id, @client)
-
-                    vmtpl_id = template.clone(
-                        options[:vmtemplate_name] || options[:name]
+                # ----------------------------------------------------------
+                # Allocate Template
+                # ----------------------------------------------------------
+                if self['TEMPLATE/APPTEMPLATE64'].nil?
+                    return Error.new(
+                        "Missing APPTEMPLATE64 for App #{id}"
                     )
-
-                    vmtpl = Template.new_with_id(vmtpl_id, @client)
-                    rc = vmtpl.info
-                else
-                    # ----------------------------------------------------------
-                    # Allocate Template
-                    # ----------------------------------------------------------
-                    if self['TEMPLATE/APPTEMPLATE64'].nil?
-                        return Error.new(
-                            "Missing APPTEMPLATE64 for App #{id}"
-                        )
-                    end
-
-                    tmpl = Base64.decode64(self['TEMPLATE/APPTEMPLATE64'])
-
-                    tmpl << "\nNAME=\"#{options[:name]}\"\n"
-
-                    vmtpl = Template.new(Template.build_xml, @client)
-                    rc    = vmtpl.allocate(tmpl)
                 end
+
+                tmpl = Base64.decode64(self['TEMPLATE/APPTEMPLATE64'])
+
+                tmpl << "\nNAME=\"#{options[:name]}\"\n"
+
+                vmtpl = Template.new(Template.build_xml, @client)
+                rc    = vmtpl.allocate(tmpl)
 
                 return rc if OpenNebula.is_error?(rc)
 
@@ -461,9 +389,9 @@ module OpenNebula::MarketPlaceAppExt
             def export_recursive(xpath, options)
                 # Get marketplace apps pool to find roles apps
                 pool = OpenNebula::MarketPlaceAppPool.new(@client)
-                rc   = pool.info
+                rc   = pool.info_all
 
-                return rc if OpenNebula.is_error?(rc)
+                return [rc, [], []] if OpenNebula.is_error?(rc)
 
                 # Apps that have been already exported
                 #
@@ -474,6 +402,8 @@ module OpenNebula::MarketPlaceAppExt
                 #   :names      = [name_a, name_b, ...]
                 exported = {}
                 idx      = 0
+                idy      = 0
+                opt_name = ''
 
                 # Store IDs of created resources
                 images    = []
@@ -498,16 +428,37 @@ module OpenNebula::MarketPlaceAppExt
 
                     obj.extend(MarketPlaceAppExt)
 
+                    # Fix name if duplicates exist
+                    imgp = OpenNebula::ImagePool.new(@client)
+                    rc = imgp.info
+                    break rc if OpenNebula.is_error?(rc)
+
+                    img_names = imgp.retrieve_elements('/IMAGE_POOL/IMAGE/NAME')
+
+                    opt_name = options[:name]
+                    app_name = app if xpath == '//DISK'
+                    t_short  = [opt_name, app_name, obj_name, idx].compact.join('-')
+
+                    if !img_names.nil? && img_names.include?(t_short)
+                        idy = 0
+                        while img_names.include?(
+                            ["#{opt_name}_#{idy}", app_name, obj_name, idx].compact.join('-')
+                        )
+                            idy += 1
+                        end
+                        opt_name = "#{opt_name}_#{idy}"
+                    end
+
                     rc = obj.export(
                         :dsid       => options[:dsid],
-                        :name       => "#{options[:name]}-#{idx}",
+                        :name       => [opt_name, app_name, obj_name, idx].compact.join('-'),
                         :notemplate => options[:notemplate]
                     )
 
-                    image      = rc[:image].first if rc[:image]
-                    vmtemplate = rc[:vmtemplate].first if rc[:vmtemplate]
-
+                    image = rc[:image].first if rc[:image]
                     break image if OpenNebula.is_error?(image)
+
+                    vmtemplate = rc[:vmtemplate].first if rc[:vmtemplate]
                     break vmtemplate if OpenNebula.is_error?(vmtemplate)
 
                     idx += 1
@@ -526,9 +477,7 @@ module OpenNebula::MarketPlaceAppExt
                 end
 
                 if OpenNebula.is_error?(rc)
-                    rc_rbck = rollback_export(exported, xpath != '//DISK')
-
-                    return rc_rbck if OpenNebula.is_error?(rc_rbck)
+                    rollback_export(exported, xpath != '//DISK')
                 end
 
                 [rc, images, templates]
@@ -551,7 +500,8 @@ module OpenNebula::MarketPlaceAppExt
                          "Error deleting template #{id}"]
                     }
 
-                    delete_method = 'delete(true)'
+                    delete_method = 'delete'
+                    args          = true
                 else
                     obj_factory = lambda {|v|
                         id = v[:image].first
@@ -565,7 +515,13 @@ module OpenNebula::MarketPlaceAppExt
                 exported.each do |_, v|
                     obj, err_msg = obj_factory.call(v)
 
-                    next unless OpenNebula.is_error?(obj.send(delete_method))
+                    if args
+                        rc = obj.send(delete_method, args)
+                    else
+                        rc = obj.send(delete_method)
+                    end
+
+                    next unless OpenNebula.is_error?(rc)
 
                     ret << err_msg
                 end
@@ -583,4 +539,3 @@ module OpenNebula::MarketPlaceAppExt
     end
 
 end
-# rubocop:enable Style/ClassAndModuleChildren

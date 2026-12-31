@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -46,7 +46,7 @@ const int    DatastorePool::FILE_DS_ID   = 2;
 DatastorePool::DatastorePool(
         SqlDB * db,
         const vector<const SingleAttribute *>& _inherit_attrs,
-        vector<const SingleAttribute *>& encrypted_attrs) :
+        const vector<const SingleAttribute *>& encrypted_attrs) :
     PoolSQL(db, one_db::ds_table)
 
 {
@@ -71,7 +71,7 @@ DatastorePool::DatastorePool(
 
         oss << "NAME   = " << SYSTEM_DS_NAME << endl
             << "TYPE   = SYSTEM_DS" << endl
-            << "TM_MAD = ssh";
+            << "TM_MAD = local";
 
         auto ds_tmpl = make_unique<DatastoreTemplate>();
         rc = ds_tmpl->parse_str_or_xml(oss.str(), error_str);
@@ -82,14 +82,14 @@ DatastorePool::DatastorePool(
         }
 
         allocate(UserPool::ONEADMIN_ID,
-                GroupPool::ONEADMIN_ID,
-                UserPool::oneadmin_name,
-                GroupPool::ONEADMIN_NAME,
-                0137,
-                move(ds_tmpl),
-                &rc,
-                cluster_ids,
-                error_str);
+                 GroupPool::ONEADMIN_ID,
+                 UserPool::oneadmin_name,
+                 GroupPool::ONEADMIN_NAME,
+                 0137,
+                 std::move(ds_tmpl),
+                 &rc,
+                 cluster_ids,
+                 error_str);
 
         if( rc < 0 )
         {
@@ -104,7 +104,7 @@ DatastorePool::DatastorePool(
         oss << "NAME   = "   << DEFAULT_DS_NAME << endl
             << "TYPE   = IMAGE_DS" << endl
             << "DS_MAD = fs" << endl
-            << "TM_MAD = ssh";
+            << "TM_MAD = local";
 
         ds_tmpl = make_unique<DatastoreTemplate>();
         rc = ds_tmpl->parse_str_or_xml(oss.str(), error_str);
@@ -115,14 +115,14 @@ DatastorePool::DatastorePool(
         }
 
         allocate(UserPool::ONEADMIN_ID,
-                GroupPool::ONEADMIN_ID,
-                UserPool::oneadmin_name,
-                GroupPool::ONEADMIN_NAME,
-                0137,
-                move(ds_tmpl),
-                &rc,
-                cluster_ids,
-                error_str);
+                 GroupPool::ONEADMIN_ID,
+                 UserPool::oneadmin_name,
+                 GroupPool::ONEADMIN_NAME,
+                 0137,
+                 std::move(ds_tmpl),
+                 &rc,
+                 cluster_ids,
+                 error_str);
 
         if( rc < 0 )
         {
@@ -137,7 +137,7 @@ DatastorePool::DatastorePool(
         oss << "NAME   = "   << FILE_DS_NAME << endl
             << "TYPE   = FILE_DS" << endl
             << "DS_MAD = fs" << endl
-            << "TM_MAD = ssh";
+            << "TM_MAD = local";
 
         ds_tmpl = make_unique<DatastoreTemplate>();
         rc = ds_tmpl->parse_str_or_xml(oss.str(), error_str);
@@ -148,14 +148,14 @@ DatastorePool::DatastorePool(
         }
 
         allocate(UserPool::ONEADMIN_ID,
-                GroupPool::ONEADMIN_ID,
-                UserPool::oneadmin_name,
-                GroupPool::ONEADMIN_NAME,
-                0137,
-                move(ds_tmpl),
-                &rc,
-                cluster_ids,
-                error_str);
+                 GroupPool::ONEADMIN_ID,
+                 UserPool::oneadmin_name,
+                 GroupPool::ONEADMIN_NAME,
+                 0137,
+                 std::move(ds_tmpl),
+                 &rc,
+                 cluster_ids,
+                 error_str);
 
         if( rc < 0 )
         {
@@ -174,7 +174,7 @@ DatastorePool::DatastorePool(
 error_bootstrap:
     oss.str("");
     oss << "Error trying to create default datastore: " << error_str;
-    NebulaLog::log("DATASTORE",Log::ERROR,oss);
+    NebulaLog::log("DATASTORE", Log::ERROR, oss);
 
     throw runtime_error(oss.str());
 }
@@ -193,33 +193,34 @@ int DatastorePool::allocate(
         const set<int>      &cluster_ids,
         string&             error_str)
 {
-    Datastore * ds;
-
-    int    db_oid;
-    string name;
-
-    ostringstream oss;
-
-    ds = new Datastore(uid, gid, uname, gname, umask,
-            move(ds_template), cluster_ids);
+    Datastore ds {uid, gid, uname, gname, umask,
+                  move(ds_template), cluster_ids};
 
     // -------------------------------------------------------------------------
     // Check name & duplicates
     // -------------------------------------------------------------------------
 
-    ds->get_template_attribute("NAME", name);
+    string name;
+    ds.get_template_attribute("NAME", name);
+
+    *oid = -1;
 
     if ( !PoolObjectSQL::name_is_valid(name, error_str) )
     {
-        goto error_name;
+        return *oid;
     }
 
     // Check for duplicates
-    db_oid = exist(name);
+    const auto db_oid = exist(name);
 
     if( db_oid != -1 )
     {
-        goto error_duplicated;
+        ostringstream oss;
+
+        oss << "NAME is already taken by DATASTORE " << db_oid << ".";
+        error_str = oss.str();
+
+        return *oid;
     }
 
     *oid = PoolSQL::allocate(ds, error_str);
@@ -234,16 +235,6 @@ int DatastorePool::allocate(
             im->monitor_datastore(*oid);
         }
     }
-
-    return *oid;
-
-error_duplicated:
-    oss << "NAME is already taken by DATASTORE " << db_oid << ".";
-    error_str = oss.str();
-
-error_name:
-    delete ds;
-    *oid = -1;
 
     return *oid;
 }

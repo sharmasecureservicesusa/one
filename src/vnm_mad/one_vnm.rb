@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -49,7 +49,8 @@ class VirtualNetworkDriver
     def do_action(id, aname, ops = {})
         options={
             :stdin      => nil,
-            :parameters => nil
+            :parameters => nil,
+            :skip       => nil
         }.merge(ops)
 
         cmd_params =  ''
@@ -59,6 +60,8 @@ class VirtualNetworkDriver
         infos  = ''
 
         @vnm_drivers.each do |subdirectory|
+            next if options[:skip] && options[:skip].include?(subdirectory)
+
             cmd = action_command_line(aname, cmd_params, nil, subdirectory)
 
             if action_is_local?(aname, subdirectory)
@@ -66,8 +69,8 @@ class VirtualNetworkDriver
                                              log_method(id),
                                              @vm_encoded.to_s)
             elsif !@ssh_stream.nil?
-                cmdin = "cat << EOT | #{cmd}"
-                stdin = "#{@vm_encoded}\nEOT\n"
+                cmdin = "cat << 'EOT' | #{cmd}"
+                stdin = "#{options[:stdin] || @vm_encoded}\nEOT\n"
 
                 execution = @ssh_stream.run(cmdin, stdin, cmd)
             else

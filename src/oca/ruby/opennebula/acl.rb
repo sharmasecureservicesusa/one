@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -14,6 +14,7 @@
 # limitations under the License.                                             #
 #--------------------------------------------------------------------------- #
 
+require 'opennebula/pool_element'
 
 module OpenNebula
 
@@ -73,7 +74,8 @@ module OpenNebula
             "MARKETPLACE"   =>  0x8000000000000,
             "MARKETPLACEAPP"=> 0x10000000000000,
             "VMGROUP"       => 0x20000000000000,
-            "VNTEMPLATE"    => 0x40000000000000
+            "VNTEMPLATE"    => 0x40000000000000,
+            "BACKUPJOB"     =>0x100000000000000
         }
 
         RIGHTS =
@@ -121,19 +123,14 @@ module OpenNebula
         #
         # @return [nil, OpenNebula::Error] nil in case of success, Error
         #   otherwise
-        def allocate(user, resource, rights, zone=nil)
-            if !zone.nil?
-                return super( AclPool::ACL_POOL_METHODS[:addrule],
-                            user,
-                            resource,
-                            rights,
-                            zone )
-            else
-                return super( AclPool::ACL_POOL_METHODS[:addrule],
-                            user,
-                            resource,
-                            rights)
-            end
+        def allocate(user, resource, rights, zone='')
+            require 'opennebula/acl_pool'
+
+            return super( AclPool::ACL_POOL_METHODS[:addrule],
+                        user,
+                        resource,
+                        rights,
+                        zone )
         end
 
         # Deletes the Acl rule
@@ -141,6 +138,8 @@ module OpenNebula
         # @return [nil, OpenNebula::Error] nil in case of success, Error
         #   otherwise
         def delete()
+            require 'opennebula/acl_pool'
+
             super(AclPool::ACL_POOL_METHODS[:delrule])
         end
 

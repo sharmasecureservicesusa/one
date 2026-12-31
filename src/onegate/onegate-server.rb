@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -37,14 +37,9 @@ ONEGATE_AUTH       = VAR_LOCATION + "/.one/onegate_auth"
 ONEGATE_LOG        = LOG_LOCATION + "/onegate.log"
 CONFIGURATION_FILE = ETC_LOCATION + "/onegate-server.conf"
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 $LOAD_PATH << RUBY_LIB_LOCATION + '/cloud'
@@ -54,6 +49,7 @@ require 'sinatra'
 require 'yaml'
 require 'json'
 require 'set'
+require 'syslog/logger'
 
 require 'CloudAuth'
 require 'CloudServer'
@@ -82,7 +78,7 @@ RESTRICTED_ACTIONS = [
 # Attrs of the Virtual Network template that will be retrieved
 # with onegate vnet | get /vnet/:id requests.
 VNET_TEMPLATE_ATTRIBUTES = %w[NETWORK_ADDRESS NETWORK_MASK GATEWAY GATEWAY6 DNS
-                              GUEST_MTU CONTEXT_FORCE_IPV4 SEARCH_DOMAIN]
+                              GUEST_MTU SEARCH_DOMAIN METRIC IP6_METRIC]
 
 include OpenNebula
 
@@ -94,13 +90,32 @@ rescue Exception => e
     exit 1
 end
 
-set :bind, $conf[:host]
-set :port, $conf[:port]
+server_conf = {
+    :host_authorization => { :permitted_hosts => [] },
+    :dump_errors        => true,
+    :raise_errors       => false,
+    :show_exceptions    => false
+}.merge($conf[:server] || {})
+
+server_conf.each do |key, value|
+    set key, value
+end
 
 set :config, $conf
 
 include CloudLogger
-logger = enable_logging(ONEGATE_LOG, $conf[:debug_level].to_i)
+
+if $conf[:log]
+    $conf[:debug_level] = $conf[:log][:level] || 2
+else
+    $conf[:debug_level] ||= 2
+end
+
+if $conf[:log] && $conf[:log][:system] == 'syslog'
+    logger = Syslog::Logger.new('onegate')
+else
+    logger = enable_logging(ONEGATE_LOG, $conf[:debug_level].to_i)
+end
 
 begin
     ENV["ONE_CIPHER_AUTH"] = ONEGATE_AUTH
@@ -115,6 +130,22 @@ set :cloud_auth, $cloud_auth
 
 before do
     content_type 'application/json', :charset => 'utf-8'
+end
+
+error 500 do
+    e = env['sinatra.error']
+    error_msg = e&.message || 'Internal server error'
+
+    logger.error do
+        if settings.config&.dig(:log, :level) == 3 && e
+            [error_msg, e.backtrace&.join("\n")].compact.join("\n")
+        else
+            error_msg
+        end
+    end
+
+    # Strip leading "ERROR:" since the client already adds it
+    halt 500, error_msg.sub(/^ERROR:\s*/, '')
 end
 
 helpers do
@@ -542,7 +573,10 @@ helpers do
             type = type.to_i
         end
 
-        attr = request.body.read if attr.nil?
+        if attr.nil?
+            request.body.rewind
+            attr = request.body.read
+        end
 
         # Escape attr
         # ###########
@@ -606,14 +640,6 @@ def build_vm_hash(vm_hash)
     if vm_hash["TEMPLATE"]["NIC_ALIAS"]
         [vm_hash["TEMPLATE"]["NIC_ALIAS"]].flatten.each do |nic|
             alias_nics << Hash[nic.select{|k,v| NIC_VALID_KEYS.include?(k)}]
-        end
-    end
-
-    OpenNebula::VirtualMachine::EXTERNAL_IP_ATTRS.each do |attr|
-        external_ip = vm_hash["MONITORING"][attr]
-
-        if !external_ip.nil? && !nics.include?(external_ip)
-            nics.push({'IP' => external_ip})
         end
     end
 
@@ -832,6 +858,18 @@ def build_vnet_hash(vnet, client, extended)
 
             # Get extended info
             lease['NIC_NAME'] = nic['NAME']
+
+            xpath = "./TEMPLATE/CONTEXT/BACKEND"
+            backend = vm.retrieve_xmlelements(xpath)[0]
+
+            if !backend.nil? && backend.text.downcase == 'yes'
+                lease['BACKEND'] = 'YES'
+
+                xpath = "./USER_TEMPLATE/*[starts-with(local-name(), 'ONEGATE_')]"
+                vm.retrieve_xmlelements(xpath).each do |item|
+                    lease[item.name] = item.text
+                end
+            end
         end
     end
 
@@ -980,6 +1018,8 @@ put '/service/role/:role' do
     service_id = source_vm['USER_TEMPLATE/SERVICE_ID']
 
     check_vm_in_service(source_vm['ID'], service_id, client)
+
+    request.body.rewind
 
     cardinality = JSON.parse(request.body.read)["cardinality"]
     body_json = {

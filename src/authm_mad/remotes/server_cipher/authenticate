@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -28,22 +28,17 @@ else
     ETC_LOCATION      = ONE_LOCATION + '/etc/'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 
 require 'opennebula/server_cipher_auth'
-require 'scripts_common'
 require 'rexml/document'
 require 'opennebula/error'
 require 'opennebula/xml_utils'
+require 'DriverLogger'
 
 begin
     xml = OpenNebula::XMLElement.new
@@ -51,25 +46,26 @@ begin
 
     user   = xml['/AUTHN/USERNAME'] # username as registered in OpenNebula
     pass   = xml['/AUTHN/PASSWORD'] # password for this user
-    secret = xml['/AUTHN/SECRET']   # Base64 encoded secret as obtained from login_token
+    secret = xml['/AUTHN/SECRET']   # Requested target and Base64 encoded token
 rescue
     STDERR.puts "Invalid XML input"
     exit(-1)
 end
 
-#OpenNebula.log_debug("Authenticating #{user}, with password #{pass} (#{secret})")
+# OpenNebula::DriverLogger.log_debug("Authenticating #{user}, with password #{pass} (#{secret})")
 
 begin
     server_auth = OpenNebula::ServerCipherAuth.new_driver
-    rc = server_auth.authenticate(user, pass, secret)
+    target_user, _separator, signed_text = secret.rpartition(':')
+    rc = server_auth.authenticate(user, pass, signed_text, target_user)
 rescue => e
-    OpenNebula.error_message e.message
+    OpenNebula::DriverLogger.report e.message
     exit -1
 end
 
 if rc == true
     exit 0
 else
-    OpenNebula.error_message rc
+    OpenNebula::DriverLogger.report rc
     exit -1
 end

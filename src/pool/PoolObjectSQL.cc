@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -24,20 +24,21 @@
 
 using namespace std;
 
-const string PoolObjectSQL::INVALID_NAME_CHARS = "&|:\\\";/'#{}$<>";
+const string PoolObjectSQL::INVALID_NAME_CHARS = "&|:\\\";/'#{}$<>\t\n\v\f\r";
 
 const int PoolObjectSQL::LOCK_DB_EXPIRATION = 120;
 
 const long int PoolObjectSQL::LockableObject = PoolObjectSQL::ObjectType::VM
-                                | PoolObjectSQL::ObjectType::TEMPLATE
-                                | PoolObjectSQL::ObjectType::IMAGE
-                                | PoolObjectSQL::ObjectType::MARKETPLACEAPP
-                                | PoolObjectSQL::ObjectType::NET
-                                | PoolObjectSQL::ObjectType::VROUTER
-                                | PoolObjectSQL::ObjectType::VMGROUP
-                                | PoolObjectSQL::ObjectType::VNTEMPLATE
-                                | PoolObjectSQL::ObjectType::DOCUMENT
-                                | PoolObjectSQL::ObjectType::HOOK;
+                                               | PoolObjectSQL::ObjectType::TEMPLATE
+                                               | PoolObjectSQL::ObjectType::IMAGE
+                                               | PoolObjectSQL::ObjectType::MARKETPLACEAPP
+                                               | PoolObjectSQL::ObjectType::NET
+                                               | PoolObjectSQL::ObjectType::VROUTER
+                                               | PoolObjectSQL::ObjectType::VMGROUP
+                                               | PoolObjectSQL::ObjectType::VNTEMPLATE
+                                               | PoolObjectSQL::ObjectType::DOCUMENT
+                                               | PoolObjectSQL::ObjectType::HOOK
+                                               | PoolObjectSQL::ObjectType::BACKUPJOB;
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
@@ -84,7 +85,7 @@ int PoolObjectSQL::select(SqlDB *db)
 /* -------------------------------------------------------------------------- */
 
 int PoolObjectSQL::select_oid(SqlDB *db, const char * _table,
-        const string& _name, int _uid)
+                              const string& _name, int _uid)
 {
     char * sql_name = db->escape_str(_name);
 
@@ -277,7 +278,7 @@ int PoolObjectSQL::replace_template(
     if (obj_template)
     {
         if ( keep_restricted &&
-             new_tmpl->check_restricted(ra, obj_template.get()) )
+             new_tmpl->check_restricted(ra, obj_template.get(), false) )
         {
             error = "Tried to change restricted attribute: " + ra;
 
@@ -293,13 +294,13 @@ int PoolObjectSQL::replace_template(
         return -1;
     }
 
-    obj_template = move(new_tmpl);
+    obj_template = std::move(new_tmpl);
 
-    if (post_update_template(error) == -1)
+    if (post_update_template(error, old_tmpl.get()) == -1)
     {
         if (old_tmpl)
         {
-            obj_template = move(old_tmpl);
+            obj_template = std::move(old_tmpl);
         }
         else
         {
@@ -338,11 +339,14 @@ int PoolObjectSQL::append_template(
     if ( obj_template )
     {
         if (keep_restricted &&
-            new_tmpl->check_restricted(rname, obj_template.get()))
+            new_tmpl->check_restricted(rname, obj_template.get(), true))
         {
             error ="User Template includes a restricted attribute " + rname;
             return -1;
         }
+
+        old_tmpl = std::make_unique<Template>(*obj_template);
+
         obj_template->merge(new_tmpl.get());
     }
     else
@@ -352,14 +356,15 @@ int PoolObjectSQL::append_template(
             error ="User Template includes a restricted attribute " + rname;
             return -1;
         }
-        obj_template = move(new_tmpl);
+
+        obj_template = std::move(new_tmpl);
     }
 
-    if (post_update_template(error) == -1)
+    if (post_update_template(error, old_tmpl.get()) == -1)
     {
         if (old_tmpl)
         {
-            obj_template = move(old_tmpl);
+            obj_template = std::move(old_tmpl);
         }
         else
         {
@@ -383,15 +388,15 @@ string& PoolObjectSQL::perms_to_xml(string& xml) const
 
     oss <<
         "<PERMISSIONS>" <<
-            "<OWNER_U>" << owner_u << "</OWNER_U>"  <<
-            "<OWNER_M>" << owner_m << "</OWNER_M>"  <<
-            "<OWNER_A>" << owner_a << "</OWNER_A>"  <<
-            "<GROUP_U>" << group_u << "</GROUP_U>"  <<
-            "<GROUP_M>" << group_m << "</GROUP_M>"  <<
-            "<GROUP_A>" << group_a << "</GROUP_A>"  <<
-            "<OTHER_U>" << other_u << "</OTHER_U>"  <<
-            "<OTHER_M>" << other_m << "</OTHER_M>"  <<
-            "<OTHER_A>" << other_a << "</OTHER_A>"  <<
+        "<OWNER_U>" << owner_u << "</OWNER_U>"  <<
+        "<OWNER_M>" << owner_m << "</OWNER_M>"  <<
+        "<OWNER_A>" << owner_a << "</OWNER_A>"  <<
+        "<GROUP_U>" << group_u << "</GROUP_U>"  <<
+        "<GROUP_M>" << group_m << "</GROUP_M>"  <<
+        "<GROUP_A>" << group_a << "</GROUP_A>"  <<
+        "<OTHER_U>" << other_u << "</OTHER_U>"  <<
+        "<OTHER_M>" << other_m << "</OTHER_M>"  <<
+        "<OTHER_A>" << other_a << "</OTHER_A>"  <<
         "</PERMISSIONS>";
 
     xml = oss.str();
@@ -587,10 +592,19 @@ bool PoolObjectSQL::name_is_valid(const string& obj_name,
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int PoolObjectSQL::lock_db(const int owner, const int req_id, const int level)
+int PoolObjectSQL::lock_db(const int owner,
+                           const int req_id,
+                           const int level,
+                           const bool is_admin)
 {
     if ( level < ST_NONE || level > ST_ADMIN )
     {
+        return -1;
+    }
+
+    if (locked != ST_NONE && lock_owner != owner && !is_admin)
+    {
+        // Only admin can override lock
         return -1;
     }
 
@@ -636,10 +650,10 @@ string& PoolObjectSQL::lock_db_to_xml(string& xml) const
     ostringstream oss;
 
     oss << "<LOCK>"
-            << "<LOCKED>" << static_cast<int>(locked)   << "</LOCKED>"
-            << "<OWNER>"  << lock_owner << "</OWNER>"
-            << "<TIME>"   << lock_time << "</TIME>"
-            << "<REQ_ID>" << lock_req_id << "</REQ_ID>"
+        << "<LOCKED>" << static_cast<int>(locked)   << "</LOCKED>"
+        << "<OWNER>"  << lock_owner << "</OWNER>"
+        << "<TIME>"   << lock_time << "</TIME>"
+        << "<REQ_ID>" << lock_req_id << "</REQ_ID>"
         << "</LOCK>";
 
     xml = oss.str();

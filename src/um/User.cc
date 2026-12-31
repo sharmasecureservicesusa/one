@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -26,6 +26,41 @@ using namespace std;
 const string User::INVALID_NAME_CHARS = " :\t\n\v\f\r";
 const string User::INVALID_PASS_CHARS = " \t\n\v\f\r";
 
+namespace
+{
+    bool validate_password_length(const std::string& driver, const std::string& password, std::string& error_str)
+    {
+        static const std::unordered_map<std::string, size_t> max_length_constraints =
+        {
+            {"ssh", 16 * 1024},             // SSH private key (16 KB)
+            {"x509", 64 * 1024},            // X.509 certificate (64 KB)
+            {"ldap", 256},                  // LDAP password (256 characters)
+            {"saml", 12 * 1024},            // SAML issuer URL (12 KB)
+            {"server_cipher", 4096},        // Encrypted key (4 KB)
+            {"server_x509", 64 * 1024},     // Server X.509 certificate (64 KB)
+            {"core",  256},                 // Core authentication (256 characters)
+            {"sunstone", 256}               // Sunstone authentication (256 characters)
+        };
+
+        if (max_length_constraints.find(driver) == max_length_constraints.end())
+        {
+            return true;
+        }
+
+        const auto max_len = max_length_constraints.at(driver);
+
+        if (password.size() > max_len)
+        {
+            error_str = "Password is longer than max allowed length. Max allowed length for the driver " +
+                        driver + " : " + std::to_string(max_len) + " bytes";
+
+            return false;
+        }
+
+        return true;
+    }
+}
+
 /* ************************************************************************** */
 /* User :: Database Access Functions                                          */
 /* ************************************************************************** */
@@ -50,7 +85,7 @@ int User::select(SqlDB * db, const string& name, int uid)
 {
     int rc;
 
-    rc = PoolObjectSQL::select(db,name,uid);
+    rc = PoolObjectSQL::select(db, name, uid);
 
     if ( rc != 0 )
     {
@@ -217,15 +252,15 @@ string& User::to_xml_extended(string& xml, bool extended) const
     int  enabled_int = enabled?1:0;
 
     oss <<
-    "<USER>"
-         "<ID>"          << oid         <<"</ID>"         <<
-         "<GID>"         << gid         <<"</GID>"        <<
-         groups.to_xml(collection_xml)  <<
-         "<GNAME>"       << gname       <<"</GNAME>"      <<
-         "<NAME>"        << name        <<"</NAME>"       <<
-         "<PASSWORD>"    <<one_util::escape_xml(password)   <<"</PASSWORD>"   <<
-         "<AUTH_DRIVER>" <<one_util::escape_xml(auth_driver)<<"</AUTH_DRIVER>"<<
-         "<ENABLED>"     << enabled_int <<"</ENABLED>"    <<
+        "<USER>"
+        "<ID>"          << oid         <<"</ID>"         <<
+        "<GID>"         << gid         <<"</GID>"        <<
+        groups.to_xml(collection_xml)  <<
+        "<GNAME>"       << gname       <<"</GNAME>"      <<
+        "<NAME>"        << name        <<"</NAME>"       <<
+        "<PASSWORD>"    <<one_util::escape_xml(password)   <<"</PASSWORD>"   <<
+        "<AUTH_DRIVER>" <<one_util::escape_xml(auth_driver)<<"</AUTH_DRIVER>"<<
+        "<ENABLED>"     << enabled_int <<"</ENABLED>"    <<
         login_tokens.to_xml(token_xml) <<
         obj_template->to_xml(template_xml);
 
@@ -266,8 +301,8 @@ int User::from_xml(const string& xml)
     rc += xpath(gname,      "/USER/GNAME",       "not_found");
     rc += xpath(name,       "/USER/NAME",        "not_found");
     rc += xpath(password,   "/USER/PASSWORD",    "not_found");
-    rc += xpath(auth_driver,"/USER/AUTH_DRIVER", UserPool::CORE_AUTH);
-    rc += xpath(int_enabled,"/USER/ENABLED",     0);
+    rc += xpath(auth_driver, "/USER/AUTH_DRIVER", UserPool::CORE_AUTH);
+    rc += xpath(int_enabled, "/USER/ENABLED",     0);
 
     enabled = int_enabled;
 
@@ -282,7 +317,6 @@ int User::from_xml(const string& xml)
     }
 
     ObjectXML::free_nodes(content);
-    content.clear();
 
     // Get associated metadata for the user
     ObjectXML::get_nodes("/USER/TEMPLATE", content);
@@ -295,7 +329,6 @@ int User::from_xml(const string& xml)
     rc += obj_template->from_xml_node(content[0]);
 
     ObjectXML::free_nodes(content);
-    content.clear();
 
     rc += vm_actions.set_auth_ops(*obj_template, error);
 
@@ -312,7 +345,7 @@ int User::from_xml(const string& xml)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int User::split_secret(const string secret, string& user, string& pass)
+int User::split_secret(const string& secret, string& user, string& pass)
 {
     size_t pos;
     int    rc = -1;
@@ -321,7 +354,7 @@ int User::split_secret(const string secret, string& user, string& pass)
 
     if (pos != string::npos)
     {
-        user = secret.substr(0,pos);
+        user = secret.substr(0, pos);
         pass = secret.substr(pos+1);
 
         rc = 0;
@@ -333,11 +366,57 @@ int User::split_secret(const string secret, string& user, string& pass)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+int User::set_auth_driver(const string& new_auth,
+                          const string& new_passwd,
+                          string& error_str)
+{
+    if (!pass_can_change(new_auth))
+    {
+        if (!new_passwd.empty())
+        {
+            error_str = "Password cannot be set for authentication driver " + new_auth + ".";
+            return -1;
+        }
+    }
+    else
+    {
+        bool password_required = true;
+
+        if (Nebula::instance().get_auth_conf_attribute(
+                new_auth, "PASSWORD_REQUIRED", password_required) != 0)
+        {
+            password_required = true;
+        }
+
+        if (password_required && new_passwd.empty())
+        {
+            error_str = "Invalid password, it cannot be empty.";
+            return -1;
+        }
+    }
+
+    const string old_auth = auth_driver;
+    auth_driver = new_auth;
+
+    if (!new_passwd.empty() && set_password(new_passwd, error_str) != 0)
+    {
+        auth_driver = old_auth;
+        return -1;
+    }
+
+    session->reset();
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
 int User::set_password(const string& passwd, string& error_str)
 {
     int rc = 0;
 
-    if (pass_is_valid(passwd, error_str))
+    if (pass_is_valid(passwd, auth_driver, error_str))
     {
         if (auth_driver == UserPool::CORE_AUTH)
         {
@@ -363,11 +442,16 @@ int User::set_password(const string& passwd, string& error_str)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-bool User::pass_is_valid(const string& pass, string& error_str)
+bool User::pass_is_valid(const string& pass, const std::string& auth_driver, string& error_str)
 {
     if ( pass.empty() )
     {
         error_str = "Invalid password, it cannot be empty";
+        return false;
+    }
+
+    if (!validate_password_length(auth_driver, pass, error_str))
+    {
         return false;
     }
 
@@ -399,7 +483,7 @@ int User::get_umask() const
 
     if (umask_st.empty())
     {
-        Nebula::instance().get_configuration_attribute("DEFAULT_UMASK",umask_st);
+        Nebula::instance().get_configuration_attribute("DEFAULT_UMASK", umask_st);
     }
 
     iss.str(umask_st);
@@ -419,7 +503,7 @@ int User::get_default_umask()
 
     istringstream iss;
 
-    Nebula::instance().get_configuration_attribute("DEFAULT_UMASK",umask_st);
+    Nebula::instance().get_configuration_attribute("DEFAULT_UMASK", umask_st);
 
     iss.str(umask_st);
 
@@ -431,7 +515,7 @@ int User::get_default_umask()
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int User::post_update_template(string& error)
+int User::post_update_template(string& error, Template *_old_tmpl)
 {
     return vm_actions.set_auth_ops(*obj_template, error);
 }

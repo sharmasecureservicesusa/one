@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -21,17 +21,18 @@
 #include "NebulaLog.h"
 #include "NebulaUtil.h"
 #include "Snapshots.h"
-#include "ScheduledAction.h"
 #include "LifeCycleManager.h"
 #include "ClusterPool.h"
 #include "DatastorePool.h"
 #include "SecurityGroupPool.h"
 #include "Nebula.h"
+#include "ScheduledActionPool.h"
 
 #include "vm_file_var_syntax.h"
 #include "vm_var_syntax.h"
 
 #include <sys/stat.h>
+#include <regex>
 
 using namespace std;
 
@@ -46,20 +47,19 @@ VirtualMachine::VirtualMachine(int           id,
                                const string& _gname,
                                int           umask,
                                unique_ptr<VirtualMachineTemplate> _vm_template):
-        PoolObjectSQL(id,VM,"",_uid,_gid,_uname,_gname,one_db::vm_table),
-        state(INIT),
-        prev_state(INIT),
-        lcm_state(LCM_INIT),
-        prev_lcm_state(LCM_INIT),
-        resched(0),
-        stime(time(0)),
-        etime(0),
-        deploy_id(""),
-        history(0),
-        previous_history(0),
-        disks(false),
-        nics(false),
-        _log(0)
+    PoolObjectSQL(id, VM, "", _uid, _gid, _uname, _gname, one_db::vm_table),
+    state(INIT),
+    prev_state(INIT),
+    lcm_state(LCM_INIT),
+    prev_lcm_state(LCM_INIT),
+    resched(0),
+    stime(time(0)),
+    etime(0),
+    deploy_id(""),
+    disks(false),
+    nics(false),
+    _log(0),
+    _sched_actions("SCHED_ACTIONS")
 {
     if (_vm_template != 0)
     {
@@ -70,7 +70,7 @@ VirtualMachine::VirtualMachine(int           id,
     }
     else
     {
-        user_obj_template = make_unique<VirtualMachineTemplate>(false,'=',"USER_TEMPLATE");
+        user_obj_template = make_unique<VirtualMachineTemplate>(false, '=', "USER_TEMPLATE");
     }
 
     obj_template = make_unique<VirtualMachineTemplate>();
@@ -80,11 +80,6 @@ VirtualMachine::VirtualMachine(int           id,
 
 VirtualMachine::~VirtualMachine()
 {
-    for (unsigned int i=0 ; i < history_records.size() ; i++)
-    {
-        delete history_records[i];
-    }
-
     delete _log;
 }
 
@@ -95,29 +90,52 @@ int VirtualMachine::vm_state_from_str(string& st, VmState& state)
 {
     one_util::toupper(st);
 
-    if ( st == "INIT" ) {
+    if ( st == "INIT" )
+    {
         state = INIT;
-    } else if ( st == "PENDING" ) {
+    }
+    else if ( st == "PENDING" )
+    {
         state = PENDING;
-    } else if ( st == "HOLD" ) {
+    }
+    else if ( st == "HOLD" )
+    {
         state = HOLD;
-    } else if ( st == "ACTIVE" ) {
+    }
+    else if ( st == "ACTIVE" )
+    {
         state = ACTIVE;
-    } else if ( st == "STOPPED" ) {
+    }
+    else if ( st == "STOPPED" )
+    {
         state = STOPPED;
-    } else if ( st == "SUSPENDED" ) {
+    }
+    else if ( st == "SUSPENDED" )
+    {
         state = SUSPENDED;
-    } else if ( st == "DONE" ) {
+    }
+    else if ( st == "DONE" )
+    {
         state = DONE;
-    } else if ( st == "POWEROFF" ) {
+    }
+    else if ( st == "POWEROFF" )
+    {
         state = POWEROFF;
-    } else if ( st == "UNDEPLOYED" ) {
+    }
+    else if ( st == "UNDEPLOYED" )
+    {
         state = UNDEPLOYED;
-    } else if ( st == "CLONING" ) {
+    }
+    else if ( st == "CLONING" )
+    {
         state = CLONING;
-    } else if ( st == "CLONING_FAILURE" ) {
+    }
+    else if ( st == "CLONING_FAILURE" )
+    {
         state = CLONING_FAILURE;
-    } else {
+    }
+    else
+    {
         return -1;
     }
 
@@ -164,139 +182,280 @@ int VirtualMachine::lcm_state_from_str(string& st, LcmState& state)
 {
     one_util::toupper(st);
 
-    if ( st == "LCM_INIT" ){
+    if ( st == "LCM_INIT" )
+    {
         state = LCM_INIT;
-    } else if ( st == "PROLOG" ) {
+    }
+    else if ( st == "PROLOG" )
+    {
         state = PROLOG;
-    } else if ( st == "BOOT" ) {
+    }
+    else if ( st == "BOOT" )
+    {
         state = BOOT;
-    } else if ( st == "RUNNING" ) {
+    }
+    else if ( st == "RUNNING" )
+    {
         state = RUNNING;
-    } else if ( st == "MIGRATE" ) {
+    }
+    else if ( st == "MIGRATE" )
+    {
         state = MIGRATE;
-    } else if ( st == "SAVE_STOP" ) {
+    }
+    else if ( st == "SAVE_STOP" )
+    {
         state = SAVE_STOP;
-    } else if ( st == "SAVE_SUSPEND" ) {
+    }
+    else if ( st == "SAVE_SUSPEND" )
+    {
         state = SAVE_SUSPEND;
-    } else if ( st == "SAVE_MIGRATE" ) {
+    }
+    else if ( st == "SAVE_MIGRATE" )
+    {
         state = SAVE_MIGRATE;
-    } else if ( st == "PROLOG_MIGRATE" ) {
+    }
+    else if ( st == "PROLOG_MIGRATE" )
+    {
         state = PROLOG_MIGRATE;
-    } else if ( st == "PROLOG_RESUME" ) {
+    }
+    else if ( st == "PROLOG_RESUME" )
+    {
         state = PROLOG_RESUME;
-    } else if ( st == "EPILOG_STOP" ) {
+    }
+    else if ( st == "EPILOG_STOP" )
+    {
         state = EPILOG_STOP;
-    } else if ( st == "EPILOG" ) {
+    }
+    else if ( st == "EPILOG" )
+    {
         state = EPILOG;
-    } else if ( st == "SHUTDOWN" ) {
+    }
+    else if ( st == "SHUTDOWN" )
+    {
         state = SHUTDOWN;
-    } else if ( st == "CLEANUP_RESUBMIT" ) {
+    }
+    else if ( st == "CLEANUP_RESUBMIT" )
+    {
         state = CLEANUP_RESUBMIT;
-    } else if ( st == "UNKNOWN" ) {
+    }
+    else if ( st == "UNKNOWN" )
+    {
         state = UNKNOWN;
-    } else if ( st == "HOTPLUG" ) {
+    }
+    else if ( st == "HOTPLUG" )
+    {
         state = HOTPLUG;
-    } else if ( st == "SHUTDOWN_POWEROFF" ) {
+    }
+    else if ( st == "SHUTDOWN_POWEROFF" )
+    {
         state = SHUTDOWN_POWEROFF;
-    } else if ( st == "BOOT_UNKNOWN" ) {
+    }
+    else if ( st == "BOOT_UNKNOWN" )
+    {
         state = BOOT_UNKNOWN;
-    } else if ( st == "BOOT_POWEROFF" ) {
+    }
+    else if ( st == "BOOT_POWEROFF" )
+    {
         state = BOOT_POWEROFF;
-    } else if ( st == "BOOT_SUSPENDED" ) {
+    }
+    else if ( st == "BOOT_SUSPENDED" )
+    {
         state = BOOT_SUSPENDED;
-    } else if ( st == "BOOT_STOPPED" ) {
+    }
+    else if ( st == "BOOT_STOPPED" )
+    {
         state = BOOT_STOPPED;
-    } else if ( st == "CLEANUP_DELETE" ) {
+    }
+    else if ( st == "CLEANUP_DELETE" )
+    {
         state = CLEANUP_DELETE;
-    } else if ( st == "HOTPLUG_SNAPSHOT" ) {
+    }
+    else if ( st == "HOTPLUG_SNAPSHOT" )
+    {
         state = HOTPLUG_SNAPSHOT;
-    } else if ( st == "HOTPLUG_NIC" ) {
+    }
+    else if ( st == "HOTPLUG_NIC" )
+    {
         state = HOTPLUG_NIC;
-    } else if ( st == "HOTPLUG_SAVEAS" ) {
+    }
+    else if ( st == "HOTPLUG_SAVEAS" )
+    {
         state = HOTPLUG_SAVEAS;
-    } else if ( st == "HOTPLUG_SAVEAS_POWEROFF" ) {
+    }
+    else if ( st == "HOTPLUG_SAVEAS_POWEROFF" )
+    {
         state = HOTPLUG_SAVEAS_POWEROFF;
-    } else if ( st == "HOTPLUG_SAVEAS_SUSPENDED" ) {
+    }
+    else if ( st == "HOTPLUG_SAVEAS_SUSPENDED" )
+    {
         state = HOTPLUG_SAVEAS_SUSPENDED;
-    } else if ( st == "SHUTDOWN_UNDEPLOY" ) {
+    }
+    else if ( st == "SHUTDOWN_UNDEPLOY" )
+    {
         state = SHUTDOWN_UNDEPLOY;
-    } else if ( st == "EPILOG_UNDEPLOY" ) {
+    }
+    else if ( st == "EPILOG_UNDEPLOY" )
+    {
         state = EPILOG_UNDEPLOY;
-    } else if ( st == "PROLOG_UNDEPLOY" ) {
+    }
+    else if ( st == "PROLOG_UNDEPLOY" )
+    {
         state = PROLOG_UNDEPLOY;
-    } else if ( st == "BOOT_UNDEPLOY" ) {
+    }
+    else if ( st == "BOOT_UNDEPLOY" )
+    {
         state = BOOT_UNDEPLOY;
-    } else if ( st == "HOTPLUG_PROLOG_POWEROFF" ) {
+    }
+    else if ( st == "HOTPLUG_PROLOG_POWEROFF" )
+    {
         state = HOTPLUG_PROLOG_POWEROFF;
-    } else if ( st == "HOTPLUG_EPILOG_POWEROFF" ) {
+    }
+    else if ( st == "HOTPLUG_EPILOG_POWEROFF" )
+    {
         state = HOTPLUG_EPILOG_POWEROFF;
-    } else if ( st == "BOOT_MIGRATE" ) {
+    }
+    else if ( st == "BOOT_MIGRATE" )
+    {
         state = BOOT_MIGRATE;
-    } else if ( st == "BOOT_FAILURE" ) {
+    }
+    else if ( st == "BOOT_FAILURE" )
+    {
         state = BOOT_FAILURE;
-    } else if ( st == "BOOT_MIGRATE_FAILURE" ) {
+    }
+    else if ( st == "BOOT_MIGRATE_FAILURE" )
+    {
         state = BOOT_MIGRATE_FAILURE;
-    } else if ( st == "PROLOG_MIGRATE_FAILURE" ) {
+    }
+    else if ( st == "PROLOG_MIGRATE_FAILURE" )
+    {
         state = PROLOG_MIGRATE_FAILURE;
-    } else if ( st == "PROLOG_FAILURE" ) {
+    }
+    else if ( st == "PROLOG_FAILURE" )
+    {
         state = PROLOG_FAILURE;
-    } else if ( st == "EPILOG_FAILURE" ) {
+    }
+    else if ( st == "EPILOG_FAILURE" )
+    {
         state = EPILOG_FAILURE;
-    } else if ( st == "EPILOG_STOP_FAILURE" ) {
+    }
+    else if ( st == "EPILOG_STOP_FAILURE" )
+    {
         state = EPILOG_STOP_FAILURE;
-    } else if ( st == "EPILOG_UNDEPLOY_FAILURE" ) {
+    }
+    else if ( st == "EPILOG_UNDEPLOY_FAILURE" )
+    {
         state = EPILOG_UNDEPLOY_FAILURE;
-    } else if ( st == "PROLOG_MIGRATE_POWEROFF" ) {
+    }
+    else if ( st == "PROLOG_MIGRATE_POWEROFF" )
+    {
         state = PROLOG_MIGRATE_POWEROFF;
-    } else if ( st == "PROLOG_MIGRATE_POWEROFF_FAILURE" ) {
+    }
+    else if ( st == "PROLOG_MIGRATE_POWEROFF_FAILURE" )
+    {
         state = PROLOG_MIGRATE_POWEROFF_FAILURE;
-    } else if ( st == "PROLOG_MIGRATE_SUSPEND" ) {
+    }
+    else if ( st == "PROLOG_MIGRATE_SUSPEND" )
+    {
         state = PROLOG_MIGRATE_SUSPEND;
-    } else if ( st == "PROLOG_MIGRATE_SUSPEND_FAILURE" ) {
+    }
+    else if ( st == "PROLOG_MIGRATE_SUSPEND_FAILURE" )
+    {
         state = PROLOG_MIGRATE_SUSPEND_FAILURE;
-    } else if ( st == "BOOT_STOPPED_FAILURE" ) {
+    }
+    else if ( st == "BOOT_STOPPED_FAILURE" )
+    {
         state = BOOT_STOPPED_FAILURE;
-    } else if ( st == "BOOT_UNDEPLOY_FAILURE" ) {
+    }
+    else if ( st == "BOOT_UNDEPLOY_FAILURE" )
+    {
         state = BOOT_UNDEPLOY_FAILURE;
-    } else if ( st == "PROLOG_RESUME_FAILURE" ) {
+    }
+    else if ( st == "PROLOG_RESUME_FAILURE" )
+    {
         state = PROLOG_RESUME_FAILURE;
-    } else if ( st == "PROLOG_UNDEPLOY_FAILURE" ) {
+    }
+    else if ( st == "PROLOG_UNDEPLOY_FAILURE" )
+    {
         state = PROLOG_UNDEPLOY_FAILURE;
-    } else if ( st == "DISK_SNAPSHOT_POWEROFF" ) {
+    }
+    else if ( st == "DISK_SNAPSHOT_POWEROFF" )
+    {
         state = DISK_SNAPSHOT_POWEROFF;
-    } else if ( st == "DISK_SNAPSHOT_REVERT_POWEROFF" ) {
+    }
+    else if ( st == "DISK_SNAPSHOT_REVERT_POWEROFF" )
+    {
         state = DISK_SNAPSHOT_REVERT_POWEROFF;
-    } else if ( st == "DISK_SNAPSHOT_DELETE_POWEROFF" ) {
+    }
+    else if ( st == "DISK_SNAPSHOT_DELETE_POWEROFF" )
+    {
         state = DISK_SNAPSHOT_DELETE_POWEROFF;
-    } else if ( st == "DISK_SNAPSHOT_SUSPENDED" ) {
+    }
+    else if ( st == "DISK_SNAPSHOT_SUSPENDED" )
+    {
         state = DISK_SNAPSHOT_SUSPENDED;
-    } else if ( st == "DISK_SNAPSHOT_REVERT_SUSPENDED" ) {
-        state = DISK_SNAPSHOT_REVERT_SUSPENDED;
-    } else if ( st == "DISK_SNAPSHOT_DELETE_SUSPENDED" ) {
+    }
+    else if ( st == "DISK_SNAPSHOT_DELETE_SUSPENDED" )
+    {
         state = DISK_SNAPSHOT_DELETE_SUSPENDED;
-    } else if ( st == "DISK_SNAPSHOT" ) {
+    }
+    else if ( st == "DISK_SNAPSHOT" )
+    {
         state = DISK_SNAPSHOT;
-    } else if ( st == "DISK_SNAPSHOT_DELETE" ) {
+    }
+    else if ( st == "DISK_SNAPSHOT_DELETE" )
+    {
         state = DISK_SNAPSHOT_DELETE;
-    } else if ( st == "PROLOG_MIGRATE_UNKNOWN" ) {
+    }
+    else if ( st == "PROLOG_MIGRATE_UNKNOWN" )
+    {
         state = PROLOG_MIGRATE_UNKNOWN;
-    } else if ( st == "PROLOG_MIGRATE_UNKNOWN_FAILURE" ) {
+    }
+    else if ( st == "PROLOG_MIGRATE_UNKNOWN_FAILURE" )
+    {
         state = PROLOG_MIGRATE_UNKNOWN_FAILURE;
-    } else if ( st == "DISK_RESIZE" ) {
+    }
+    else if ( st == "DISK_RESIZE" )
+    {
         state = DISK_RESIZE;
-    } else if ( st == "DISK_RESIZE_POWEROFF" ) {
+    }
+    else if ( st == "DISK_RESIZE_POWEROFF" )
+    {
         state = DISK_RESIZE_POWEROFF;
-    } else if ( st == "DISK_RESIZE_UNDEPLOYED" ) {
+    }
+    else if ( st == "DISK_RESIZE_UNDEPLOYED" )
+    {
         state = DISK_RESIZE_UNDEPLOYED;
-    } else if ( st == "HOTPLUG_NIC_POWEROFF" ) {
+    }
+    else if ( st == "HOTPLUG_NIC_POWEROFF" )
+    {
         state = HOTPLUG_NIC_POWEROFF;
-    } else if ( st == "HOTPLUG_RESIZE" ) {
+    }
+    else if ( st == "HOTPLUG_RESIZE" )
+    {
         state = HOTPLUG_RESIZE;
-    } else if ( st == "HOTPLUG_SAVEAS_UNDEPLOYED" ) {
+    }
+    else if ( st == "HOTPLUG_SAVEAS_UNDEPLOYED" )
+    {
         state = HOTPLUG_SAVEAS_UNDEPLOYED;
-    } else if ( st == "HOTPLUG_SAVEAS_STOPPED" ) {
+    }
+    else if ( st == "HOTPLUG_SAVEAS_STOPPED" )
+    {
         state = HOTPLUG_SAVEAS_STOPPED;
-    } else {
+    }
+    else if ( st == "BACKUP" )
+    {
+        state = BACKUP;
+    }
+    else if ( st == "BACKUP_POWEROFF" )
+    {
+        state = BACKUP_POWEROFF;
+    }
+    else if ( st == "RESTORE" )
+    {
+        state = RESTORE;
+    }
+    else
+    {
         return -1;
     }
 
@@ -415,8 +574,6 @@ string& VirtualMachine::lcm_state_to_str(string& st, LcmState state)
             st = "DISK_SNAPSHOT_DELETE_POWEROFF"; break;
         case DISK_SNAPSHOT_SUSPENDED:
             st = "DISK_SNAPSHOT_SUSPENDED"; break;
-        case DISK_SNAPSHOT_REVERT_SUSPENDED:
-            st = "DISK_SNAPSHOT_REVERT_SUSPENDED"; break;
         case DISK_SNAPSHOT_DELETE_SUSPENDED:
             st = "DISK_SNAPSHOT_DELETE_SUSPENDED"; break;
         case DISK_SNAPSHOT:
@@ -441,9 +598,15 @@ string& VirtualMachine::lcm_state_to_str(string& st, LcmState state)
             st = "HOTPLUG_SAVEAS_UNDEPLOYED"; break;
         case HOTPLUG_SAVEAS_STOPPED:
             st = "HOTPLUG_SAVEAS_STOPPED"; break;
+        case BACKUP:
+            st = "BACKUP"; break;
+        case BACKUP_POWEROFF:
+            st = "BACKUP_POWEROFF"; break;
+        case RESTORE:
+            st = "RESTORE"; break;
     }
 
-        return st;
+    return st;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -472,15 +635,6 @@ int VirtualMachine::bootstrap(SqlDB * db)
 
     oss_vm << one_db::vm_db_bootstrap;
 
-    if (db->supports(SqlDB::SqlFeature::FTS))
-    {
-        oss_vm << ", FULLTEXT ftidx(search_token))";
-    }
-    else
-    {
-        oss_vm << ")";
-    }
-
     ostringstream oss_monit(one_db::vm_monitor_db_bootstrap);
     ostringstream oss_hist(one_db::history_db_bootstrap);
     ostringstream oss_showback(one_db::vm_showback_db_bootstrap);
@@ -502,12 +656,12 @@ int VirtualMachine::bootstrap(SqlDB * db)
 
 int VirtualMachine::select(SqlDB * db)
 {
+
     ostringstream   oss;
     ostringstream   ose;
 
-    string system_dir;
     int    rc;
-    int    last_seq;
+    int    seq;
 
     Nebula& nd = Nebula::instance();
 
@@ -519,36 +673,15 @@ int VirtualMachine::select(SqlDB * db)
         return rc;
     }
 
-    //Get History Records.
-    if ( hasHistory() )
+    if (history && history->select(db) != 0)
     {
-        last_seq = history->seq;
-
-        delete history_records[last_seq];
-
-        for (int i = last_seq; i >= 0; i--)
-        {
-            History * hp;
-
-            hp = new History(oid, i);
-            history_records[i] = hp;
-
-            rc = hp->select(db);
-
-            if ( rc != 0)
-            {
-                goto error_previous_history;
-            }
-
-            if ( i == last_seq )
-            {
-                history = hp;
-            }
-            else if ( i == last_seq - 1 )
-            {
-                previous_history = hp;
-            }
-        }
+        seq = history->seq;
+        goto error_common;
+    }
+    if (previous_history && previous_history->select(db) != 0)
+    {
+        seq = previous_history->seq;
+        goto error_common;
     }
 
     if ( state == DONE ) //Do not recreate dirs. They may be deleted
@@ -601,18 +734,19 @@ int VirtualMachine::select(SqlDB * db)
     catch(exception &e)
     {
         ose << "Error creating log: " << e.what();
-        NebulaLog::log("ONE",Log::ERROR, ose);
+        NebulaLog::log("ONE", Log::ERROR, ose);
 
         _log = 0;
     }
 
     return 0;
 
-error_previous_history:
-    ose << "Cannot get previous history record (seq:" << history->seq
-        << ") for VM id: " << oid;
+error_common:
+    ose << "Error loading history for VM " << oid  << " seq " << seq;
 
     log("ONE", Log::ERROR, ose);
+    NebulaLog::error("ONE", ose.str());
+
     return -1;
 }
 
@@ -675,7 +809,7 @@ static int set_boot_order(Template * tmpl, string& error_str)
             goto error_parsing;
         }
 
-        if (str_dev.compare(0,4,"DISK") == 0)
+        if (str_dev.compare(0, 4, "DISK") == 0)
         {
             pos = 4;
 
@@ -684,7 +818,7 @@ static int set_boot_order(Template * tmpl, string& error_str)
 
             id_name = "DISK_ID";
         }
-        else if (str_dev.compare(0,3,"NIC") == 0)
+        else if (str_dev.compare(0, 3, "NIC") == 0)
         {
             pos = 3;
 
@@ -714,7 +848,7 @@ static int set_boot_order(Template * tmpl, string& error_str)
             int j_disk_id;
 
             if ( (*dev)[j]->vector_value(id_name, j_disk_id) == 0 &&
-                   j_disk_id == disk_id )
+                 j_disk_id == disk_id )
             {
                 (*dev)[j]->replace("ORDER", index++);
                 found = true;
@@ -744,6 +878,8 @@ error_common:
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+static int parse_memory_mode(string& mem_mode, string& error);
+
 int VirtualMachine::insert(SqlDB * db, string& error_str)
 {
     int    rc;
@@ -757,6 +893,12 @@ int VirtualMachine::insert(SqlDB * db, string& error_str)
     set<int> cluster_ids;
     vector<Template *> quotas;
     ostringstream oss;
+
+    bool do_volatile = false;
+    vector<int> disk_ids;
+
+    //Decrypt attributes before parsing them
+    decrypt();
 
     // ------------------------------------------------------------------------
     // Set a name if the VM has not got one and VM_ID
@@ -772,7 +914,7 @@ int VirtualMachine::insert(SqlDB * db, string& error_str)
         obj_template->add("TEMPLATE_ID", value);
     }
 
-    user_obj_template->get("NAME",name);
+    user_obj_template->get("NAME", name);
     user_obj_template->erase("NAME");
 
     user_obj_template->get("TEMPLATE_NAME", prefix);
@@ -803,14 +945,6 @@ int VirtualMachine::insert(SqlDB * db, string& error_str)
     parse_well_known_attributes();
 
     // ------------------------------------------------------------------------
-    // Parse the Public Cloud specs for this VM
-    // ------------------------------------------------------------------------
-    if (parse_public_clouds(error_str) != 0)
-    {
-        goto error_public;
-    }
-
-    // ------------------------------------------------------------------------
     // Check for EMULATOR attribute
     // ------------------------------------------------------------------------
     user_obj_template->get("EMULATOR", value);
@@ -832,7 +966,18 @@ int VirtualMachine::insert(SqlDB * db, string& error_str)
     user_obj_template->erase("MEMORY");
     obj_template->add("MEMORY", memory);
 
-    // Check optional MEMORY_MAX and MEMORY_SLOTS attribute
+    // Check optional MEMORY attributes
+    if ( user_obj_template->get("MEMORY_RESIZE_MODE", value) )
+    {
+        if ( parse_memory_mode(value, error_str) == -1 )
+        {
+            goto error_mem_mode;
+        }
+
+        user_obj_template->erase("MEMORY_RESIZE_MODE");
+        obj_template->add("MEMORY_RESIZE_MODE", value);
+    }
+
     if ( user_obj_template->get("MEMORY_MAX", ivalue) && ivalue > 0 )
     {
         user_obj_template->erase("MEMORY_MAX");
@@ -912,8 +1057,15 @@ int VirtualMachine::insert(SqlDB * db, string& error_str)
     }
 
     // ------------------------------------------------------------------------
-    // Check the OS attribute
+    // Parse VM attributes
     // ------------------------------------------------------------------------
+    rc = parse_features(nullptr, error_str);
+
+    if ( rc != 0 )
+    {
+        goto error_common;
+    }
+
     rc = parse_os(error_str);
 
     if ( rc != 0 )
@@ -921,10 +1073,25 @@ int VirtualMachine::insert(SqlDB * db, string& error_str)
         goto error_os;
     }
 
-    // ------------------------------------------------------------------------
-    // Check the CPU Model attribute
-    // ------------------------------------------------------------------------
-    parse_cpu_model(user_obj_template.get());
+    if (parse_iommu(error_str, user_obj_template.get()) != 0)
+    {
+        goto error_common;
+    }
+
+    if (parse_tpm(error_str) != 0)
+    {
+        goto error_common;
+    }
+
+    if (parse_memory_encryption(error_str) != 0)
+    {
+        goto error_common;
+    }
+
+    if (parse_cpu_model(user_obj_template.get(), error_str) != 0)
+    {
+        goto error_common;
+    }
 
     // ------------------------------------------------------------------------
     // Validate RAW attribute
@@ -1012,6 +1179,32 @@ int VirtualMachine::insert(SqlDB * db, string& error_str)
         goto error_boot_order;
     }
 
+    // ------------------------------------------------------------------------
+    // Parse the backup attribute using BACKUP_VOLATILE to determine the
+    // eligible disk set.
+    // ------------------------------------------------------------------------
+
+    if (auto backup_conf = user_obj_template->get("BACKUP_CONFIG"))
+    {
+        backup_conf->vector_value("BACKUP_VOLATILE", do_volatile);
+    }
+
+    backup_disk_ids(do_volatile, disk_ids);
+
+    rc = _backups.parse(user_obj_template.get(), false, disk_ids, error_str);
+
+    if ( rc != 0 )
+    {
+        goto error_backup;
+    }
+
+    rc = _backups.validate(disks.backup_increment(do_volatile, disk_ids), error_str);
+
+    if ( rc != 0 )
+    {
+        goto error_backup;
+    }
+
     // -------------------------------------------------------------------------
     // Parse the context & requirements
     // -------------------------------------------------------------------------
@@ -1039,6 +1232,11 @@ int VirtualMachine::insert(SqlDB * db, string& error_str)
     if ( parse_graphics(error_str, user_obj_template.get()) != 0 )
     {
         goto error_graphics;
+    }
+
+    if ( parse_video(error_str, user_obj_template.get()) != 0 )
+    {
+        goto error_video;
     }
 
     // -------------------------------------------------------------------------
@@ -1070,14 +1268,6 @@ int VirtualMachine::insert(SqlDB * db, string& error_str)
         goto error_rollback;
     }
 
-    // ------------------------------------------------------------------------
-    // Parse VM actions
-    // ------------------------------------------------------------------------
-    if ( parse_sched_action(error_str) == -1 )
-    {
-        goto error_rollback;
-    }
-
     // Encrypt all the secrets
     encrypt();
 
@@ -1102,20 +1292,12 @@ int VirtualMachine::insert(SqlDB * db, string& error_str)
     return 0;
 
 error_update:
-    goto error_rollback;
-
 error_boot_order:
-    goto error_rollback;
-
 error_context:
-    goto error_rollback;
-
 error_requirements:
-    goto error_rollback;
-
 error_graphics:
-    goto error_rollback;
-
+error_video:
+error_backup:
 error_rollback:
     release_disk_images(quotas, true);
 
@@ -1156,10 +1338,10 @@ error_os:
 error_pci:
 error_defaults:
 error_vrouter:
-error_public:
 error_name:
+error_mem_mode:
 error_common:
-    NebulaLog::log("ONE",Log::ERROR, error_str);
+    NebulaLog::log("ONE", Log::ERROR, error_str);
 
     return -1;
 }
@@ -1171,7 +1353,7 @@ error_common:
  * @return -1 for incompatible datastore IDs, -2 for missing datastore IDs
  */
 static int check_and_set_datastores_id(const set<int> &csystem_ds,
-        set<int> &ds_ids)
+                                       set<int> &ds_ids)
 {
     if ( csystem_ds.empty() )
     {
@@ -1233,7 +1415,7 @@ static int check_and_set_cluster_id(
     }
 
     set<int> intersection = one_util::set_intersection(cluster_ids,
-            vatt_cluster_ids);
+                                                       vatt_cluster_ids);
 
     if (intersection.empty())
     {
@@ -1315,7 +1497,7 @@ static void update_nic_cluster_id(VectorAttribute* nic)
  * @return 0 on success
  */
 static int get_cluster_requirements(Template *tmpl, set<int>& cluster_ids,
-        string& error_str)
+                                    string& error_str)
 {
     ostringstream   oss;
     int             num_vatts;
@@ -1349,7 +1531,7 @@ static int get_cluster_requirements(Template *tmpl, set<int>& cluster_ids,
     }
 
     // Get cluster id from all DISK vector attributes (IMAGE Datastore)
-    num_vatts = tmpl->get("DISK",vatts);
+    num_vatts = tmpl->get("DISK", vatts);
 
     for (int i=0; i<num_vatts; i++)
     {
@@ -1371,6 +1553,13 @@ static int get_cluster_requirements(Template *tmpl, set<int>& cluster_ids,
 
     for (int i=0; i<num_vatts; i++)
     {
+        std::string net_mode = vatts[i]->vector_value("NETWORK_MODE");
+
+        if ( one_util::icasecmp(net_mode, "DUMMY") )
+        {
+            continue;
+        }
+
         update_nic_cluster_id(vatts[i]);
 
         rc = check_and_set_cluster_id("CLUSTER_ID", vatts[i], cluster_ids);
@@ -1390,6 +1579,13 @@ static int get_cluster_requirements(Template *tmpl, set<int>& cluster_ids,
     for (int i=0; i<num_vatts; i++)
     {
         if ( vatts[i]->vector_value("TYPE") != "NIC" )
+        {
+            continue;
+        }
+
+        std::string net_mode = vatts[i]->vector_value("NETWORK_MODE");
+
+        if ( one_util::icasecmp(net_mode, "DUMMY") )
         {
             continue;
         }
@@ -1497,7 +1693,7 @@ error_common:
  * @return 0 on success
  */
 static int get_datastore_requirements(Template *tmpl, set<int>& ds_ids,
-        bool& shareable, string& error_str)
+                                      bool& shareable, string& error_str)
 {
     ostringstream oss;
 
@@ -1510,10 +1706,15 @@ static int get_datastore_requirements(Template *tmpl, set<int>& ds_ids,
     int incomp_id;
 
     // Get cluster id from all DISK vector attributes (IMAGE Datastore)
-    int num_vatts = tmpl->get("DISK",vatts);
+    int num_vatts = tmpl->get("DISK", vatts);
 
     for (int i=0; i<num_vatts; i++, csystem_ds.clear())
     {
+        if ( vatts[i]->vector_value("TYPE") == "FILESYSTEM" )
+        {
+            continue;
+        }
+
         bool is_shareable;
         vatts[i]->vector_value("SHAREABLE", is_shareable);
         shareable = shareable || is_shareable;
@@ -1558,9 +1759,7 @@ error_disk:
 int VirtualMachine::automatic_requirements(set<int>& cluster_ids,
                                            string& error_str)
 {
-    string tm_mad_system;
     ostringstream   oss;
-    set<string>     clouds;
     bool            shareable = false;
     set<int>        datastore_ids;
 
@@ -1583,6 +1782,9 @@ int VirtualMachine::automatic_requirements(set<int>& cluster_ids,
         return -1;
     }
 
+    // -------------------------------------------------------------------------
+    // Set automatic Host requirements
+    // -------------------------------------------------------------------------
     if ( !cluster_ids.empty() )
     {
         auto i = cluster_ids.begin();
@@ -1594,45 +1796,67 @@ int VirtualMachine::automatic_requirements(set<int>& cluster_ids,
             oss << " | CLUSTER_ID = " << *i;
         }
 
-        oss << ") & !(PUBLIC_CLOUD = YES)";
-    }
-    else
-    {
-        oss << "!(PUBLIC_CLOUD = YES)";
+        oss << ") & ";
     }
 
     if ( is_pinned() )
     {
-        oss << " & (PIN_POLICY = PINNED)";
+        oss << "(PIN_POLICY = PINNED)";
     }
     else
     {
-        oss << " & !(PIN_POLICY = PINNED)";
+        oss << "!(PIN_POLICY = PINNED)";
     }
 
-    int num_public = get_public_clouds(clouds);
+    const VectorAttribute * cpu_model = obj_template->get("CPU_MODEL");
 
-    if (num_public != 0)
+    if ( cpu_model != nullptr )
     {
-        auto it = clouds.begin();
+        vector<string> features_v;
+        const string&  features_s = cpu_model->vector_value("FEATURES");
 
-        oss << " | (PUBLIC_CLOUD = YES & (";
+        one_util::split(features_s, ',', features_v);
 
-        oss << "HYPERVISOR = " << *it;
-
-        for (++it; it != clouds.end() ; ++it)
+        for (const auto& feature: features_v)
         {
-            oss << " | HYPERVISOR = " << *it;
+            oss << " & (KVM_CPU_FEATURES = \"*" << feature << "*\")";
         }
+    }
 
-        oss << "))";
+    const VectorAttribute * memory_encryption = obj_template->get("MEMORY_ENCRYPTION");
+
+    if (memory_encryption != nullptr)
+    {
+        std::string type = memory_encryption->vector_value("TYPE");
+
+        if (!type.empty())
+        {
+            std::string requirement;
+
+            if (type == "SEV")
+            {
+                requirement = "SEV*";
+            }
+            else if (type == "SEV-ES")
+            {
+                requirement = "SEV-*";
+            }
+            else // SEV-SNP, TDX
+            {
+                requirement = type;
+            }
+
+            oss << " & (MEMORY_ENCRYPTION = \"" << requirement << "\")";
+        }
     }
 
     obj_template->add("AUTOMATIC_REQUIREMENTS", oss.str());
 
     oss.str("");
 
+    // -------------------------------------------------------------------------
     // Set automatic System DS requirements
+    // -------------------------------------------------------------------------
 
     if ( !cluster_ids.empty() || !datastore_ids.empty() )
     {
@@ -1672,6 +1896,7 @@ int VirtualMachine::automatic_requirements(set<int>& cluster_ids,
 
         }
 
+        std::string tm_mad_system;
         if ( obj_template->get("TM_MAD_SYSTEM", tm_mad_system) )
         {
             oss << " & (TM_MAD = \"" << one_util::trim(tm_mad_system) << "\")";
@@ -1706,10 +1931,10 @@ int VirtualMachine::insert_replace(SqlDB *db, bool replace, string& error_str)
 
     string xml_body, short_xml_body, text;
 
-    char * sql_name;
-    char * sql_xml;
-    char * sql_short_xml;
-    char * sql_text;
+    char * sql_name      = nullptr;
+    char * sql_xml       = nullptr;
+    char * sql_short_xml = nullptr;
+    char * sql_text      = nullptr;
 
     sql_name =  db->escape_str(name);
 
@@ -1742,7 +1967,7 @@ int VirtualMachine::insert_replace(SqlDB *db, bool replace, string& error_str)
         goto error_xml_short;
     }
 
-    sql_text = db->escape_str(to_token(text));
+    sql_text = db->escape_str(to_json(text));
 
     if ( sql_text == 0 )
     {
@@ -1758,11 +1983,13 @@ int VirtualMachine::insert_replace(SqlDB *db, bool replace, string& error_str)
             << "gid = "           <<  gid           << ", "
             << "state = "         <<  state         << ", "
             << "lcm_state = "     <<  lcm_state     << ", "
+            << "resched = "       <<  resched       << ", "
             << "owner_u = "       <<  owner_u       << ", "
             << "group_u = "       <<  group_u       << ", "
             << "other_u = "       <<  other_u       << ", "
-            << "short_body = '"   <<  sql_short_xml << "' "
-            << "WHERE oid = "    << oid;
+            << "short_body = '"   <<  sql_short_xml << "', "
+            << "body_json = '"    <<  sql_text      << "' "
+            << "WHERE oid = "     <<  oid;
     }
     else
     {
@@ -1775,6 +2002,7 @@ int VirtualMachine::insert_replace(SqlDB *db, bool replace, string& error_str)
             <<        gid           << ","
             <<        state         << ","
             <<        lcm_state     << ","
+            <<        resched        << ","
             <<        owner_u       << ","
             <<        group_u       << ","
             <<        other_u       << ","
@@ -1824,7 +2052,7 @@ int VirtualMachine::update_search(SqlDB * db)
     std::ostringstream oss;
     std::string text;
 
-    char * sql_text = db->escape_str(to_token(text));
+    char * sql_text = db->escape_str(to_json(text));
 
     if ( sql_text == 0 )
     {
@@ -1833,7 +2061,7 @@ int VirtualMachine::update_search(SqlDB * db)
     }
 
     oss << "UPDATE " << one_db::vm_table << " SET "
-        << "search_token = '" << sql_text << "' "
+        << "body_json = '" << sql_text << "' "
         << "WHERE oid = " << oid;
 
     db->free_str(sql_text);
@@ -1845,18 +2073,17 @@ int VirtualMachine::update_search(SqlDB * db)
 /* -------------------------------------------------------------------------- */
 
 void VirtualMachine::add_history(
-    int   hid,
-    int   cid,
-    const string& hostname,
-    const string& vmm_mad,
-    const string& tm_mad,
-    int           ds_id)
+        int   hid,
+        int   cid,
+        const string& hostname,
+        const string& vmm_mad,
+        const string& tm_mad,
+        int           ds_id)
 {
-    ostringstream os;
     int           seq;
     string        vm_xml;
 
-    if (history == 0)
+    if (!history)
     {
         seq = 0;
     }
@@ -1864,15 +2091,13 @@ void VirtualMachine::add_history(
     {
         seq = history->seq + 1;
 
-        previous_history = history;
+        previous_history = move(history);
     }
 
-    to_xml_extended(vm_xml, 0);
+    to_xml_extended(vm_xml, 0, false);
 
-    history = new History(oid, seq, hid, hostname, cid, vmm_mad, tm_mad, ds_id,
-            vm_xml);
-
-    history_records.push_back(history);
+    history = make_unique<History>(oid, seq, hid, hostname, cid, vmm_mad, tm_mad,
+                                   ds_id, -2, -1, vm_xml);
 };
 
 /* -------------------------------------------------------------------------- */
@@ -1880,7 +2105,6 @@ void VirtualMachine::add_history(
 
 void VirtualMachine::cp_history()
 {
-    History * htmp;
     string    vm_xml;
 
     if (history == 0)
@@ -1888,9 +2112,9 @@ void VirtualMachine::cp_history()
         return;
     }
 
-    to_xml_extended(vm_xml, 0);
+    to_xml_extended(vm_xml, 0, false);
 
-    htmp = new History(oid,
+    auto htmp = make_unique<History>(oid,
                        history->seq + 1,
                        history->hid,
                        history->hostname,
@@ -1898,12 +2122,12 @@ void VirtualMachine::cp_history()
                        history->vmm_mad_name,
                        history->tm_mad_name,
                        history->ds_id,
+                       history->plan_id,
+                       history->action_id,
                        vm_xml);
 
-    previous_history = history;
-    history          = htmp;
-
-    history_records.push_back(history);
+    previous_history = move(history);
+    history          = move(htmp);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1911,17 +2135,16 @@ void VirtualMachine::cp_history()
 
 void VirtualMachine::cp_previous_history()
 {
-    History * htmp;
     string    vm_xml;
 
-    if ( previous_history == 0 || history == 0)
+    if ( !previous_history || !history )
     {
         return;
     }
 
-    to_xml_extended(vm_xml, 0);
+    to_xml_extended(vm_xml, 0, false);
 
-    htmp = new History(oid,
+    auto htmp = make_unique<History>(oid,
                        history->seq + 1,
                        previous_history->hid,
                        previous_history->hostname,
@@ -1929,12 +2152,12 @@ void VirtualMachine::cp_previous_history()
                        previous_history->vmm_mad_name,
                        previous_history->tm_mad_name,
                        previous_history->ds_id,
+                       previous_history->plan_id,
+                       previous_history->action_id,
                        vm_xml);
 
-    previous_history = history;
-    history          = htmp;
-
-    history_records.push_back(history);
+    previous_history = move(history);
+    history          = move(htmp);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1942,45 +2165,51 @@ void VirtualMachine::cp_previous_history()
 
 void VirtualMachine::get_capacity(HostShareCapacity& sr) const
 {
-    float fcpu;
+    sr.set(oid, *obj_template);
+}
 
-    sr.pci.clear();
-    sr.nodes.clear();
-
-    sr.vmid = oid;
-
-    if ((get_template_attribute("MEMORY", sr.mem) == false) ||
-        (get_template_attribute("CPU", fcpu) == false))
+void VirtualMachine::get_previous_capacity(HostShareCapacity& sr, Template &tmpl) const
+{
+    if (!previous_history)
     {
-        sr.cpu = 0;
-        sr.mem = 0;
-        sr.disk = 0;
+        return;
+    }
 
-        sr.vcpu = 0;
+    const string& vm_info = previous_history->vm_info;
+
+    ObjectXML xml(vm_info);
+
+    vector<xmlNodePtr> content;
+    xml.get_nodes("/VM/TEMPLATE", content);
+
+    if (content.empty())
+    {
+        NebulaLog::error("ONE", "Unable to read capacity from previous history");
 
         return;
     }
 
-    sr.cpu = (int) (fcpu * 100); //%
-    sr.mem = sr.mem * 1024;  //Kb
-    sr.disk = 0;
+    auto rc = tmpl.from_xml_node(content[0]);
 
-    get_template_attribute("VCPU", sr.vcpu);
+    if (rc != 0)
+    {
+        NebulaLog::error("ONE", "Unable to parse capacity from previous history");
 
-    obj_template->get("PCI", sr.pci);
+        return;
+    }
 
-    obj_template->get("NUMA_NODE", sr.nodes);
+    sr.set(oid, tmpl);
 
-    sr.topology = obj_template->get("TOPOLOGY");
+    ObjectXML::free_nodes(content);
 
     return;
-};
+}
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
 int VirtualMachine::resize(float cpu, long int memory, unsigned int vcpu,
-        string& error)
+                           string& error)
 {
     unsigned int s, c, t;
 
@@ -2064,38 +2293,259 @@ void VirtualMachine::reset_resize()
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-bool VirtualMachine::is_imported() const
+int VirtualMachine::update_vm_exec(const VectorAttribute& vm_exec_attr)
 {
-    bool imported = false;
+    VectorAttribute* exec_info = obj_template->get("QEMU_GA_EXEC");
 
-    get_template_attribute("IMPORTED", imported);
-
-    return imported;
-}
-
-string VirtualMachine::get_import_state() const
-{
-    string import_state;
-
-    user_obj_template->get("IMPORT_STATE", import_state);
-    user_obj_template->erase("IMPORT_STATE");
-
-    return import_state;
-}
-
-/* -------------------------------------------------------------------------- */
-/* -------------------------------------------------------------------------- */
-
-bool VirtualMachine::is_imported_action_supported(VMActions::Action action) const
-{
-    if (!hasHistory())
+    if (!exec_info)
     {
-        return false;
+        exec_info = new VectorAttribute("QEMU_GA_EXEC");
+        obj_template->set(exec_info);
     }
 
-    VirtualMachineManager * vmm = Nebula::instance().get_vmm();
+    exec_info->merge(&vm_exec_attr, true);
 
-    return vmm->is_imported_action_supported(get_vmm_mad(), action);
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+string VirtualMachine::get_vm_exec_attribute(const string& key) const
+{
+    VectorAttribute* exec_info = obj_template->get("QEMU_GA_EXEC");
+    if (!exec_info)
+    {
+        return "";
+    }
+
+    return exec_info->vector_value(key);
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+void VirtualMachine::set_vm_exec_attribute(const string& key, const string& value)
+{
+    VectorAttribute* exec_info = obj_template->get("QEMU_GA_EXEC");
+
+    if (!exec_info)
+    {
+        exec_info = new VectorAttribute("QEMU_GA_EXEC");
+        obj_template->set(exec_info);
+    }
+
+    exec_info->replace(key, value);
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+static int parse_memory_mode(string& mem_mode, string& error)
+{
+    one_util::toupper(mem_mode);
+
+    if (mem_mode != "BALLOONING" && mem_mode != "HOTPLUG")
+    {
+        error = "Unknown MEMORY_RESIZE_MODE: " + mem_mode;
+
+        return -1;
+    }
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+void VirtualMachine::update_mirrors()
+{
+    auto vnpool = Nebula::instance().get_vnpool();
+
+    map<int, unique_ptr<VirtualNetwork>> networks;
+    set<pair<int, int>> copied;
+
+    obj_template->erase("MIRROR");
+
+    for (auto nic : nics)
+    {
+        int vnid;
+
+        if (nic->vector_value("NETWORK_ID", vnid) != 0)
+        {
+            continue;
+        }
+
+        auto inserted = networks.try_emplace(vnid);
+
+        if (inserted.second)
+        {
+            inserted.first->second = vnpool->get_ro(vnid);
+        }
+
+        const auto& vn = inserted.first->second;
+
+        if (!vn)
+        {
+            continue;
+        }
+
+        vn->mirror_set_nic(nic->vector_attribute(), oid);
+
+        set<int> ids;
+        one_util::split_unique(nic->vector_value("MIRROR_IDS"), ',', ids);
+
+        for (int mirror_id : ids)
+        {
+            if (!copied.emplace(vnid, mirror_id).second)
+            {
+                continue;
+            }
+
+            const auto mirror = vn->get_mirror(mirror_id);
+
+            if (mirror)
+            {
+                auto definition = mirror->clone();
+
+                definition->replace("NETWORK_ID", vnid);
+
+                obj_template->set(definition);
+            }
+        }
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int VirtualMachine::nic_update(int vnid)
+{
+    auto vnpool = Nebula::instance().get_vnpool();
+    auto vn     = vnpool->get_ro(vnid);
+
+    unique_ptr<VectorAttribute> updating;
+
+    if (!vn)
+    {
+        return -1;
+    }
+
+    for (auto nic : nics)
+    {
+        if (nic->is_alias())
+        {
+            continue;
+        }
+
+        int nic_vnid;
+
+        if (nic->vector_value("NETWORK_ID", nic_vnid) == 0 && vnid == nic_vnid)
+        {
+            int rc = vn->nic_update(nic, oid, updating);
+
+            if (rc < 0)
+            {
+                return -1;
+            }
+        }
+    }
+
+    update_mirrors();
+
+    auto vnet_update = obj_template->get("VNET_UPDATE");
+
+    if (vnet_update)
+    {
+        // Merge with previous VNET_UPDATE
+        if (updating)
+        {
+            vnet_update->merge(updating.get(), true);
+        }
+    }
+    else if (updating)
+    {
+        obj_template->set(updating.release());
+    }
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int VirtualMachine::nic_update(int nic_id, VirtualMachineNic *new_nic, bool live)
+{
+    static const set<string> UPDATE_ATTRIBUTES = { "INBOUND_AVG_BW",
+                                                   "INBOUND_PEAK_BW", "INBOUND_PEAK_KB", "OUTBOUND_AVG_BW",
+                                                   "OUTBOUND_PEAK_BW", "OUTBOUND_PEAK_KB"
+                                                 };
+
+    VirtualMachineNic *nic = get_nic(nic_id);
+
+    if (!nic)
+    {
+        return -1;
+    }
+
+    int num_updated = 0;
+
+    VectorAttribute* update_attr = obj_template->get("VNET_UPDATE");
+
+    if (live && !update_attr)
+    {
+        update_attr = new VectorAttribute("VNET_UPDATE");
+
+        obj_template->set(update_attr);
+    }
+
+    // Detect new and modified attributes
+    for (const auto& attr : new_nic->vector_attribute()->value())
+    {
+        string old_value;
+
+        if ( UPDATE_ATTRIBUTES.count(attr.first) == 1 &&
+             (nic->vector_value(attr.first, old_value) != 0
+              || attr.second != old_value) )
+        {
+            num_updated++;
+
+            nic->replace(attr.first, attr.second);
+
+            if (live)
+            {
+                update_attr->replace(attr.first, old_value);
+            }
+        }
+    }
+
+    // Detect removed attributes
+    vector<string> to_remove;
+
+    for (const auto& attr : nic->vector_attribute()->value())
+    {
+        string new_value;
+
+        if ( UPDATE_ATTRIBUTES.count(attr.first) == 1  &&
+             new_nic->vector_value(attr.first, new_value) != 0)
+        {
+            num_updated++;
+
+            to_remove.push_back(attr.first);
+
+            if (live)
+            {
+                update_attr->replace(attr.first, attr.second);
+            }
+        }
+    }
+
+    for (const auto& attr : to_remove)
+    {
+        nic->remove(attr);
+    }
+
+    return num_updated;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2183,16 +2633,25 @@ void VirtualMachine::set_auth_request(int uid,
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-string& VirtualMachine::to_xml_extended(string& xml, int n_history) const
+string& VirtualMachine::to_xml_extended(string& xml, int n_history, bool sa) const
 {
     string template_xml;
     string user_template_xml;
-    string history_xml;
     string perm_xml;
     string snap_xml;
+    string bck_xml;
     string lock_str;
+    string sas_xml;
+    string tmp_xml;
 
     ostringstream oss;
+
+    if ( sa )
+    {
+        ScheduledActionPool * sa_pool = Nebula::instance().get_sapool();
+
+        sa_pool->dump(_sched_actions.get_collection(), sas_xml);
+    }
 
     oss << "<VM>"
         << "<ID>"        << oid       << "</ID>"
@@ -2213,36 +2672,50 @@ string& VirtualMachine::to_xml_extended(string& xml, int n_history) const
         << "<DEPLOY_ID>" << deploy_id << "</DEPLOY_ID>"
         << lock_db_to_xml(lock_str)
         << monitoring.to_xml()
-        << obj_template->to_xml(template_xml)
+        << _sched_actions.to_xml(tmp_xml)
+        << obj_template->to_xml(template_xml, sas_xml)
         << user_obj_template->to_xml(user_template_xml);
 
     if ( hasHistory() && n_history > 0 )
     {
-        oss << "<HISTORY_RECORDS>";
+        string history_xml;
 
         if ( n_history == 2 )
         {
-            for (unsigned int i=0; i < history_records.size(); i++)
+            if (history && history->seq > 1)
             {
-                oss << history_records[i]->to_xml(history_xml);
+                // Dump the full history record
+                auto vmpool = Nebula::instance().get_vmpool();
+                vmpool->dump_history(history_xml, oid);
+
+                // Remove the VM from the history to reduce size and comply with xml-schema
+                ObjectXML obj(history_xml);
+                obj.remove_nodes("/HISTORY_RECORDS/HISTORY/VM");
+
+                oss << obj;
+            }
+            else
+            {
+                oss << "<HISTORY_RECORDS>";
+                if (previous_history) oss << previous_history->to_xml(history_xml);
+                if (history) oss << history->to_xml(history_xml);
+                oss << "</HISTORY_RECORDS>";
             }
         }
         else
         {
+            oss << "<HISTORY_RECORDS>";
             oss << history->to_xml(history_xml);
+            oss << "</HISTORY_RECORDS>";
         }
-
-        oss << "</HISTORY_RECORDS>";
     }
     else
     {
         oss << "<HISTORY_RECORDS/>";
     }
 
-    VirtualMachineDisks::disk_iterator disk;
-
     for (auto disk = const_cast<VirtualMachineDisks *>(&disks)->begin() ;
-            disk != const_cast<VirtualMachineDisks *>(&disks)->end() ; ++disk)
+         disk != const_cast<VirtualMachineDisks *>(&disks)->end() ; ++disk)
     {
         const Snapshots * snapshots = (*disk)->get_snapshots();
 
@@ -2251,6 +2724,8 @@ string& VirtualMachine::to_xml_extended(string& xml, int n_history) const
             oss << snapshots->to_xml(snap_xml);
         }
     }
+
+    oss << _backups.to_xml(bck_xml);
 
     oss << "</VM>";
 
@@ -2291,11 +2766,11 @@ string& VirtualMachine::to_json(string& json) const
 
     if ( hasHistory() )
     {
-        oss << ",\"HISTORY_RECORDS\": [";
+        oss << ",\"HISTORY_RECORDS\": { \"HISTORY\": [";
 
         oss << history->to_json(history_json);
 
-        oss << "]";
+        oss << "] }";
     }
 
     oss << "}}";
@@ -2309,46 +2784,16 @@ string& VirtualMachine::to_json(string& json) const
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-string& VirtualMachine::to_token(string& text) const
-{
-    string template_text;
-    string user_template_text;
-    string history_text;
-
-    ostringstream oss;
-
-    oss << "UNAME="<< uname << "\n"
-        << "GNAME="<< gname << "\n"
-        << obj_template->to_token(template_text) << "\n"
-        << user_obj_template->to_token(user_template_text)
-        << "NAME=";
-
-    one_util::escape_token(name, oss);
-
-    oss << "\n";
-
-    if ( hasHistory() )
-    {
-        oss << "\n" << history->to_token(history_text);
-    }
-
-    text = oss.str();
-
-    return text;
-}
-
-/* -------------------------------------------------------------------------- */
-/* -------------------------------------------------------------------------- */
-
 string& VirtualMachine::to_xml_short(string& xml)
 {
     string disks_xml, user_template_xml, history_xml, nics_xml;
-    string cpu_tmpl, mem_tmpl;
+    string cpu_tmpl, mem_tmpl, vcpu_tmpl;
 
     ostringstream   oss;
 
     obj_template->get("CPU", cpu_tmpl);
     obj_template->get("MEMORY", mem_tmpl);
+    obj_template->get("VCPU", vcpu_tmpl);
 
     oss << "<VM>"
         << "<ID>"        << oid       << "</ID>"
@@ -2373,6 +2818,7 @@ string& VirtualMachine::to_xml_short(string& xml)
     oss << "<TEMPLATE>"
         << "<CPU>"       << cpu_tmpl  << "</CPU>"
         << "<MEMORY>"    << mem_tmpl  << "</MEMORY>"
+        << "<VCPU>"      << vcpu_tmpl << "</VCPU>"
         << disks.to_xml_short(disks_xml)
         << nics.to_xml_short(nics_xml);
 
@@ -2390,7 +2836,7 @@ string& VirtualMachine::to_xml_short(string& xml)
     if ( hasHistory() )
     {
         oss << "<HISTORY_RECORDS>";
-        oss << history_records[history_records.size() - 1]->to_xml_short(history_xml);
+        oss << history->to_xml_short(history_xml);
         oss << "</HISTORY_RECORDS>";
     }
     else
@@ -2421,6 +2867,8 @@ int VirtualMachine::from_xml(const string &xml_str)
 
     if ( rc != 0 )
     {
+        NebulaLog::error("ONE", "The VM XML body is corrupted");
+
         return -1;
     }
 
@@ -2438,7 +2886,7 @@ int VirtualMachine::from_xml(const string &xml_str)
 
     rc += xpath<time_t>(stime, "/VM/STIME", 0);
     rc += xpath<time_t>(etime, "/VM/ETIME", 0);
-    rc += xpath(deploy_id, "/VM/DEPLOY_ID","");
+    rc += xpath(deploy_id, "/VM/DEPLOY_ID", "");
 
     // Permissions
     rc += perms_from_xml();
@@ -2465,9 +2913,14 @@ int VirtualMachine::from_xml(const string &xml_str)
 
     if (content.empty())
     {
+        NebulaLog::error("ONE", "The VM " + to_string(oid) + " doesn't have TEMPLATE");
+
         return -1;
     }
     rc += obj_template->from_xml_node(content[0]);
+
+    // Bug #6996: Remove Scheduled Action from the template
+    obj_template->erase("SCHED_ACTION");
 
     vector<VectorAttribute *> vdisks, vnics, alias, pcis;
 
@@ -2497,7 +2950,6 @@ int VirtualMachine::from_xml(const string &xml_str)
     nics.init(vnics, true);
 
     ObjectXML::free_nodes(content);
-    content.clear();
 
     // -------------------------------------------------------------------------
     // Virtual Machine user template
@@ -2506,32 +2958,31 @@ int VirtualMachine::from_xml(const string &xml_str)
 
     if (content.empty())
     {
+        NebulaLog::error("ONE", "The VM " + to_string(oid) + " doesn't have USER_TEMPLATE");
+
         return -1;
     }
 
     rc += user_obj_template->from_xml_node(content[0]);
 
     ObjectXML::free_nodes(content);
-    content.clear();
 
     // -------------------------------------------------------------------------
     // Last history entry
     // -------------------------------------------------------------------------
     int last_seq;
 
-    if ( xpath(last_seq,"/VM/HISTORY_RECORDS/HISTORY/SEQ", -1) == 0 &&
-            last_seq != -1 )
+    if ( xpath(last_seq, "/VM/HISTORY_RECORDS/HISTORY/SEQ", -1) == 0 &&
+         last_seq != -1 )
     {
-        history_records.resize(last_seq + 1);
+        history = make_unique<History>(oid, last_seq);
 
-        for (int i=0; i <= last_seq; ++i)
+        // Initialize previous history
+        --last_seq;
+        if (last_seq >= 0)
         {
-            history_records[i] = 0;
+            previous_history = make_unique<History>(oid, last_seq);
         }
-
-        history = new History(oid, last_seq);
-
-        history_records[last_seq] = history;
     }
 
     // -------------------------------------------------------------------------
@@ -2551,19 +3002,25 @@ int VirtualMachine::from_xml(const string &xml_str)
             break;
         }
 
-        disks.set_snapshots(snap->get_disk_id(), snap);
+        disks.set_snapshots(snap->disk_id(), snap);
     }
 
     if (!content.empty())
     {
         ObjectXML::free_nodes(content);
-        content.clear();
     }
+
+    rc += _backups.from_xml(this);
+
+    _sched_actions.from_xml(this, "/VM/");
 
     // -------------------------------------------------------------------------
     // -------------------------------------------------------------------------
     if (rc != 0)
     {
+        NebulaLog::error("ONE", "Unable to recreate the VM " + to_string(oid)
+                         + " from the xml body");
+
         return -1;
     }
 
@@ -2591,26 +3048,9 @@ int VirtualMachine::replace_template(
     string ra;
 
     auto new_tmpl =
-        make_unique<VirtualMachineTemplate>(false,'=',"USER_TEMPLATE");
-
-    if ( new_tmpl == 0 )
-    {
-        error = "Cannot allocate a new template";
-        return -1;
-    }
+            make_unique<VirtualMachineTemplate>(false, '=', "USER_TEMPLATE");
 
     if ( new_tmpl->parse_str_or_xml(tmpl_str, error) != 0 )
-    {
-        return -1;
-    }
-
-    /* ---------------------------------------------------------------------- */
-    /*  Parse attributes in USER_TEMPLATE:                                    */
-    /*  - SCHED_ACTION                                                        */
-    /* ---------------------------------------------------------------------- */
-    SchedActions sactions(new_tmpl.get());
-
-    if ( sactions.parse(error, false) == -1 )
     {
         return -1;
     }
@@ -2622,7 +3062,7 @@ int VirtualMachine::replace_template(
     if (user_obj_template)
     {
         if (keep_restricted &&
-            new_tmpl->check_restricted(ra, user_obj_template.get()))
+            new_tmpl->check_restricted(ra, user_obj_template.get(), false))
         {
             error = "Tried to change restricted attribute: " + ra;
 
@@ -2639,7 +3079,7 @@ int VirtualMachine::replace_template(
     auto old_user_tmpl = move(user_obj_template);
     user_obj_template  = move(new_tmpl);
 
-    if (post_update_template(error) == -1)
+    if (post_update_template(error, old_user_tmpl.get()) == -1)
     {
         user_obj_template = move(old_user_tmpl);
 
@@ -2660,14 +3100,8 @@ int VirtualMachine::append_template(
         string&         error)
 {
     auto new_tmpl =
-        make_unique<VirtualMachineTemplate>(false,'=',"USER_TEMPLATE");
+            make_unique<VirtualMachineTemplate>(false, '=', "USER_TEMPLATE");
     string rname;
-
-    if ( new_tmpl == 0 )
-    {
-        error = "Cannot allocate a new template";
-        return -1;
-    }
 
     if ( new_tmpl->parse_str_or_xml(tmpl_str, error) != 0 )
     {
@@ -2675,46 +3109,22 @@ int VirtualMachine::append_template(
     }
 
     /* ---------------------------------------------------------------------- */
-    /*  Parse attributes in USER_TEMPLATE:                                    */
-    /*  - SCHED_ACTION                                                        */
+    /* Append new_tmpl to the current user_template                           */
     /* ---------------------------------------------------------------------- */
-    SchedActions sactions(new_tmpl.get());
+    // Create a copy of actual user template
+    auto old_user_tmpl = make_unique<VirtualMachineTemplate>(*user_obj_template);
 
-    if ( sactions.parse(error, false) == -1 )
+    if (keep_restricted &&
+        new_tmpl->check_restricted(rname, user_obj_template.get(), true))
     {
+        error ="User Template includes a restricted attribute " + rname;
+
         return -1;
     }
 
-    /* ---------------------------------------------------------------------- */
-    /* Append new_tmpl to the current user_template                           */
-    /* ---------------------------------------------------------------------- */
-    auto old_user_tmpl = make_unique<VirtualMachineTemplate>(*user_obj_template);
+    user_obj_template->merge(new_tmpl.get());
 
-    if (user_obj_template != 0)
-    {
-        if (keep_restricted &&
-            new_tmpl->check_restricted(rname, user_obj_template.get()))
-        {
-            error ="User Template includes a restricted attribute " + rname;
-
-            return -1;
-        }
-
-        user_obj_template->merge(new_tmpl.get());
-    }
-    else
-    {
-        if (keep_restricted && new_tmpl->check_restricted(rname))
-        {
-            error ="User Template includes a restricted attribute " + rname;
-
-            return -1;
-        }
-
-        user_obj_template = move(new_tmpl);
-    }
-
-    if (post_update_template(error) == -1)
+    if (post_update_template(error, old_user_tmpl.get()) == -1)
     {
         user_obj_template = move(old_user_tmpl);
 
@@ -2737,16 +3147,26 @@ void VirtualMachine::set_template_error_message(const string& message)
 /* -------------------------------------------------------------------------- */
 
 void VirtualMachine::set_template_error_message(const string& name,
-                                               const string& message)
+                                                const string& message)
 {
-    SingleAttribute * attr;
+    user_obj_template->erase(name);
+
+    if (message.empty())
+    {
+        return;
+    }
+
     ostringstream     error_value;
 
-    error_value << one_util::log_time() << ": " << message;
+    error_value << one_util::log_time() << ": " << message.substr(0, MAX_ERROR_MSG_LENGTH);
 
-    attr = new SingleAttribute(name, error_value.str());
+    if (message.length() >= MAX_ERROR_MSG_LENGTH)
+    {
+        error_value << "... see more details in VM log";
+    }
 
-    user_obj_template->erase(name);
+    auto attr = new SingleAttribute(name, error_value.str());
+
     user_obj_template->set(attr);
 }
 
@@ -2761,37 +3181,11 @@ void VirtualMachine::clear_template_error_message()
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-void VirtualMachine::get_public_clouds(const string& pname, set<string> &clouds) const
-{
-    vector<VectorAttribute *>                 attrs;
-
-    user_obj_template->get(pname, attrs);
-
-    if ( !attrs.empty() && pname == "EC2" )
-    {
-        clouds.insert("ec2");
-    }
-
-    for (auto vattr : attrs)
-    {
-        string type = vattr->vector_value("TYPE");
-
-        if (!type.empty())
-        {
-            clouds.insert(type);
-        }
-    }
-}
-
-/* -------------------------------------------------------------------------- */
-/* -------------------------------------------------------------------------- */
-
-
 /**
  * Replaces the values of a vector value, preserving the existing ones
  */
 static void replace_vector_values(Template *old_tmpl, Template *new_tmpl,
-        const char * name)
+                                  const char * name, bool append)
 {
     string value;
 
@@ -2800,7 +3194,10 @@ static void replace_vector_values(Template *old_tmpl, Template *new_tmpl,
 
     if ( new_attr == 0 )
     {
-        old_tmpl->erase(name);
+        if ( !append )
+        {
+            old_tmpl->erase(name);
+        }
     }
     else if ( old_attr == 0 )
     {
@@ -2814,7 +3211,10 @@ static void replace_vector_values(Template *old_tmpl, Template *new_tmpl,
         {
             if ( new_attr->vector_value(vname, value) == -1 )
             {
-                old_attr->remove(vname);
+                if ( !append )
+                {
+                    old_attr->remove(vname);
+                }
             }
             else
             {
@@ -2822,13 +3222,16 @@ static void replace_vector_values(Template *old_tmpl, Template *new_tmpl,
             }
         }
     }
-};
+}
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int VirtualMachine::updateconf(VirtualMachineTemplate* tmpl, string &err)
+int VirtualMachine::updateconf(VirtualMachineTemplate* tmpl, string &err,
+                               bool append)
 {
+    bool context_changed = false;
+
     switch (state)
     {
         case PENDING:
@@ -2885,6 +3288,17 @@ int VirtualMachine::updateconf(VirtualMachineTemplate* tmpl, string &err)
     }
 
     // -------------------------------------------------------------------------
+    // Graphics cannot be detached from a running domain. Keep its port reserved
+    // until the VM has been powered off and the section can be removed safely.
+    // -------------------------------------------------------------------------
+    if (!append && state == ACTIVE && obj_template->get("GRAPHICS") != nullptr &&
+        tmpl->get("GRAPHICS") == nullptr)
+    {
+        err = "Power off or undeploy the VM before removing GRAPHICS";
+        return -1;
+    }
+
+    // -------------------------------------------------------------------------
     // Validates RAW data section
     // -------------------------------------------------------------------------
     if (Nebula::instance().get_vmm()->validate_raw(tmpl, err) != 0)
@@ -2892,31 +3306,71 @@ int VirtualMachine::updateconf(VirtualMachineTemplate* tmpl, string &err)
         return -1;
     }
 
+    if ( parse_features(tmpl, err) != 0 )
+    {
+        return -1;
+    }
+
+    VirtualMachineTemplate cpu_template;
+    const VectorAttribute * current_cpu = obj_template->get("CPU_MODEL");
+    const VectorAttribute * new_cpu = tmpl->get("CPU_MODEL");
+
+    if (current_cpu != nullptr || new_cpu != nullptr)
+    {
+        if (current_cpu != nullptr)
+        {
+            cpu_template.set(current_cpu->clone());
+        }
+
+        replace_vector_values(&cpu_template, tmpl, "CPU_MODEL", append);
+
+        if (VirtualMachineTemplate::validate_cpu_features(
+                cpu_template.get("CPU_MODEL"), err) != 0)
+        {
+            return -1;
+        }
+    }
+
     // -------------------------------------------------------------------------
-    // Update OS, FEATURES, INPUT, GRAPHICS, RAW, CPU_MODEL
+    // Update OS, FEATURES, INPUT, GRAPHICS, VIDEO, RAW, CPU_MODEL
     // -------------------------------------------------------------------------
-    replace_vector_values(obj_template.get(), tmpl, "OS");
+    replace_vector_values(obj_template.get(), tmpl, "OS", append);
 
     if ( set_boot_order(obj_template.get(), err) != 0 )
     {
         return -1;
     }
 
-    replace_vector_values(obj_template.get(), tmpl, "FEATURES");
+    replace_vector_values(obj_template.get(), tmpl, "FEATURES", append);
 
-    replace_vector_values(obj_template.get(), tmpl, "INPUT");
+    replace_vector_values(obj_template.get(), tmpl, "INPUT", append);
 
-    replace_vector_values(obj_template.get(), tmpl, "GRAPHICS");
+    replace_vector_values(obj_template.get(), tmpl, "GRAPHICS", append);
 
-    replace_vector_values(obj_template.get(), tmpl, "RAW");
+    replace_vector_values(obj_template.get(), tmpl, "VIDEO", append);
 
-    replace_vector_values(obj_template.get(), tmpl, "CPU_MODEL");
+    replace_vector_values(obj_template.get(), tmpl, "RAW", append);
+
+    if (current_cpu != nullptr || new_cpu != nullptr)
+    {
+        VectorAttribute * merged_cpu = cpu_template.get("CPU_MODEL");
+
+        obj_template->erase("CPU_MODEL");
+
+        if (merged_cpu != nullptr)
+        {
+            obj_template->set(cpu_template.remove(merged_cpu));
+        }
+    }
 
     // -------------------------------------------------------------------------
     // Update CONTEXT: any value
     // -------------------------------------------------------------------------
     VectorAttribute * context_bck = obj_template->get("CONTEXT");
     VectorAttribute * context_new = tmpl->get("CONTEXT");
+
+    bool allow_eth_updates = false;
+    Nebula::instance().get_configuration_attribute("CONTEXT_ALLOW_ETH_UPDATES", allow_eth_updates);
 
     if ( context_bck == 0 && context_new != 0 )
     {
@@ -2926,11 +3380,106 @@ int VirtualMachine::updateconf(VirtualMachineTemplate* tmpl, string &err)
     }
     else if ( context_bck != 0 && context_new != 0 )
     {
-        string files_ds     = context_bck->vector_value("FILES_DS");
-        string files_ds_new = context_new->vector_value("FILES_DS");
+        bool network_context;
+
+        // In append mode an omitted NETWORK retains its current value.
+        if (append && context_new->value().count("NETWORK") == 0)
+        {
+            context_bck->vector_value("NETWORK", network_context);
+        }
+        else
+        {
+            context_new->vector_value("NETWORK", network_context);
+        }
+
+        // ETH* values are user-managed when network context is disabled.
+        allow_eth_updates = allow_eth_updates || !network_context;
 
         context_new = context_new->clone();
-        context_new->remove("FILES_DS");
+
+        // Remove equal values from the new context
+        map<string, string> equal_values;
+        map<string, string> eth_updates;
+
+        auto in = context_new->value().cbegin();
+        auto ib = context_bck->value().cbegin();
+
+        for ( ; in != context_new->value().cend() &&
+              ib != context_bck->value().cend() ; )
+        {
+            if (in->first < ib->first)
+            {
+                if (std::regex_match(in->first, regex("ETH\\d+_\\w+")))
+                {
+                    if (allow_eth_updates)
+                    {
+                        eth_updates.insert(make_pair(in->first, in->second));
+                    }
+                    else
+                    {
+                        // Do not allow add new attribute with name ETHx_y
+                        err = "Unable to add " + in->first +
+                              ", update NIC to update network context";
+
+                        return -1;
+                    }
+                }
+
+                context_changed = true;
+                ++in;
+            }
+            else if (ib->first < in->first)
+            {
+                context_changed = context_changed || !append;
+                ++ib;
+            }
+            else
+            {
+                if (one_util::trim(in->second) == one_util::trim(ib->second))
+                {
+                    equal_values.insert(make_pair(in->first, in->second));
+                }
+                else
+                {
+                    if (std::regex_match(in->first, regex("ETH\\d+_\\w+")))
+                    {
+                        if (allow_eth_updates)
+                        {
+                            eth_updates.insert(make_pair(in->first, in->second));
+                        }
+                        else
+                        {
+                            // Do not allow update attribute with name ETHx_y
+                            err = "Unable to update " + in->first +
+                                  ", update NIC to update network context";
+
+                            return -1;
+                        }
+                    }
+
+                    context_changed = true;
+                }
+
+                ++in;
+                ++ib;
+            }
+        }
+
+        if ( in != context_new->value().cend() )
+        {
+            context_changed = true;
+        }
+
+        for (const auto& attr : equal_values)
+        {
+            if (!append && attr.first == "NETWORK")
+            {
+                // Regenerate NETWORK context in replace mode
+                continue;
+            }
+
+            context_new->remove(attr.first);
+        }
 
         context_new->replace("TARGET",  context_bck->vector_value("TARGET"));
         context_new->replace("DISK_ID", context_bck->vector_value("DISK_ID"));
@@ -2948,24 +3497,109 @@ int VirtualMachine::updateconf(VirtualMachineTemplate* tmpl, string &err)
 
         context_new = obj_template->get("CONTEXT");
 
-        if ( !files_ds.empty() && !files_ds_new.empty())
+        // Manual overrides of ETH* attributes
+        for (const auto& eth_update : eth_updates)
         {
-            context_new->replace("FILES_DS", files_ds);
+            context_new->replace(eth_update.first, eth_update.second);
         }
 
-        delete context_bck;
+        if (append)
+        {
+            obj_template->remove(context_new);
+            obj_template->set(context_bck);
+
+            context_bck->merge(context_new, true);
+
+            delete context_new;
+        }
+        else
+        {
+            for (const auto& attr : equal_values)
+            {
+                context_new->replace(attr.first, attr.second);
+            }
+
+            delete context_bck;
+        }
     }
 
     // -------------------------------------------------------------------------
-    // Parse graphics attribute
+    // Parse graphics & video attribute
     // -------------------------------------------------------------------------
     if ( parse_graphics(err, obj_template.get()) != 0 )
     {
-        NebulaLog::log("ONE",Log::ERROR, err);
+        NebulaLog::log("ONE", Log::ERROR, err);
         return -1;
     }
 
-    return 0;
+    if ( parse_video(err, obj_template.get()) != 0 )
+    {
+        NebulaLog::log("ONE", Log::ERROR, err);
+        return -1;
+    }
+
+    // -------------------------------------------------------------------------
+    // Parse backup configuration. Uses current value of BACKUP_VOLATILE attribute.
+    // -------------------------------------------------------------------------
+    VectorAttribute * backup_conf = tmpl->get("BACKUP_CONFIG");
+
+    if ( backup_conf != nullptr )
+    {
+        bool do_volatile = _backups.do_volatile();
+
+        if (backup_conf->vector_value("BACKUP_VOLATILE", do_volatile) != 0 && !append)
+        {
+            do_volatile = false;
+        }
+
+        string smode        = backup_conf->vector_value("MODE");
+        Backups::Mode bmode = Backups::str_to_mode(smode);
+
+        vector<int> disk_ids;
+
+        backup_disk_ids(do_volatile, disk_ids);
+
+        if ( _backups.parse(tmpl, append, disk_ids, err) != 0 )
+        {
+            NebulaLog::log("ONE", Log::ERROR, err);
+            return -1;
+        }
+
+        bool increment = disks.backup_increment(do_volatile, disk_ids) &&
+                         !has_snapshots();
+
+        if (!smode.empty() && !increment && bmode == Backups::INCREMENT)
+        {
+            err = "VM cannot use backup increment mode";
+
+            if (has_snapshots())
+            {
+                err += ", it has snapshots.";
+            }
+            else
+            {
+                err += ", it has disks snapshots or disks are not qcow2.";
+            }
+
+            NebulaLog::log("ONE", Log::ERROR, err);
+            return -1;
+        }
+
+        if ( _backups.validate(increment, err) != 0 )
+        {
+            NebulaLog::log("ONE", Log::ERROR, err);
+            return -1;
+        }
+    }
+
+    encrypt();
+
+    if ( context_changed )
+    {
+        return 0;
+    }
+
+    return 1;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2974,55 +3608,47 @@ int VirtualMachine::updateconf(VirtualMachineTemplate* tmpl, string &err)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+int VirtualMachine::validate_interactive_backup(string& error)
+{
+    vector<int> disk_ids;
+
+    backup_disk_ids(disk_ids);
+
+    for (int disk_id : disk_ids)
+    {
+        auto disk = disks.get_disk(disk_id);
+
+        if (disk != nullptr && !disk->support_interactive())
+        {
+            error = "Disk does not support interactive backup: "
+                    + to_string(disk_id);
+
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
 int VirtualMachine::get_disk_images(string& error_str)
 {
-    vector<Attribute *> adisks;
-    vector<Attribute *> acontext_disks;
+    vector<VectorAttribute *> adisks;
+    vector<VectorAttribute *> acontext_disks;
 
-    int num_context = user_obj_template->remove("CONTEXT", acontext_disks);
-    int num_disks   = user_obj_template->remove("DISK", adisks);
+    user_obj_template->remove("CONTEXT", acontext_disks);
+    user_obj_template->remove("DISK", adisks);
 
-    for (auto it = acontext_disks.begin(); it != acontext_disks.end(); )
-    {
-        if ( (*it)->type() != Attribute::VECTOR )
-        {
-            delete *it;
-            num_context--;
-            it = acontext_disks.erase(it);
-        }
-        else
-        {
-            obj_template->set(*it);
-            ++it;
-        }
-    }
-
-    for (auto it = adisks.begin(); it != adisks.end(); )
-    {
-        if ( (*it)->type() != Attribute::VECTOR )
-        {
-            delete *it;
-            num_disks--;
-            it = adisks.erase(it);
-        }
-        else
-        {
-            obj_template->set(*it);
-            ++it;
-        }
-    }
-
-    if ( num_disks > 20 )
-    {
-        error_str = "Exceeded the maximum number of disks (20)";
-        return -1;
-    }
+    obj_template->set(acontext_disks);
+    obj_template->set(adisks);
 
     VectorAttribute * context = 0;
 
-    if ( num_context > 0 )
+    if ( !acontext_disks.empty() )
     {
-        context = static_cast<VectorAttribute * >(acontext_disks[0]);
+        context = acontext_disks[0];
     }
 
     // -------------------------------------------------------------------------
@@ -3037,22 +3663,24 @@ int VirtualMachine::get_disk_images(string& error_str)
         obj_template->add("TM_MAD_SYSTEM", tm_mad_sys);
     }
 
-    return disks.get_images(oid, uid, tm_mad_sys, adisks, context, error_str);
+    bool is_q35 = test_machine_type({"q35", "virt"});
+
+    return disks.get_images(oid, uid, tm_mad_sys, adisks, context, is_q35, error_str);
 }
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
 void VirtualMachine::release_disk_images(vector<Template *>& quotas,
-        bool set_state)
+                                         bool set_state)
 {
     bool image_error;
 
     if ( set_state )
     {
         image_error = (state == ACTIVE && lcm_state != EPILOG) &&
-                       state != PENDING && state != HOLD &&
-                       state != CLONING && state != CLONING_FAILURE;
+                      state != PENDING && state != HOLD &&
+                      state != CLONING && state != CLONING_FAILURE;
     }
     else
     {
@@ -3088,7 +3716,10 @@ int VirtualMachine::set_up_attach_disk(VirtualMachineTemplate * tmpl, string& er
 
     obj_template->get("TM_MAD_SYSTEM", tm_mad_sys);
 
-    new_disk = disks.set_up_attach(oid, uid, get_cid(), new_vdisk, tm_mad_sys, context, err);
+    bool is_q35 = test_machine_type({"q35", "virt"});
+
+    new_disk = disks.set_up_attach(oid, uid, get_cid(), new_vdisk, tm_mad_sys,
+                                   is_q35, context, err);
 
     if ( new_disk == 0 )
     {
@@ -3197,7 +3828,7 @@ int VirtualMachine::clear_saveas_state()
 /* -------------------------------------------------------------------------- */
 
 int VirtualMachine::get_auto_network_leases(VirtualMachineTemplate * tmpl,
-        string& estr)
+                                            string& estr)
 {
     vector<VectorAttribute *> vnics;
 
@@ -3210,22 +3841,27 @@ int VirtualMachine::get_auto_network_leases(VirtualMachineTemplate * tmpl,
 
     for (auto vattr : vnics)
     {
-        std::string net_mode;
-
         vattr->vector_value("NIC_ID", nic_id);
 
         VirtualMachineNic * nic = get_nic(nic_id);
 
-        net_mode = nic->vector_value("NETWORK_MODE");
-        one_util::toupper(net_mode);
-
-        string network_id = nic->vector_value("NETWORK_ID");
-
-        if (nic == 0 || net_mode != "AUTO" || !network_id.empty())
+        if (!nic)
         {
             std::ostringstream oss;
 
-            oss << "NIC_ID "<< nic_id << " not found or not AUTO";
+            oss << "NIC_ID " << nic_id << " not found";
+            estr = oss.str();
+
+            return -1;
+        }
+
+        string network_id = nic->vector_value("NETWORK_ID");
+
+        if (!nic->is_auto() || !network_id.empty())
+        {
+            std::ostringstream oss;
+
+            oss << "NIC_ID " << nic_id << " not AUTO";
             estr = oss.str();
 
             return -1;
@@ -3239,8 +3875,6 @@ int VirtualMachine::get_auto_network_leases(VirtualMachineTemplate * tmpl,
     /* ---------------------------------------------------------------------- */
     vector<VectorAttribute*> sgs;
 
-    vector<Attribute *> anics;
-
     VectorAttribute * nic_default = obj_template->get("NIC_DEFAULT");
 
     if (nics.get_auto_network_leases(oid, uid, nic_default, sgs, estr) == -1)
@@ -3249,6 +3883,8 @@ int VirtualMachine::get_auto_network_leases(VirtualMachineTemplate * tmpl,
     }
 
     obj_template->set(sgs);
+
+    update_mirrors();
 
     /* ---------------------------------------------------------------------- */
     /* Generate the CONTEXT for NICs in auto mode                             */
@@ -3276,41 +3912,16 @@ int VirtualMachine::get_network_leases(string& estr)
     /*   * NIC_ALIAS                                                          */
     /*   * PCI + TYPE = NIC                                                   */
     /* ---------------------------------------------------------------------- */
-    vector<Attribute *> anics;
-    vector<Attribute *> alias;
+    vector<VectorAttribute *> anics;
+    vector<VectorAttribute *> alias;
 
     user_obj_template->remove("NIC", anics);
-
-    for (auto it = anics.begin(); it != anics.end(); )
-    {
-        if ( (*it)->type() != Attribute::VECTOR )
-        {
-            delete *it;
-            it = anics.erase(it);
-        }
-        else
-        {
-            obj_template->set(*it);
-            ++it;
-        }
-    }
-
     user_obj_template->remove("NIC_ALIAS", alias);
 
-    for (auto it = alias.begin(); it != alias.end(); )
-    {
-        if ( (*it)->type() != Attribute::VECTOR )
-        {
-            delete *it;
-            it = alias.erase(it);
-        }
-        else
-        {
-            obj_template->set(*it);
-            anics.push_back(*it);
-            ++it;
-        }
-    }
+    obj_template->set(anics);
+    obj_template->set(alias);
+
+    anics.insert(anics.end(), alias.begin(), alias.end());
 
     vector<VectorAttribute *> pcis;
 
@@ -3342,6 +3953,8 @@ int VirtualMachine::get_network_leases(string& estr)
 
     obj_template->set(sgs);
 
+    update_mirrors();
+
     return 0;
 }
 
@@ -3350,23 +3963,117 @@ int VirtualMachine::get_network_leases(string& estr)
 
 int VirtualMachine::set_up_attach_nic(VirtualMachineTemplate * tmpl, string& err)
 {
+    bool is_pci = false;
+
     // -------------------------------------------------------------------------
     // Get the new NIC attribute from the template
     // -------------------------------------------------------------------------
     VectorAttribute * new_nic = tmpl->get("NIC");
 
-    if ( new_nic == 0 )
+    if (new_nic == nullptr)
     {
         new_nic = tmpl->get("NIC_ALIAS");
 
-        if ( new_nic == 0 )
+        if (new_nic == nullptr)
         {
-            err = "Wrong format or missing NIC/NIC_ALIAS attribute";
-            return -1;
+            new_nic = tmpl->get("PCI");
+
+            if ( new_nic != nullptr && new_nic->vector_value("TYPE") != "NIC" )
+            {
+                new_nic = nullptr;
+            }
+
+            is_pci = true;
         }
     }
 
-    new_nic = new_nic->clone();
+    if ( new_nic == nullptr )
+    {
+        err = "Wrong format or missing NIC/NIC_ALIAS/PCI attribute";
+        return -1;
+    }
+
+    // -------------------------------------------------------------------------
+    // Setup PCI attribute
+    // -------------------------------------------------------------------------
+    std::unique_ptr<VectorAttribute> _new_nic(new_nic->clone());
+
+    if ( is_pci )
+    {
+        string root = _new_nic->vector_value("ROOT");
+
+        if (!root.empty())
+        {
+            one_util::tolower(root);
+
+            if ( root != "shared" && root != "dedicated")
+            {
+                err = "Unknown PCI root mode, has to be SHARED or DEDICATED";
+                return -1;
+            }
+            else if ( root == "dedicated" &&
+                        get_lcm_state() != VirtualMachine::HOTPLUG_NIC_POWEROFF )
+            {
+                err = "Dedicated PCI devices cannot be hotplug";
+                return -1;
+            }
+
+            _new_nic->replace("ROOT", root);
+        }
+
+        std::vector<const VectorAttribute*> pcis;
+        vector<VectorAttribute *> nodes;
+
+        std::map<unsigned int, std::set<unsigned int>> palloc;
+
+        int max_pci_id = -1;
+
+        obj_template->get("PCI", pcis);
+
+        for (const auto& pci: pcis)
+        {
+            int pci_id;
+            unsigned int numa_node;
+
+            pci->vector_value("PCI_ID", pci_id, -1);
+
+            if (pci_id > max_pci_id)
+            {
+                max_pci_id = pci_id;
+            }
+
+            if (pci->vector_value("NUMA_NODE", numa_node) != -1)
+            {
+                unsigned int index;
+
+                if ( pci->vector_value("VM_BUS_INDEX", index) != -1 )
+                {
+                    root = pci->vector_value("ROOT");
+
+                    if (!root.empty() && root == "dedicated") //Common allocation set for dedicated devices
+                    {
+                        numa_node = std::numeric_limits<unsigned int>::max();
+                    }
+
+                    std::set<unsigned int>& ports = palloc[numa_node];
+                    ports.insert(index);
+                }
+            }
+        }
+
+        _new_nic->replace("PCI_ID", max_pci_id + 1);
+
+        obj_template->get("NUMA_NODE", nodes);
+
+        if (HostSharePCI::set_pci_address(_new_nic.get(),
+                                          palloc,
+                                          test_machine_type({"q35","virt"}),
+                                          nodes) == -1)
+        {
+            err = "Cannot assign PCI bus address to device";
+            return -1;
+        }
+    }
 
     // -------------------------------------------------------------------------
     // Setup nic for attachment
@@ -3375,12 +4082,11 @@ int VirtualMachine::set_up_attach_nic(VirtualMachineTemplate * tmpl, string& err
 
     VectorAttribute * nic_default = obj_template->get("NIC_DEFAULT");
 
-    int rc = nics.set_up_attach_nic(oid, uid, get_cid(), new_nic, nic_default,
-                sgs, err);
+    int rc = nics.set_up_attach_nic(oid, uid, get_cid(), _new_nic.get(),
+                                    nic_default, sgs, err);
 
     if ( rc != 0 )
     {
-        delete new_nic;
         return -1;
     }
 
@@ -3389,12 +4095,14 @@ int VirtualMachine::set_up_attach_nic(VirtualMachineTemplate * tmpl, string& err
     // -------------------------------------------------------------------------
     set_vm_info();
 
-    obj_template->set(new_nic);
+    obj_template->set(_new_nic.release());
 
     for (auto vattr : sgs)
     {
         obj_template->set(vattr);
     }
+
+    update_mirrors();
 
     return 0;
 }
@@ -3422,7 +4130,7 @@ int VirtualMachine::set_detach_nic(int nic_id)
         std::ostringstream oss;
 
         if ( nic->vector_value("ALIAS_ID", alias_id) != 0 ||
-                nic->vector_value("PARENT_ID", parent_id) != 0 )
+             nic->vector_value("PARENT_ID", parent_id) != 0 )
         {
             return -1;
         }
@@ -3479,44 +4187,176 @@ void VirtualMachine::delete_attach_alias(VirtualMachineNic *nic)
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
+
+int VirtualMachine::attach_pci(VectorAttribute * vpci, string& err)
+{
+    std::vector<const VectorAttribute*> pcis;
+
+    std::map<unsigned int, std::set<unsigned int>> palloc;
+
+    int max_pci_id = -1;
+
+    obj_template->get("PCI", pcis);
+
+    for (const auto& pci: pcis)
+    {
+        int pci_id;
+
+        unsigned int numa_node;
+
+        pci->vector_value("PCI_ID", pci_id, -1);
+
+        if (pci_id > max_pci_id)
+        {
+            max_pci_id = pci_id;
+        }
+
+        if (pci->vector_value("NUMA_NODE", numa_node) != -1)
+        {
+            unsigned int index;
+
+            if ( pci->vector_value("VM_BUS_INDEX", index) != -1 )
+            {
+                string root = pci->vector_value("ROOT");
+
+                //Common allocation set for dedicated devices
+                if (!root.empty() && root == "dedicated")
+                {
+                    numa_node = std::numeric_limits<unsigned int>::max();
+                }
+
+                std::set<unsigned int>& ports = palloc[numa_node];
+                ports.insert(index);
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Setup PCI attribute & Context (VM running at host and PCI is allocated)
+    // -------------------------------------------------------------------------
+    std::unique_ptr<VectorAttribute> _new_pci(vpci->clone());
+
+    string root = _new_pci->vector_value("ROOT");
+
+    if (!root.empty())
+    {
+        one_util::tolower(root);
+
+        if ( root != "shared" && root != "dedicated")
+        {
+            err = "Unknown PCI root mode, has to be SHARED or DEDICATED";
+            return -1;
+        }
+        else if ( root == "dedicated" &&
+                    get_lcm_state() != VirtualMachine::HOTPLUG_NIC_POWEROFF )
+        {
+            err = "Dedicated PCI devices cannot be hotplug";
+            return -1;
+        }
+
+        _new_pci->replace("ROOT", root);
+    }
+
+    _new_pci->replace("PCI_ID", max_pci_id + 1);
+
+    add_pci_context(_new_pci.get());
+
+    vector<VectorAttribute *> nodes;
+
+    obj_template->get("NUMA_NODE", nodes);
+
+    if (HostSharePCI::set_pci_address(_new_pci.get(),
+                                      palloc,
+                                      test_machine_type({"q35","virt"}),
+                                      nodes) == -1)
+    {
+        err = "Cannot assign PCI bus address to device";
+        return -1;
+    }
+
+    // -------------------------------------------------------------------------
+    // Add new nic to template
+    // -------------------------------------------------------------------------
+    obj_template->set(_new_pci.release());
+
+    return max_pci_id + 1;
+}
+
+// -----------------------------------------------------------------------------
+
+bool VirtualMachine::has_pci_switch(const VectorAttribute* attaching) const
+{
+    vector<const VectorAttribute *> pci;
+
+    get_template_attribute("PCI", pci);
+
+    if (attaching)
+    {
+        pci.push_back(attaching);
+    }
+
+    return HostSharePCI::has_switch(pci);
+}
+
+// -----------------------------------------------------------------------------
+
+VectorAttribute * VirtualMachine::get_pci(int pci_id)
+{
+    std::vector<VectorAttribute*> pcis;
+
+    obj_template->get("PCI", pcis);
+
+    for (auto& pci: pcis)
+    {
+        int id;
+
+        pci->vector_value("PCI_ID", id, -1);
+
+        if (pci_id == id)
+        {
+            return pci;
+        }
+    }
+
+    return nullptr;
+}
+
+// -----------------------------------------------------------------------------
+
+void VirtualMachine::detach_pci(VectorAttribute * pci)
+{
+    // -------------------------------------------------------------------------
+    // Remove from Template & Context
+    // -------------------------------------------------------------------------
+    clear_pci_context(pci);
+
+    obj_template->remove(pci);
+
+    delete pci;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
 /* VirtualMachine VMGroup interface                                           */
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
 int VirtualMachine::get_vmgroup(string& error)
 {
-    vector<Attribute  *> vmgroups;
-
-    bool found = false;
-    VectorAttribute * thegroup = 0;
+    vector<unique_ptr<VectorAttribute>> vmgroups;
 
     user_obj_template->remove("VMGROUP", vmgroups);
 
-    for (auto it = vmgroups.begin(); it != vmgroups.end(); )
-    {
-        if ( (*it)->type() != Attribute::VECTOR || found )
-        {
-            delete *it;
-            it = vmgroups.erase(it);
-        }
-        else
-        {
-            thegroup = dynamic_cast<VectorAttribute *>(*it);
-            found    = true;
-
-            ++it;
-        }
-    }
-
-    if ( thegroup == 0 )
+    if (vmgroups.empty())
     {
         return 0;
     }
 
-    VMGroupPool * vmgrouppool = Nebula::instance().get_vmgrouppool();
-    int rc;
+    VectorAttribute * thegroup = vmgroups.begin()->release();
 
-    rc = vmgrouppool->vmgroup_attribute(thegroup, get_uid(), get_oid(), error);
+    VMGroupPool * vmgrouppool = Nebula::instance().get_vmgrouppool();
+
+    int rc = vmgrouppool->vmgroup_attribute(thegroup, get_uid(), get_oid(), error);
 
     if ( rc != 0 )
     {
@@ -3547,14 +4387,25 @@ void VirtualMachine::release_vmgroup()
     vmgrouppool->del_vm(thegroup, get_oid());
 }
 
-/* ------------------------------------------------------------------------ */
-/* ------------------------------------------------------------------------ */
+/* -------------------------------------------------------------------------- */
 
-int VirtualMachine::parse_sched_action(string& error_str)
+int VirtualMachine::vmgroup_id()
 {
-    SchedActions sactions(user_obj_template.get());
+    int vmg_id;
 
-    return sactions.parse(error_str, false);
+    VectorAttribute * thegroup = obj_template->get("VMGROUP");
+
+    if ( thegroup == nullptr )
+    {
+        return -1;
+    }
+
+    if ( thegroup->vector_value("VMGROUP_ID", vmg_id) == 0 )
+    {
+        return vmg_id;
+    }
+
+    return -1;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -3608,7 +4459,7 @@ int VirtualMachine::check_shareable_disks(const string& vmm_mad, string& error)
         if (shareable)
         {
             error = "VM has shareable disk, but vmm driver: '"
-                + vmm_mad + "' doesn't support shareable disks";
+                    + vmm_mad + "' doesn't support shareable disks";
 
             return -1;
         }
@@ -3644,35 +4495,102 @@ void VirtualMachine::decrypt()
 /* ------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------ */
 
-void VirtualMachine::get_quota_template(VirtualMachineTemplate& quota_tmpl,
-        bool only_running)
+bool VirtualMachine::is_running_quota() const
 {
-    std::string memory, cpu;
+    return (state == VirtualMachine::PENDING) ||
+           (state == VirtualMachine::CLONING) ||
+           (state == VirtualMachine::CLONING_FAILURE) ||
+           (state == VirtualMachine::HOLD) ||
+           ((state == VirtualMachine::ACTIVE &&
+             (lcm_state != VirtualMachine::HOTPLUG_SAVEAS_POWEROFF &&
+              lcm_state != VirtualMachine::HOTPLUG_SAVEAS_SUSPENDED &&
+              lcm_state != VirtualMachine::DISK_SNAPSHOT_POWEROFF &&
+              lcm_state != VirtualMachine::DISK_SNAPSHOT_REVERT_POWEROFF &&
+              lcm_state != VirtualMachine::DISK_SNAPSHOT_DELETE_POWEROFF &&
+              lcm_state != VirtualMachine::DISK_SNAPSHOT_SUSPENDED &&
+              lcm_state != VirtualMachine::DISK_SNAPSHOT_DELETE_SUSPENDED &&
+              lcm_state != VirtualMachine::DISK_RESIZE_POWEROFF &&
+              lcm_state != VirtualMachine::DISK_RESIZE_UNDEPLOYED &&
+              lcm_state != VirtualMachine::HOTPLUG_NIC_POWEROFF &&
+              lcm_state != VirtualMachine::HOTPLUG_SAVEAS_UNDEPLOYED &&
+              lcm_state != VirtualMachine::HOTPLUG_SAVEAS_STOPPED &&
+              lcm_state != VirtualMachine::HOTPLUG_PROLOG_POWEROFF &&
+              lcm_state != VirtualMachine::HOTPLUG_EPILOG_POWEROFF )));
+}
 
-    get_template_attribute("MEMORY", memory);
-    get_template_attribute("CPU", cpu);
+/* ------------------------------------------------------------------------ */
+/* ------------------------------------------------------------------------ */
 
-    if ((state == VirtualMachine::ACTIVE) ||
-        (state == VirtualMachine::PENDING) ||
-        (state == VirtualMachine::CLONING) ||
-        (state == VirtualMachine::CLONING_FAILURE) ||
-        (state == VirtualMachine::HOLD) )
+void VirtualMachine::get_quota_template(VirtualMachineTemplate& quota_tmpl,
+                                        bool basic_quota, bool running_quota)
+{
+    if (hasHistory())
     {
-        quota_tmpl.add("RUNNING_MEMORY", memory);
-        quota_tmpl.add("RUNNING_CPU", cpu);
-        quota_tmpl.add("RUNNING_VMS", 1);
+        quota_tmpl.replace("CLUSTER_ID", get_cid());
+    }
 
-        if (only_running)
+    vector<VectorAttribute *> array_pci;
+    int pci = 0, pci_nic = 0;
+
+    obj_template->get("PCI", array_pci);
+
+    for (auto pci_dev : array_pci)
+    {
+        if (pci_dev->vector_value("TYPE") == "NIC")
         {
-            quota_tmpl.add("MEMORY", 0);
-            quota_tmpl.add("CPU", 0);
-            quota_tmpl.add("VMS", 0);
+            ++pci_nic;
         }
         else
         {
-            quota_tmpl.add("MEMORY", memory);
-            quota_tmpl.add("CPU", cpu);
-            quota_tmpl.add("VMS", 1);
+            ++pci;
+        }
+    }
+
+    if (basic_quota)
+    {
+        quota_tmpl.replace("VMS", 1);
+
+        for (const string& metric : QuotaVirtualMachine::generic_metrics())
+        {
+            string value;
+
+            // Use value from user template, if it's not already added from template
+            if (user_obj_template->get(metric, value))
+            {
+                quota_tmpl.replace(metric, value);
+            }
+        }
+
+        quota_tmpl.merge(obj_template.get());
+
+        quota_tmpl.replace("PCI_DEV", pci);
+        quota_tmpl.replace("PCI_NIC", pci_nic);
+    }
+
+    if (running_quota)
+    {
+        string memory, cpu;
+
+        get_template_attribute("MEMORY", memory);
+        get_template_attribute("CPU", cpu);
+
+        quota_tmpl.add("RUNNING_MEMORY", memory);
+        quota_tmpl.add("RUNNING_CPU", cpu);
+        quota_tmpl.add("RUNNING_VMS", 1);
+        quota_tmpl.add("RUNNING_PCI_DEV", pci);
+        quota_tmpl.add("RUNNING_PCI_NIC", pci_nic);
+
+        for (const string& metric : QuotaVirtualMachine::generic_metrics())
+        {
+            string value;
+            if (obj_template->get(metric, value))
+            {
+                quota_tmpl.add("RUNNING_" + metric, value);
+            }
+            else if (user_obj_template->get(metric, value))
+            {
+                quota_tmpl.add("RUNNING_" + metric, value);
+            }
         }
     }
 }
@@ -3680,8 +4598,40 @@ void VirtualMachine::get_quota_template(VirtualMachineTemplate& quota_tmpl,
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+void VirtualMachine::release_vnc_port()
+{
+    if (!hasHistory())
+    {
+        return;
+    }
+
+    ClusterPool * cpool = Nebula::instance().get_clpool();
+
+    VectorAttribute * graphics = get_template_attribute("GRAPHICS");
+
+    unsigned int port;
+
+    if (graphics == nullptr ||
+        graphics->vector_value("PORT", port) != 0)
+    {
+        return;
+    }
+
+    cpool->release_vnc_port(get_cid(), port);
+
+    graphics->remove("PORT");
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
 void VirtualMachine::release_previous_vnc_port()
 {
+    if (!hasPreviousHistory())
+    {
+        return;
+    }
+
     ClusterPool * cpool = Nebula::instance().get_clpool();
 
     VectorAttribute * graphics = get_template_attribute("GRAPHICS");
@@ -3689,7 +4639,7 @@ void VirtualMachine::release_previous_vnc_port()
     unsigned int previous_port;
 
     if (graphics == nullptr ||
-            graphics->vector_value("PREVIOUS_PORT", previous_port) != 0)
+        graphics->vector_value("PREVIOUS_PORT", previous_port) != 0)
     {
         return;
     }
@@ -3711,7 +4661,7 @@ void VirtualMachine::rollback_previous_vnc_port()
     unsigned int port;
 
     if (graphics == nullptr ||
-            graphics->vector_value("PREVIOUS_PORT", previous_port) != 0)
+        graphics->vector_value("PREVIOUS_PORT", previous_port) != 0)
     {
         return;
     }
@@ -3725,4 +4675,3 @@ void VirtualMachine::rollback_previous_vnc_port()
 
     graphics->remove("PREVIOUS_PORT");
 };
-

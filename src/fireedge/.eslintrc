@@ -1,35 +1,11 @@
 {
-  "env": {
-    "browser": true,
-    "es2021": true,
-    "node": true
-  },
-  "extends": [
-    "plugin:react/recommended",
-    "standard"
-  ],
-  "parserOptions": {
-    "ecmaFeatures": {
-        "jsx": true
-    },
-    "ecmaVersion": 12,
-    "sourceType": "module"
-  },
-  "plugins": ["react"],
-  "rules": {
-    "import/no-extraneous-dependencies": [
-      "error",
-      {
-        "devDependencies": [
-          "*.js"
-        ]
-      }
-    ],
-    "default-case": 0
-  },
+  "extends": ["opennebula"],
   "settings": {
-    "react" : {
-      "version": "detect"
+    "jsdoc": {
+      "mode": "permissive",
+      "tagNamePreference": {
+        "return": "returns"
+      }
     },
     "import/resolver": {
       "alias": {

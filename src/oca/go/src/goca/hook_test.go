@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -17,30 +17,30 @@
 package goca
 
 import (
+	"fmt"
 	"testing"
-	"time"
 
 	hk "github.com/OpenNebula/one/src/oca/go/src/goca/schemas/hook"
 	"github.com/OpenNebula/one/src/oca/go/src/goca/schemas/hook/keys"
+	"github.com/OpenNebula/one/src/oca/go/src/goca/schemas/shared"
+	"github.com/OpenNebula/one/src/oca/go/src/goca/parameters"
 )
 
-var call = "one.zone.raftstatus"
-
-// Helper to create a Hook Network
+// Helper to create a Hook
 func createHook(t *testing.T) (*hk.Hook, int) {
 
 	tpl := hk.NewTemplate()
 	tpl.Add(keys.Name, "hook-goca")
 	tpl.Add(keys.Type, "api")
 	tpl.Add(keys.Command, "/usr/bin/ls -l")
-	tpl.AddPair("CALL", call)
+	tpl.AddPair("CALL", "one.zone.raftstatus")
 
 	id, err := testCtrl.Hooks().Create(tpl.String())
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Get Hook Network by ID
+	// Get Hook by ID
 	hook, err := testCtrl.Hook(id).Info(false)
 	if err != nil {
 		t.Error(err)
@@ -81,15 +81,22 @@ func TestHook(t *testing.T) {
 	// Check execution records
 	currentExecs := len(hook.Log.ExecutionRecords)
 
-	//triger the hook
-	testCtrl.Zones().ServerRaftStatus()
+	// Trigger the hook
+	checkLogExecution := func() error {
+		testCtrl.Zones().ServerRaftStatus()
 
-	time.Sleep(2 * time.Second)
+		hook, err = hookC.Info(false)
+		if len(hook.Log.ExecutionRecords) <= currentExecs {
+			return fmt.Errorf("Hook have not been triggered")
+		}
+		return nil
+	}
 
-	hook, err = hookC.Info(false)
+	err = retryWithExponentialBackoff(checkLogExecution, 1000, 5, 2000, 3000)
+	if err != nil {
+		t.Errorf("Hook have not been triggered: %s", err)
 
-	if len(hook.Log.ExecutionRecords) <= currentExecs {
-		t.Errorf("Hook have not been triggered")
+		return
 	}
 
 	// Check retry functionality
@@ -97,19 +104,67 @@ func TestHook(t *testing.T) {
 
 	hookC.Retry(hook.Log.ExecutionRecords[0].ExecId)
 
-	time.Sleep(2 * time.Second)
+	err = retryWithExponentialBackoff(checkLogExecution, 1000, 5, 2000, 3000)
+	if err != nil {
+		t.Errorf("Hook execution has not been retried: %s", err)
+	}
+
+	// Check if any of the new executions is a retry
+	isRetry := false
+	for _, exec := range hook.Log.ExecutionRecords {
+		if exec.Retry == "yes" {
+			isRetry = true
+			break
+		}
+	}
+	if !isRetry {
+		t.Errorf("Hook execution has not been retried")
+	}
+
+	// Update
+	err = hookC.Update("CALL=one.host.allocate", parameters.Merge)
+	if err != nil {
+		t.Errorf("Hook update failed: %s", err)
+	}
 
 	hook, err = hookC.Info(false)
-
-	if len(hook.Log.ExecutionRecords) <= currentExecs {
-		t.Errorf("Hook execution have not been retried")
+	call, _ := hook.Template.GetStr("CALL")
+	if call != "one.host.allocate" {
+		t.Errorf("Hook update failed")
 	}
 
-	if hook.Log.ExecutionRecords[len(hook.Log.ExecutionRecords)-1].Retry != "yes" {
-		t.Errorf("Hook execution have not been retried")
+	// Rename
+	err = hookC.Rename("hook-host-allocate")
+	if err != nil {
+		t.Errorf("Hook rename failed: %s", err)
 	}
 
-	// Delete template
+	hook, err = hookC.Info(false)
+	if hook.Name != "hook-host-allocate" {
+		t.Errorf("Hook rename failed")
+	}
+
+	// Lock
+	err = hookC.Lock(shared.LockUse)
+	if err != nil {
+		t.Errorf("Hook lock failed: %s", err)
+	}
+
+	err = hookC.Unlock()
+	if err != nil {
+		t.Errorf("Hook unlock failed: %s", err)
+	}
+
+	// Check hook log
+	logC := testCtrl.HookLog()
+	log, err := logC.Info(-1,-1, -1, 0)
+	if err != nil {
+		t.Errorf("Hook lock failed: %s", err)
+	} else if len(log.ExecutionRecords) == 0 {
+		t.Errorf("Hook log empty")
+	}
+
+	// Delete hook
 	err = hookC.Delete()
 	if err != nil {
 		t.Error(err)

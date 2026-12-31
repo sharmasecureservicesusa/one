@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -26,9 +26,7 @@ class AuthRequest;
 class VMGroupPool : public PoolSQL
 {
 public:
-    VMGroupPool(SqlDB * db):PoolSQL(db, one_db::vm_group_table){};
-
-    ~VMGroupPool(){};
+    VMGroupPool(SqlDB * db):PoolSQL(db, one_db::vm_group_table) {};
 
     /* ---------------------------------------------------------------------- */
     /* Methods for DB management                                              */
@@ -49,9 +47,9 @@ public:
      *   @return the oid assigned to the object, -1 in case of failure
      */
     int allocate(int uid, int gid, const std::string& uname,
-        const std::string& gname, int umask,
-        std::unique_ptr<Template> vmgrp_tmpl, int * oid,
-        std::string& error_str);
+                 const std::string& gname, int umask,
+                 std::unique_ptr<Template> vmgrp_tmpl, int * oid,
+                 std::string& error_str);
 
     /**
      *  Gets an object from the pool (if needed the object is loaded from the
@@ -63,6 +61,11 @@ public:
     std::unique_ptr<VMGroup> get(int oid)
     {
         return PoolSQL::get<VMGroup>(oid);
+    }
+
+    std::unique_ptr<VMGroup> get_ro(int oid)
+    {
+        return PoolSQL::get_ro<VMGroup>(oid);
     }
 
     /**
@@ -108,10 +111,10 @@ public:
      *  @return 0 on success
      */
     int dump(std::string& oss, const std::string& where, int sid, int eid,
-        bool desc)
+             bool desc) override
     {
         return PoolSQL::dump(oss, "VM_GROUP_POOL", "body",
-            one_db::vm_group_table, where, sid, eid, desc);
+                             one_db::vm_group_table, where, sid, eid, desc);
     };
 
     /**
@@ -146,9 +149,9 @@ private:
      *  Factory method to produce objects
      *    @return a pointer to the new object
      */
-    PoolObjectSQL * create()
+    PoolObjectSQL * create() override
     {
-        return new VMGroup(-1,-1,"","",0,0);
+        return new VMGroup(-1, -1, "", "", 0, 0);
     };
 
     /**

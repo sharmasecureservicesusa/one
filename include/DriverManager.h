@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -45,7 +45,7 @@ public:
      *  for all installed drivers. Must be called after load_drivers method.
      */
     void register_action(typename D::message_t::msg_enum t,
-        std::function<void(std::unique_ptr<typename D::message_t>)> a);
+                         std::function<void(std::unique_ptr<typename D::message_t>)> a);
 
     /**
      *  Start all drivers
@@ -91,6 +91,12 @@ protected:
 
     static Log::MessageType log_type(char type);
 
+    /**
+     *  Callback called when the driver is reconnected. Override this function
+     *  to perform any actions when the driver is reconnected
+     */
+    virtual void reconnected() {};
+
 private:
     std::map<std::string, std::unique_ptr<D>> drivers;
 
@@ -110,9 +116,9 @@ private:
 template<typename D>
 int DriverManager<D>::load_driver(const VectorAttribute* mad_config)
 {
-    auto name = mad_config->vector_value("NAME");
+    const auto& name = mad_config->vector_value("NAME");
     auto exec = mad_config->vector_value("EXECUTABLE");
-    auto args = mad_config->vector_value("ARGUMENTS");
+    const auto& args = mad_config->vector_value("ARGUMENTS");
     int  threads;
 
     mad_config->vector_value("THREADS", threads, 0);
@@ -137,7 +143,7 @@ int DriverManager<D>::load_driver(const VectorAttribute* mad_config)
     }
 
     auto rc = drivers.insert(std::make_pair(name,
-                std::unique_ptr<D>(new D(exec, args, threads))));
+                                            std::unique_ptr<D>(new D(exec, args, threads))));
 
     if (rc.second)
     {
@@ -191,7 +197,7 @@ D * DriverManager<D>::get_driver(const std::string& name) const
 
 template<typename D>
 void DriverManager<D>::register_action(typename D::message_t::msg_enum t,
-    std::function<void(std::unique_ptr<typename D::message_t>)> a)
+                                       std::function<void(std::unique_ptr<typename D::message_t>)> a)
 {
     for (auto& driver : drivers)
     {
@@ -207,11 +213,14 @@ int DriverManager<D>::start(std::string& error)
 {
     for (auto& driver : drivers)
     {
+        driver.second->set_reconnect_callback(std::bind(&DriverManager<D>::reconnected, this));
+
         auto rc = driver.second->start(error);
+
         if (rc != 0)
         {
             NebulaLog::error("DrM", "Unable to start driver '" + driver.first
-                + "': " + error);
+                             + "': " + error);
             return rc;
         }
     }
@@ -229,7 +238,8 @@ void DriverManager<D>::stop(int secs)
     for (auto& driver : drivers)
     {
         int _secs = secs;
-        threads.push_back(std::thread([_secs, &driver] () {
+        threads.push_back(std::thread([_secs, &driver] ()
+        {
             driver.second->stop(_secs);
         }));
     }
@@ -300,7 +310,7 @@ void DriverManager<D>::add_request(SyncRequest *ar)
 
     ar->id = request_id++;
 
-    sync_requests.insert(sync_requests.end(),std::make_pair(ar->id,ar));
+    sync_requests.insert(sync_requests.end(), std::make_pair(ar->id, ar));
 }
 
 /* -------------------------------------------------------------------------- */

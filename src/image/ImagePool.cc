@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -35,7 +35,6 @@ using namespace std;
 /* -------------------------------------------------------------------------- */
 string ImagePool::_default_type;
 string ImagePool::_default_dev_prefix;
-string ImagePool::_default_cdrom_dev_prefix;
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
@@ -44,17 +43,14 @@ ImagePool::ImagePool(
         SqlDB *                          db,
         const string&                    __default_type,
         const string&                    __default_dev_prefix,
-        const string&                    __default_cdrom_dev_prefix,
-        vector<const SingleAttribute *>& restricted_attrs,
-        vector<const SingleAttribute *>& encrypted_attrs,
+        const vector<const SingleAttribute *>& restricted_attrs,
+        const vector<const SingleAttribute *>& encrypted_attrs,
         const vector<const SingleAttribute *>& _inherit_attrs)
     : PoolSQL(db, one_db::image_table)
 {
     // Init static defaults
     _default_type       = __default_type;
     _default_dev_prefix = __default_dev_prefix;
-
-    _default_cdrom_dev_prefix = __default_cdrom_dev_prefix;
 
     // Init inherit attributes
     for (auto sattr : _inherit_attrs)
@@ -98,80 +94,95 @@ int ImagePool::allocate (
         int *                    oid,
         string&                  error_str)
 {
-    Nebula&         nd     = Nebula::instance();
-    ImageManager *  imagem = nd.get_imagem();
-
-    Image *         img;
-    string          name;
-    string          type;
-    string          driver;
-    ostringstream   oss;
-
-    int db_oid;
-    int rc;
-
-    img = new Image(uid, gid, uname, gname, umask, move(img_template));
+    Image img {uid, gid, uname, gname, umask, move(img_template)};
 
     // -------------------------------------------------------------------------
     // Check name & duplicates
     // -------------------------------------------------------------------------
-    img->get_template_attribute("NAME", name);
+    string name;
+    img.get_template_attribute("NAME", name);
+
+    *oid = -1;
 
     if ( !PoolObjectSQL::name_is_valid(name, error_str) )
     {
-        goto error_name;
+        return *oid;
     }
 
-    img->get_template_attribute("TYPE", type);
+    string type;
+    img.get_template_attribute("TYPE", type);
 
-    switch (img->str_to_type(type))
+    switch (img.str_to_type(type))
     {
         case Image::OS:
         case Image::DATABLOCK:
         case Image::CDROM:
+        case Image::FILESYSTEM:
             if ( ds_type != Datastore::IMAGE_DS  )
             {
-                goto error_types_missmatch_file;
+                error_str = "Only IMAGES of type KERNEL, RAMDISK and CONTEXT can be"
+                            " registered in a FILE_DS datastore";
+                return *oid;
             }
-        break;
+            break;
 
         case Image::KERNEL:
         case Image::RAMDISK:
         case Image::CONTEXT:
             if ( ds_type != Datastore::FILE_DS  )
             {
-                goto error_types_missmatch_image;
+                error_str = "IMAGES of type KERNEL, RAMDISK and CONTEXT cannot be registered"
+                            " in an IMAGE_DS datastore";
+                return *oid;
             }
-        break;
+            break;
+
+        case Image::BACKUP:
+            if ( ds_type != Datastore::BACKUP_DS  )
+            {
+                error_str = "IMAGES of type BACKUP can only be registered"
+                            " in an BACKUP_DS datastore";
+                return *oid;
+            }
+            break;
     }
 
-    db_oid = exist(name, uid);
+    const auto db_oid = exist(name, uid);
 
     if( db_oid != -1 )
     {
-        goto error_duplicated;
+        ostringstream oss;
+
+        oss << "NAME is already taken by IMAGE " << db_oid << ".";
+        error_str = oss.str();
+
+        return *oid;
     }
 
-    img->ds_name = ds_name;
-    img->ds_id   = ds_id;
+    img.ds_name = ds_name;
+    img.ds_id   = ds_id;
 
-    img->disk_type = disk_type;
+    img.disk_type = disk_type;
+
+    ImageManager *imagem = Nebula::instance().get_imagem();
 
     if ( cloning_id != -1 )
     {
+        ostringstream  oss;
+
         if (imagem->can_clone_image(cloning_id, oss) == -1)
         {
             error_str = oss.str();
-            goto error_clone_state;
+            return *oid;
         }
 
-        img->set_cloning_id(cloning_id);
+        img.set_cloning_id(cloning_id);
     }
 
     // ---------------------------------------------------------------------
     // Set TM_MAD to infer FSTYPE if needed
     // ---------------------------------------------------------------------
-    img->replace_template_attribute("TM_MAD", tm_mad);
+    img.replace_template_attribute("TM_MAD", tm_mad);
 
     // ---------------------------------------------------------------------
     // Insert the Object in the pool & Register the image in the repository
@@ -180,66 +191,32 @@ int ImagePool::allocate (
 
     if ( *oid != -1 )
     {
+        int rc;
+
         if (cloning_id == -1)
         {
             rc = imagem->register_image(*oid, ds_data, extra_data, error_str);
-
-            if ( rc == -1 )
-            {
-                if ( auto img = get(*oid) )
-                {
-                    string aux_str;
-
-                    drop(img.get(), aux_str);
-                }
-
-                *oid = -1;
-                return -1;
-            }
         }
         else
         {
             rc = imagem->clone_image(*oid, cloning_id, ds_data, extra_data,
-                    error_str);
-
-            if (rc == -1)
-            {
-                if ( auto img = get(*oid) )
-                {
-                    string aux_str;
-
-                    drop(img.get(), aux_str);
-                }
-
-                *oid = -1;
-                return -1;
-            }
+                                     error_str);
         }
+
+        if ( rc == -1 )
+        {
+            if ( auto image = get(*oid) )
+            {
+                string aux_str;
+
+                drop(image.get(), aux_str);
+            }
+
+            *oid = -1;
+            return -1;
+        }
+
     }
-
-    return *oid;
-
-error_types_missmatch_file:
-    error_str = "Only IMAGES of type KERNEL, RAMDISK and CONTEXT can be"
-                " registered in a FILE_DS datastore";
-    goto error_common;
-
-error_types_missmatch_image:
-    error_str = "IMAGES of type KERNEL, RAMDISK and CONTEXT cannot be registered"
-                " in an IMAGE_DS datastore";
-    goto error_common;
-
-error_duplicated:
-    oss << "NAME is already taken by IMAGE " << db_oid << ".";
-    error_str = oss.str();
-
-    goto error_common;
-
-error_name:
-error_clone_state:
-error_common:
-    delete img;
-    *oid = -1;
 
     return *oid;
 }
@@ -267,7 +244,7 @@ int ImagePool::update(PoolObjectSQL * objsql)
 
     return image->update(db);
 }
- 
+
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
@@ -311,8 +288,6 @@ int ImagePool::acquire_disk(int               vm_id,
 
         if ( uiid == -1)
         {
-            ostringstream oss;
-
             oss << "User " << uid << " does not own an image with name: "
                 << source << " . Set IMAGE_UNAME or IMAGE_UID of owner in DISK.";
             error_str =  oss.str();
@@ -343,7 +318,7 @@ int ImagePool::acquire_disk(int               vm_id,
 
         long long size;
 
-        int rc = disk->vector_value("SIZE", size);
+        rc = disk->vector_value("SIZE", size);
 
         if ( rc != 0 || size <= 0 )
         {
@@ -434,6 +409,13 @@ int ImagePool::acquire_disk(int               vm_id,
         }
     }
 
+    // Generate SERIAL if set to "auto"
+    if (disk->vector_value("SERIAL") == "auto")
+    {
+        string serial = std::to_string(vm_id) + "-" + std::to_string(disk_id);
+        disk->replace("SERIAL", serial);
+    }
+
     disk->replace("DISK_ID", disk_id);
 
     return rc;
@@ -454,8 +436,6 @@ void ImagePool::disk_attribute(
 
     string           dev_prefix;
     Image::ImageType img_type;
-
-    ostringstream oss;
 
     Nebula&         nd      = Nebula::instance();
     DatastorePool * ds_pool = nd.get_dspool();

@@ -1,5 +1,5 @@
 # Copyright 2018 www.privaz.io Valletech AB
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -14,11 +14,32 @@
 # limitations under the License.
 
 
-import dicttoxml
+import dict2xml
 import xmltodict
 from lxml.etree import tostring
 from collections import OrderedDict
-from aenum import IntEnum
+from enum import IntEnum
+
+# this is a bit hackish way to avoid escaping <,> characters
+# by dict2xml, as it would break <!CDATA[]> which is injected before
+dict2xml.Node.entities = []
+
+TEMPLATE_ALWAYS_LIST_ELEM = ['SNAPSHOT']
+
+def add_cdata(d):
+    '''
+    recursively traverse nested dict and add xml
+    CDATA element to the leaves
+    '''
+
+    if isinstance(d, list):
+        return [ add_cdata(x) for x in d ]
+
+    elif isinstance(d, dict):
+        return { k: add_cdata(v) for (k,v) in d.items()}
+
+    else:
+        return f"<![CDATA[{str(d)}]]>"
 
 
 def cast2one(param):
@@ -51,8 +72,8 @@ def cast2one(param):
             root = list(param.values())[0]
             if is_nested_dict(param):
                 # We return this dictionary as XML
-                return dicttoxml.dicttoxml(param, root=False, attr_type=False,
-                                           cdata=True).decode('utf8')
+                return dict2xml.dict2xml(add_cdata(param),
+                                        indent="", newlines=False)
             else:
                 # We return this dictionary as attribute=value vector
                 ret = u""
@@ -86,6 +107,16 @@ def none2emptystr(d):
             d[k] = ""
 
 
+def fix_dict(d, tag):
+    if tag == 'TEMPLATE' and hasattr(d['TEMPLATE'], '__iter__'):
+        tmpl = d['TEMPLATE']
+
+        # wrap single entry as a list
+        for elem in TEMPLATE_ALWAYS_LIST_ELEM:
+            if elem in tmpl and type(tmpl[elem]) != list:
+                tmpl[elem] = [ tmpl[elem] ]
+
+
 def child2dict(element):
     '''
     Creates a dictionary from the documentTree obtained from a binding Element.
@@ -94,7 +125,10 @@ def child2dict(element):
     '''
 
     xml = tostring(element)
-    ret = xmltodict.parse(xml)
+    ret = xmltodict.parse(xml, strip_whitespace=False)
+
+    # process dict, do ad-hoc fixes
+    fix_dict(ret, element.tag)
 
     # get the tag name and remove the ns attribute if present
     if "}" in element.tag:
@@ -109,6 +143,9 @@ def child2dict(element):
 
     # Replace 'None' values returned by xmltodict by ""
     none2emptystr(ret)
+
+    if not isinstance(ret[tagName], OrderedDict) and isinstance(ret[tagName], dict):
+        ret[tagName] = OrderedDict(ret[tagName])
 
     # return the contents dictionary, but save a reference
     ret[tagName]._root = ret
@@ -137,6 +174,9 @@ class TemplatedType(object):
     '''
     Mixin class for Templated bindings
     '''
-    def buildChildren(self, child_, node, nodeName_, fromsubclass_=False, gds_collector_=None):
+    def _buildAttributes(self, node, attrs, already_processed):
+        vars(self)['custom_attrs'] = dict(attrs)
+
+    def _buildChildren(self, child_, node, nodeName_, fromsubclass_=False, gds_collector_=None):
         if not build_template_node(self, nodeName_, child_):
-            super(TemplatedType, self).buildChildren(child_,node,nodeName_,fromsubclass_,gds_collector_)
+            super(TemplatedType, self)._buildChildren(child_,node,nodeName_,fromsubclass_,gds_collector_)

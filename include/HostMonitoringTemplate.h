@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -18,6 +18,8 @@
 
 #include "Template.h"
 
+class ObjectXML;
+
 /**
  *  CapacityMonitoring stores host monitoring values like
  *  - FREE_CPU
@@ -33,10 +35,6 @@ public:
     {}
 
     int from_template(const Template &tmpl);
-
-    // todo if needed add attribute getters and setters:
-    // uint64_t used_cpu() const
-    // void set_used_cpu(uint64_t used_cpu)
 };
 
 /**
@@ -54,6 +52,44 @@ public:
     {}
 
     int from_template(const Template &tmpl);
+};
+
+class NUMAMonitoringNode : public Template
+{
+public:
+    NUMAMonitoringNode()
+        : Template(false, '=', "NUMA_NODE")
+    {}
+};
+
+/**
+ *  NUMA stores hugepages and memory monitoring
+ *  <NUMA_NODE>
+ *      <ID>
+ *      <HUGEPAGE>
+ *          <SIZE>
+ *          <FREE>
+ *      <MEMORY>
+ *          <FREE>
+ *          <USED>
+ */
+class NUMAMonitoring
+{
+public:
+    NUMAMonitoring() = default;
+
+    std::string to_xml() const;
+
+    int from_xml(ObjectXML& xml, const std::string& xpath_prefix);
+
+    int from_template(const Template &tmpl);
+
+private:
+    void set_huge_page(int node_id, unsigned long size, unsigned long fr);
+
+    void set_memory(int node_id, unsigned long used, unsigned long fr);
+
+    std::map<int, NUMAMonitoringNode> nodes;
 };
 
 /**
@@ -89,6 +125,7 @@ private:
 
     CapacityMonitoring capacity;
     SystemMonitoring system;
+    NUMAMonitoring numa;
 };
 
 #endif // HOST_MONITORING_TEMPLATE_H_

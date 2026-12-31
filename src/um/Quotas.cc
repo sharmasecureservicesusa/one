@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -107,7 +107,6 @@ int Quotas::from_xml(ObjectXML * object_xml)
     }
 
     object_xml->free_nodes(content);
-    content.clear();
 
     object_xml->get_nodes(net_xpath, content);
 
@@ -117,7 +116,6 @@ int Quotas::from_xml(ObjectXML * object_xml)
     }
 
     object_xml->free_nodes(content);
-    content.clear();
 
     object_xml->get_nodes(vm_xpath, content);
 
@@ -127,7 +125,6 @@ int Quotas::from_xml(ObjectXML * object_xml)
     }
 
     object_xml->free_nodes(content);
-    content.clear();
 
     object_xml->get_nodes(img_xpath, content);
 
@@ -144,36 +141,66 @@ int Quotas::from_xml(ObjectXML * object_xml)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+void Quotas::vm_add(int uid, int gid, Template * tmpl)
+{
+    Nebula&     nd    = Nebula::instance();
+    UserPool *  upool = nd.get_upool();
+    GroupPool * gpool = nd.get_gpool();
+
+    if ( uid != UserPool::ONEADMIN_ID )
+    {
+        if ( auto user = upool->get(uid) )
+        {
+            user->quota.vm_add(tmpl);
+
+            upool->update_quotas(user.get());
+        }
+    }
+
+    if ( gid != GroupPool::ONEADMIN_ID )
+    {
+        if ( auto group = gpool->get(gid) )
+        {
+            group->quota.vm_add(tmpl);
+
+            gpool->update_quotas(group.get());
+        }
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
 void Quotas::quota_del(QuotaType type, Template *tmpl)
 {
     switch (type)
     {
         case DATASTORE:
             datastore_quota.del(tmpl);
-        break;
+            break;
 
         case NETWORK:
             network_quota.del(tmpl);
-        break;
+            break;
 
         case IMAGE:
             image_quota.del(tmpl);
-        break;
+            break;
 
         case VM:
             vm_quota.del(tmpl);
-        break;
+            break;
 
         case VIRTUALMACHINE:
             network_quota.del(tmpl);
             vm_quota.del(tmpl);
             image_quota.del(tmpl);
-        break;
+            break;
 
         case VIRTUALROUTER:
             QuotaNetworkVirtualRouter vr_net_quota(&network_quota);
             vr_net_quota.del(tmpl);
-        break;
+            break;
     }
 }
 
@@ -181,9 +208,9 @@ void Quotas::quota_del(QuotaType type, Template *tmpl)
 /* -------------------------------------------------------------------------- */
 
 bool Quotas::quota_check(QuotaType  type,
-                        Template    *tmpl,
-                        Quotas      &default_quotas,
-                        string      &error_str)
+                         Template    *tmpl,
+                         Quotas      &default_quotas,
+                         string      &error_str)
 {
     switch (type)
     {
@@ -198,7 +225,6 @@ bool Quotas::quota_check(QuotaType  type,
 
         case VM:
             return vm_quota.check(tmpl, default_quotas, error_str);
-
         case VIRTUALMACHINE:
             if ( network_quota.check(tmpl, default_quotas, error_str) == false )
             {
@@ -284,12 +310,14 @@ void Quotas::quota_del(QuotaType type, int uid, int gid, Template * tmpl)
     }
 }
 
-void Quotas::quota_check(QuotaType type, int uid, int gid, Template * tmpl,
-        string& error)
+bool Quotas::quota_check(QuotaType type, int uid, int gid, Template * tmpl,
+                         string& error)
 {
     Nebula&     nd    = Nebula::instance();
     UserPool *  upool = nd.get_upool();
     GroupPool * gpool = nd.get_gpool();
+
+    bool user_quota_updated = false;
 
     if ( uid != UserPool::ONEADMIN_ID )
     {
@@ -300,12 +328,25 @@ void Quotas::quota_check(QuotaType type, int uid, int gid, Template * tmpl,
             if ( user->quota.quota_check(type, tmpl, defaultq, error) )
             {
                 upool->update_quotas(user.get());
+                user_quota_updated = true;
+            }
+            else
+            {
+                ostringstream oss;
+
+                oss << "User [" << uid << "] " << error;
+
+                error = oss.str();
+
+                return false;
             }
         }
     }
 
     if ( gid != GroupPool::ONEADMIN_ID )
     {
+        bool group_quota_exceeded = false;
+
         if ( auto group = gpool->get(gid) )
         {
             DefaultQuotas defaultq = nd.get_default_group_quota();
@@ -314,8 +355,34 @@ void Quotas::quota_check(QuotaType type, int uid, int gid, Template * tmpl,
             {
                 gpool->update_quotas(group.get());
             }
+            else
+            {
+                ostringstream oss;
+
+                oss << "Group [" << gid << "] " << error;
+
+                error = oss.str();
+                group_quota_exceeded = true;
+            }
+        }
+
+        if ( group_quota_exceeded )
+        {
+            if ( user_quota_updated )
+            {
+                if ( auto user = upool->get(uid) )
+                {
+                    user->quota.quota_del(type, tmpl);
+
+                    upool->update_quotas(user.get());
+                }
+            }
+
+            return false;
         }
     }
+
+    return true;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -360,4 +427,3 @@ void Quotas::ds_del_recreate(int uid, int gid, vector<Template *>& ds_quotas)
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
-

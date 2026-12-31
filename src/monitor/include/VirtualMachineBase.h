@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -45,8 +45,6 @@ public:
         init_attributes();
     }
 
-    virtual ~VirtualMachineBase() = default;
-
     /**
      * Rebuilds the object from an xml formatted string
      * @param xml_str The xml-formatted string
@@ -72,8 +70,6 @@ public:
     bool is_resched() const { return resched; }
 
     bool is_resume() const { return resume; }
-
-    bool is_public_cloud() const { return public_cloud; }
 
     bool is_active() const { return active; }
 
@@ -108,13 +104,12 @@ protected:
     bool resched;
     bool resume;
     bool active;
-    bool public_cloud;
 
     long int    memory;
     float       cpu;
     long long   system_ds_usage;
 
-    std::map<int,long long> ds_usage;
+    std::map<int, long long> ds_usage;
 
     time_t stime;
 

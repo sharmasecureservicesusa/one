@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns="http://opennebula.org/XMLSchema" elementFormDefault="qualified" targetNamespace="http://opennebula.org/XMLSchema">
+  <xs:include schemaLocation="shared.xsd"/>
   <xs:element name="HOST">
     <xs:complexType>
       <xs:sequence>
@@ -42,18 +43,61 @@
               <xs:element name="VMS_THREAD" type="xs:integer"/>
               <xs:element name="DATASTORES">
                 <xs:complexType>
-                    <xs:all>
+                    <xs:sequence>
                       <xs:element name="DISK_USAGE" type="xs:integer"/>
+                      <xs:element name="DS" minOccurs="0" maxOccurs="unbounded">
+                        <xs:complexType>
+                          <xs:sequence>
+                            <xs:element name="FREE_MB" type="xs:integer"/>
+                            <xs:element name="ID" type="xs:integer"/>
+                            <xs:element name="TOTAL_MB" type="xs:integer"/>
+                            <xs:element name="USED_MB" type="xs:integer"/>
+                            <xs:element name="REPLICA_CACHE" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                            <xs:element name="REPLICA_CACHE_SIZE" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                            <xs:element name="REPLICA_IMAGES" type="xs:integer" minOccurs="0" maxOccurs="1"/>
+                          </xs:sequence>
+                        </xs:complexType>
+                      </xs:element>
                       <xs:element name="FREE_DISK" type="xs:integer"/>
                       <xs:element name="MAX_DISK" type="xs:integer"/>
                       <xs:element name="USED_DISK" type="xs:integer"/>
-                    </xs:all>
+                    </xs:sequence>
                 </xs:complexType>
               </xs:element>
               <xs:element name="PCI_DEVICES">
                 <xs:complexType>
                   <xs:sequence>
-                    <xs:element name="PCI" type="xs:anyType" minOccurs="0" maxOccurs="unbounded"/>
+                    <xs:element name="PCI" minOccurs="0" maxOccurs="unbounded">
+                      <xs:complexType>
+                        <xs:sequence>
+                          <xs:element name="ADDRESS" type="xs:string"/>
+                          <xs:element name="BUS" type="xs:string"/>
+                          <xs:element name="CLASS" type="xs:string"/>
+                          <xs:element name="CLASS_NAME" type="xs:string"/>
+                          <xs:element name="DEVICE" type="xs:string"/>
+                          <xs:element name="DEVICE_NAME" type="xs:string"/>
+                          <xs:element name="DOMAIN" type="xs:string"/>
+                          <xs:element name="ESWITCH_MODE" type="xs:string" minOccurs="0"/>
+                          <xs:element name="FUNCTION" type="xs:string"/>
+                          <xs:element name="IFNAME" type="xs:string"/>
+                          <xs:element name="NUMA_NODE" type="xs:string"/>
+                          <xs:element name="PASSTHROUGH" type="xs:string" minOccurs="0"/>
+                          <xs:element name="PCIE_SWITCH" type="xs:string" minOccurs="0"/>
+                          <xs:element name="PF_ADDRESS" type="xs:string" minOccurs="0"/>
+                          <xs:element name="PF_IFNAME" type="xs:string" minOccurs="0"/>
+                          <xs:element name="PROFILES" type="xs:string" minOccurs="0"/>
+                          <xs:element name="SHORT_ADDRESS" type="xs:string"/>
+                          <xs:element name="SLOT" type="xs:string"/>
+                          <xs:element name="SRIOV" type="xs:string"/>
+                          <xs:element name="SRIOV_NUM" type="xs:string" minOccurs="0"/>
+                          <xs:element name="TYPE" type="xs:string"/>
+                          <xs:element name="UUID" type="xs:string" minOccurs="0"/>
+                          <xs:element name="VENDOR" type="xs:string"/>
+                          <xs:element name="VENDOR_NAME" type="xs:string"/>
+                          <xs:element name="VMID" type="xs:integer"/>
+                        </xs:sequence>
+                      </xs:complexType>
+                    </xs:element>
                   </xs:sequence>
                 </xs:complexType>
               </xs:element>
@@ -76,7 +120,6 @@
                           <xs:element name="HUGEPAGE" minOccurs="0" maxOccurs="unbounded">
                             <xs:complexType>
                               <xs:all>
-                                <xs:element name="FREE" type="xs:integer"/>
                                 <xs:element name="PAGES" type="xs:integer"/>
                                 <xs:element name="SIZE" type="xs:integer"/>
                                 <xs:element name="USAGE" type="xs:integer"/>
@@ -87,10 +130,8 @@
                             <xs:complexType>
                               <xs:all>
                                 <xs:element name="DISTANCE" type="xs:string"/>
-                                <xs:element name="FREE" type="xs:integer"/>
                                 <xs:element name="TOTAL" type="xs:integer"/>
                                 <xs:element name="USAGE" type="xs:integer"/>
-                                <xs:element name="USED" type="xs:integer"/>
                               </xs:all>
                             </xs:complexType>
                           </xs:element>
@@ -104,30 +145,8 @@
             </xs:sequence>
           </xs:complexType>
         </xs:element>
-        <xs:element name="VMS">
-              <xs:complexType>
-                <xs:sequence>
-                  <xs:element name="ID" type="xs:integer" minOccurs="0" maxOccurs="unbounded"/>
-                </xs:sequence>
-              </xs:complexType>
-        </xs:element>
-        <xs:element name="TEMPLATE">
-          <xs:complexType>
-            <xs:sequence>
-              <xs:any minOccurs="0" maxOccurs="unbounded" processContents="skip"/>
-              <xs:element name="VCENTER_CCR_REF" type="xs:string" minOccurs="0" maxOccurs="1"/>
-              <xs:element name="VCENTER_DS_REF" type="xs:string" minOccurs="0" maxOccurs="unbounded"/>
-              <xs:element name="VCENTER_HOST" type="xs:string" minOccurs="0" maxOccurs="1"/>
-              <xs:element name="VCENTER_INSTANCE_ID" type="xs:string" minOccurs="0" maxOccurs="1"/>
-              <xs:element name="VCENTER_NAME" type="xs:string" minOccurs="0" maxOccurs="1"/>
-              <xs:element name="VCENTER_PASSWORD" type="xs:string" minOccurs="0" maxOccurs="1"/>
-              <xs:element name="VCENTER_RESOURCE_POOL_INFO" minOccurs="0" maxOccurs="unbounded"/>
-              <xs:element name="VCENTER_USER" type="xs:string" minOccurs="0" maxOccurs="1"/>
-              <xs:element name="VCENTER_VERSION" type="xs:string" minOccurs="0" maxOccurs="1"/>
-              <xs:any minOccurs="0" maxOccurs="unbounded" processContents="skip"/>
-            </xs:sequence>
-          </xs:complexType>
-        </xs:element>
+        <xs:element name="VMS" type="IDS"/>
+        <xs:element name="TEMPLATE" type="xs:anyType"/>
         <xs:element name="MONITORING">
           <xs:complexType>
             <xs:sequence>
@@ -136,13 +155,21 @@
               <xs:element name="CAPACITY" minOccurs="0">
                 <xs:complexType>
                   <xs:sequence>
-                    <xs:element name="FREE_CPU" type="xs:integer"/>
+                    <xs:element name="FREE_CPU" type="xs:integer" minOccurs="0"/>
+                    <xs:element name="FREE_CPU_FORECAST" type="xs:decimal" minOccurs="0"/>
+                    <xs:element name="FREE_CPU_FORECAST_FAR" type="xs:decimal" minOccurs="0"/>
                     <!-- ^^ Percentage, Free CPU as returned by the probes   -->
-                    <xs:element name="FREE_MEMORY" type="xs:integer"/>
+                    <xs:element name="FREE_MEMORY" type="xs:integer" minOccurs="0"/>
+                    <xs:element name="FREE_MEMORY_FORECAST" type="xs:decimal" minOccurs="0"/>
+                    <xs:element name="FREE_MEMORY_FORECAST_FAR" type="xs:decimal" minOccurs="0"/>
                     <!-- ^^ KB, Free MEMORY returned by the probes   -->
-                    <xs:element name="USED_CPU" type="xs:integer"/>
+                    <xs:element name="USED_CPU" type="xs:integer" minOccurs="0"/>
+                    <xs:element name="USED_CPU_FORECAST" type="xs:decimal" minOccurs="0"/>
+                    <xs:element name="USED_CPU_FORECAST_FAR" type="xs:decimal" minOccurs="0"/>
                     <!-- ^^ Percentage of CPU used by all host processes (including VMs) over a total of # cores * 100   -->
-                    <xs:element name="USED_MEMORY" type="xs:integer"/>
+                    <xs:element name="USED_MEMORY" type="xs:integer" minOccurs="0"/>
+                    <xs:element name="USED_MEMORY_FORECAST" type="xs:decimal" minOccurs="0"/>
+                    <xs:element name="USED_MEMORY_FORECAST_FAR" type="xs:decimal" minOccurs="0"/>
                     <!-- ^^ KB, Memory used by all host processes (including VMs) over a total of MAX_MEM   -->
                   </xs:sequence>
                 </xs:complexType>
@@ -151,7 +178,36 @@
                 <xs:complexType>
                   <xs:sequence>
                     <xs:element name="NETRX" type="xs:integer" minOccurs="0"/>
+                    <xs:element name="NETRX_BW" type="xs:decimal" minOccurs="0"/>
+                    <xs:element name="NETRX_BW_FORECAST" type="xs:decimal" minOccurs="0"/>
+                    <xs:element name="NETRX_BW_FORECAST_FAR" type="xs:decimal" minOccurs="0"/>
                     <xs:element name="NETTX" type="xs:integer" minOccurs="0"/>
+                    <xs:element name="NETTX_BW" type="xs:decimal" minOccurs="0"/>
+                    <xs:element name="NETTX_BW_FORECAST" type="xs:decimal" minOccurs="0"/>
+                    <xs:element name="NETTX_BW_FORECAST_FAR" type="xs:decimal" minOccurs="0"/>
+                  </xs:sequence>
+                </xs:complexType>
+              </xs:element>
+              <xs:element name="NUMA_NODE" minOccurs="0" maxOccurs="unbounded">
+                <xs:complexType>
+                  <xs:sequence>
+                    <xs:element name="HUGEPAGE" minOccurs="0" maxOccurs="unbounded">
+                      <xs:complexType>
+                        <xs:all>
+                          <xs:element name="FREE" type="xs:integer"/>
+                          <xs:element name="SIZE" type="xs:integer"/>
+                        </xs:all>
+                      </xs:complexType>
+                    </xs:element>
+                    <xs:element name="MEMORY">
+                      <xs:complexType>
+                        <xs:all>
+                          <xs:element name="FREE" type="xs:string"/>
+                          <xs:element name="USED" type="xs:integer"/>
+                        </xs:all>
+                      </xs:complexType>
+                    </xs:element>
+                    <xs:element name="NODE_ID" type="xs:integer"/>
                   </xs:sequence>
                 </xs:complexType>
               </xs:element>

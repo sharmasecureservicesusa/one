@@ -1,0 +1,12 @@
+- title: Support
+  path: /support
+  sidebar: true
+  icon: HeadsetHelp
+  Component: Support
+- title: Create Ticket
+  path: /support/create
+  Component: CreateTicket
+- title: Ticket
+  path: /support/:id
+  listPath: /support
+  Component: Support

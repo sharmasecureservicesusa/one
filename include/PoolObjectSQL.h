@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -67,7 +67,9 @@ public:
         MARKETPLACEAPP = 0x0010000000000000LL,
         VMGROUP        = 0x0020000000000000LL,
         VNTEMPLATE     = 0x0040000000000000LL,
-        HOOK           = 0x0080000000000000LL
+        HOOK           = 0x0080000000000000LL,
+        BACKUPJOB      = 0x0100000000000000LL,
+        SCHEDULEDACTION= 0x0200000000000000LL
     };
 
     /**
@@ -75,10 +77,10 @@ public:
      */
     enum LockStates
     {
-        ST_NONE      = 0x0LL,
-        ST_USE       = 0x1LL,
-        ST_MANAGE    = 0x2LL,
-        ST_ADMIN     = 0x4LL
+        ST_NONE      = 0,
+        ST_USE       = 1,
+        ST_MANAGE    = 2,
+        ST_ADMIN     = 3
     };
 
     static const long int LockableObject;
@@ -107,6 +109,8 @@ public:
             case VMGROUP:        return "VMGROUP"; break;
             case VNTEMPLATE:     return "VNTEMPLATE"; break;
             case HOOK:           return "HOOK"; break;
+            case BACKUPJOB:      return "BACKUPJOB"; break;
+            case SCHEDULEDACTION:return "SCHEDULEDACTION"; break;
             default:             return "";
         }
     };
@@ -133,6 +137,8 @@ public:
         else if ( type == "VMGROUP" )        return VMGROUP;
         else if ( type == "VNTEMPLATE" )     return VNTEMPLATE;
         else if ( type == "HOOK" )           return HOOK;
+        else if ( type == "BACKUPJOB" )      return BACKUPJOB;
+        else if ( type == "SCHEDULEDACTION" )return SCHEDULEDACTION;
         else                                 return NONE;
     };
 
@@ -158,35 +164,35 @@ public:
                   const std::string& _uname,
                   const std::string& _gname,
                   const char *       _table)
-            :ObjectSQL(),
-             ObjectXML(),
-             oid(id),
-             obj_type(_obj_type),
-             name(_name),
-             uid(_uid),
-             gid(_gid),
-             uname(_uname),
-             gname(_gname),
-             owner_u(1),
-             owner_m(1),
-             owner_a(0),
-             group_u(0),
-             group_m(0),
-             group_a(0),
-             other_u(0),
-             other_m(0),
-             other_a(0),
-             locked(LockStates::ST_NONE),
-             lock_owner(-1),
-             lock_req_id(-1),
-             lock_time(0),
-             ro(false),
-             _mutex(nullptr),
-             table(_table)
+        :ObjectSQL(),
+         ObjectXML(),
+         oid(id),
+         obj_type(_obj_type),
+         name(_name),
+         uid(_uid),
+         gid(_gid),
+         uname(_uname),
+         gname(_gname),
+         owner_u(1),
+         owner_m(1),
+         owner_a(0),
+         group_u(0),
+         group_m(0),
+         group_a(0),
+         other_u(0),
+         other_m(0),
+         other_a(0),
+         locked(LockStates::ST_NONE),
+         lock_owner(-1),
+         lock_req_id(-1),
+         lock_time(0),
+         ro(false),
+         _mutex(nullptr),
+         table(_table)
     {
     };
 
-    virtual ~PoolObjectSQL()
+    ~PoolObjectSQL() override
     {
         if (!ro && _mutex != nullptr)
         {
@@ -353,12 +359,12 @@ public:
      *    @param name the attribute name.
      *    @return true first attribute or 0 if not found or wrong type
      */
-    const VectorAttribute * get_template_attribute(const std::string& s) const
+    const VectorAttribute * get_template_attribute(std::string_view s) const
     {
         return obj_template->get(s);
     }
 
-    VectorAttribute * get_template_attribute(const std::string& s)
+    VectorAttribute * get_template_attribute(std::string_view s)
     {
         return obj_template->get(s);
     }
@@ -369,8 +375,8 @@ public:
      *    @param values of the attribute
      *    @return the number of values
      */
-	template<typename T>
-    int get_template_attribute(const std::string& name,
+    template<typename T>
+    int get_template_attribute(std::string_view name,
                                std::vector<const T*>& values) const
     {
         return obj_template->get(name, values);
@@ -378,16 +384,16 @@ public:
 
     /**
      *  These methods gets the value of a SingleAttribute and converts it to the
-	 *  target type
+     *  target type
      *    @param name of the attribute
      *    @param value of the attribute, will be ""/0/false if not defined or
      *    not a single attribute
-	 *
+     *
      *    @return true if the attribute was found and is a valid type for the
-	 *    target value
+     *    target value
      */
-	template<typename T>
-    bool get_template_attribute(const std::string& name, T& value) const
+    template<typename T>
+    bool get_template_attribute(std::string_view name, T& value) const
     {
         return obj_template->get(name, value);
     }
@@ -396,11 +402,11 @@ public:
      *  These methods get and remove a string based attribute (single)
      *    @param name of the attribute
      *    @param value of the attribute (a string), will be ""/0/false if not
-	 *    defined or  not a single attribute, depending on the target value type
+     *    defined or  not a single attribute, depending on the target value type
      *    @return the number of attributes erased
      */
-	template<typename T>
-    int erase_template_attribute(const std::string& name, T& value)
+    template<typename T>
+    int erase_template_attribute(std::string_view name, T& value)
     {
         obj_template->get(name, value);
         return obj_template->erase(name);
@@ -413,10 +419,19 @@ public:
      *    @param value of the new attribute
      *    @return 0 on success
      */
-	template<typename T>
+    template<typename T>
     int replace_template_attribute(const std::string& name, const T& value)
     {
         return obj_template->replace(name, value);
+    }
+
+    /**
+     *  Adds a new attribute to the template, the object's mutex SHOULD be locked
+     *    @param attr pointer to the new attribute
+     */
+    void set_template_attribute(Attribute* attr)
+    {
+        obj_template->set(attr);
     }
 
     /**
@@ -426,8 +441,8 @@ public:
      *    @param values a vector containing a pointer to the attributes
      *    @return the number of attributes removed
      */
-	template<typename T>
-    int remove_template_attribute(const std::string& n, std::vector<T *>& v)
+    template<typename T>
+    int remove_template_attribute(std::string_view n, std::vector<T *>& v)
     {
         return obj_template->remove(n, v);
     }
@@ -445,7 +460,7 @@ public:
      *  Removes an attribute
      *    @param name of the attribute
      */
-    int remove_template_attribute(const std::string& name)
+    int remove_template_attribute(std::string_view name)
     {
         return obj_template->erase(name);
     }
@@ -466,7 +481,7 @@ public:
      *    @param att_name Name for the attribute
      *    @param att_val Message string
      */
-	template<typename T>
+    template<typename T>
     void add_template_attribute(const std::string& name, const T& value)
     {
         obj_template->add(name, value);
@@ -530,7 +545,10 @@ public:
      *
      * @return 0 if the lock was granted, -1 if the object is already locked
      */
-    int lock_db(const int owner, const int req_id, const int level);
+    int lock_db(const int owner,
+                const int req_id,
+                const int level,
+                const bool is_admin);
 
     /**
      * Unlocks the DB lock for external applications. The object must be locked
@@ -622,7 +640,7 @@ protected:
      *    @return -1 if not found or oid otherwise
      */
     static int select_oid(SqlDB *db, const char * _table, const std::string& _name,
-            int _uid);
+                          int _uid);
 
     /**
      *  Check if the object exists
@@ -683,7 +701,7 @@ protected:
      *   must be checked before
      *   @param new_perm the new value. If it is -1, it will be ignored
      */
-    void set_perm(int &perm, const int &new_perm)
+    static void set_perm(int &perm, const int &new_perm)
     {
         if ( new_perm != -1 )
         {
@@ -713,7 +731,7 @@ protected:
      *    @param error string describing the error if any
      *    @return 0 on success
      */
-    virtual int post_update_template(std::string& error)
+    virtual int post_update_template(std::string& error, Template *_old_tmpl)
     {
         return 0;
     };

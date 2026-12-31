@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -36,7 +36,8 @@ func createService(t *testing.T) (*sv.Service, int) {
 					{
 						Name: "master",
 						Cardinality: 1,
-						VMTemplate: vmtmpl_id,
+						Type: "vm",
+						TemplateID: vmtmpl_id,
 						MinVMs: 1,
 					},
 				},
@@ -119,7 +120,7 @@ func TestService(t *testing.T) {
 	if err != nil {
 		err = service_ctrl.Recover(true)
 		if err != nil {
-			t.Errorf(err.Error())
+			t.Errorf("%v", err)
 		}
 	}
 }

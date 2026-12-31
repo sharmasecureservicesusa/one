@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -32,11 +32,58 @@
 
 using namespace std;
 
+// Reference
+// https://learn.microsoft.com/en-us/troubleshoot/windows-server/active-directory/naming-conventions-for-computer-domain-site-ou
+static bool hostname_is_valid(const string& hostname, string& error_str)
+{
+    if (hostname.size() < 2 || hostname.size() > 63)
+    {
+        error_str = "Invalid HOSTNAME, HOSTNAME length should be greater than 1, but smaller than 64 characters";
+        return false;
+    }
+
+    const auto firstChar = hostname.front();
+    
+    if (firstChar == '-' || firstChar == '.' || firstChar == '_')
+    {
+        std::stringstream ss;    
+        ss << "Invalid HOSTNAME, first character can't be '" << firstChar << "'";
+        
+        error_str = ss.str();
+        return false;
+    }
+
+    for (const auto ch : hostname)
+    {
+        if (!std::isalnum(ch) && ch != '-' && ch != '.' && ch != '_')
+        {
+            std::stringstream ss;
+            ss << "Invalid HOSTNAME, '" << ch << "' is invalid character for a HOSTNAME";
+        
+            error_str = ss.str();
+            return false;
+        }
+    }
+
+    const auto lastChar = hostname.back();
+        
+    if (lastChar == '-' || lastChar == '.' || lastChar == '_')
+    {
+        std::stringstream ss;
+        ss << "Invalid HOSTNAME, last character can't be '" << lastChar << "'";
+            
+        error_str = ss.str();
+        return false;
+    }
+
+    return true;
+}
+
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-HostPool::HostPool(SqlDB * db, vector<const SingleAttribute *>& ea) :
-            PoolSQL(db, one_db::host_table)
+HostPool::HostPool(SqlDB * db, const vector<const SingleAttribute *>& ea) :
+    PoolSQL(db, one_db::host_table)
 {
     HostTemplate::parse_encrypted(ea);
 }
@@ -45,50 +92,54 @@ HostPool::HostPool(SqlDB * db, vector<const SingleAttribute *>& ea) :
 /* -------------------------------------------------------------------------- */
 
 int HostPool::allocate (
-    int * oid,
-    const string& hostname,
-    const string& im_mad_name,
-    const string& vmm_mad_name,
-    int           cluster_id,
-    const string& cluster_name,
-    string& error_str)
+        int * oid,
+        const string& hostname,
+        const string& im_mad_name,
+        const string& vmm_mad_name,
+        int           cluster_id,
+        const string& cluster_name,
+        string& error_str)
 {
-    Host *        host;
-    ostringstream oss;
+    *oid = -1;
 
-    int db_oid;
-
-    if ( !PoolObjectSQL::name_is_valid(hostname, error_str) )
+    if ( !hostname_is_valid(hostname, error_str) || !PoolObjectSQL::name_is_valid(hostname, error_str) )
     {
-        goto error_name;
+        return *oid;
     }
 
     if ( im_mad_name.empty() )
     {
-        goto error_im;
+        error_str = "IM_MAD_NAME cannot be empty.";
+        return *oid;
     }
 
     if ( vmm_mad_name.empty() )
     {
-        goto error_vmm;
+        error_str = "VMM_MAD_NAME cannot be empty.";
+        return *oid;
     }
 
-    db_oid = exist(hostname);
+    const auto db_oid = exist(hostname);
 
     if ( db_oid != -1 )
     {
-        goto error_duplicated;
+        ostringstream oss;
+
+        oss << "NAME is already taken by HOST " << db_oid << ".";
+        error_str = oss.str();
+
+        return *oid;
     }
 
     // Build a new Host object
 
-    host = new Host(
+    Host host{
             -1,
             hostname,
             im_mad_name,
             vmm_mad_name,
             cluster_id,
-            cluster_name);
+            cluster_name};
 
     // Insert the Object in the pool
 
@@ -96,34 +147,16 @@ int HostPool::allocate (
 
     if (*oid >= 0)
     {
-        if ( auto host = get(*oid) )
+        if ( auto host_ptr = get(*oid) )
         {
-            std::string event = HookStateHost::format_message(host.get());
+            std::string event = HookStateHost::format_message(host_ptr.get());
 
             Nebula::instance().get_hm()->trigger_send_event(event);
 
             auto *im = Nebula::instance().get_im();
-            im->update_host(host.get());
+            im->update_host(host_ptr.get());
         }
     }
-
-    return *oid;
-
-error_im:
-    error_str = "IM_MAD_NAME cannot be empty.";
-    goto error_common;
-
-error_vmm:
-    error_str = "VMM_MAD_NAME cannot be empty.";
-    goto error_common;
-
-error_duplicated:
-    oss << "NAME is already taken by HOST " << db_oid << ".";
-    error_str = oss.str();
-
-error_name:
-error_common:
-    *oid = -1;
 
     return *oid;
 }

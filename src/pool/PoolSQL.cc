@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -15,7 +15,6 @@
 /* -------------------------------------------------------------------------- */
 
 #include "PoolSQL.h"
-#include "RequestManagerPoolInfoFilter.h"
 #include "AclManager.h"
 #include "Nebula.h"
 #include "ClusterPool.h"
@@ -91,38 +90,28 @@ PoolSQL::PoolSQL(SqlDB * _db, const char * _table)
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
-
-PoolSQL::~PoolSQL()
-{
-}
-
-/* -------------------------------------------------------------------------- */
-/* -------------------------------------------------------------------------- */
 /* PoolSQL public interface                                                   */
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
-int PoolSQL::allocate(PoolObjectSQL *objsql, string& error_str)
+int PoolSQL::allocate(PoolObjectSQL &objsql, string& error_str)
 {
-    int rc;
-    int lastOID;
-
     lock_guard<mutex> lock(_mutex);
 
-    lastOID = _get_lastOID(db, table);
+    auto lastOID = _get_lastOID(db, table);
 
     if (lastOID == INT_MAX)
     {
         lastOID = -1;
     }
 
-    objsql->oid = ++lastOID;
+    objsql.oid = ++lastOID;
 
     if ( _set_lastOID(lastOID, db, table) == -1 )
     {
         return -1;
     }
 
-    rc = objsql->insert(db, error_str);
+    auto rc = objsql.insert(db, error_str);
 
     if ( rc != 0 )
     {
@@ -132,8 +121,6 @@ int PoolSQL::allocate(PoolObjectSQL *objsql, string& error_str)
     {
         rc = lastOID;
     }
-
-    delete objsql;
 
     if( rc == -1 )
     {
@@ -158,13 +145,18 @@ void PoolSQL::exist(const string& id_str, std::set<int>& id_list)
     std::vector<int> existing_items;
 
     one_util::split_unique(id_str, ',', id_list);
+
     search(existing_items, table.c_str(), "1 order by 1 ASC");
 
-    for (auto iterator = id_list.begin(); iterator != id_list.end(); ++iterator)
+    for (auto iterator = id_list.begin(); iterator != id_list.end();)
     {
         if (!std::binary_search(existing_items.begin(), existing_items.end(), *iterator))
         {
-            id_list.erase(iterator);
+            iterator = id_list.erase(iterator);
+        }
+        else
+        {
+            ++iterator;
         }
     }
 }
@@ -173,7 +165,7 @@ void PoolSQL::exist(const string& id_str, std::set<int>& id_list)
 /* -------------------------------------------------------------------------- */
 
 int PoolSQL::dump(string& oss, const string& elem_name, const string& column,
-        const char* table, const string& where, int sid, int eid, bool desc)
+                  const char* table, const string& where, int sid, int eid, bool desc)
 {
     ostringstream   cmd;
 
@@ -203,7 +195,7 @@ int PoolSQL::dump(string& oss, const string& elem_name, const string& column,
 /* -------------------------------------------------------------------------- */
 
 int PoolSQL::dump(string& oss, const string& root_elem_name,
-    ostringstream& sql_query)
+                  ostringstream& sql_query)
 {
     int rc;
 
@@ -240,9 +232,9 @@ int PoolSQL::dump(string& oss, const string& root_elem_name,
 /* -------------------------------------------------------------------------- */
 
 int PoolSQL::search(
-    vector<int>&    oids,
-    const char *    table,
-    const string&   where)
+        vector<int>&    oids,
+        const char *    table,
+        const string&   where)
 {
     ostringstream   sql;
     int             rc;
@@ -280,7 +272,7 @@ void PoolSQL::acl_filter(int                       uid,
     filter.clear();
 
     if ( uid == UserPool::ONEADMIN_ID ||
-            user_groups.count( GroupPool::ONEADMIN_ID ) == 1 )
+         user_groups.count( GroupPool::ONEADMIN_ID ) == 1 )
     {
         all = true;
         return;
@@ -334,15 +326,24 @@ void PoolSQL::usr_filter(int                uid,
 {
     ostringstream uid_filter;
 
-    if ( filter_flag == RequestManagerPoolInfoFilter::MINE )
+    if ( filter_flag == MINE )
     {
         uid_filter << "uid = " << uid;
     }
-    else if ( filter_flag == RequestManagerPoolInfoFilter::GROUP )
+    else if ( filter_flag == GROUP )
     {
         uid_filter << "gid = " << gid;
+
+        if ( !all )
+        {
+            uid_filter << " AND ( other_u = 1 OR ( uid = " << uid
+                       << " ) OR ( gid = " << gid << " AND group_u = 1 )";
+
+            uid_filter << acl_str << ")";
+        }
+
     }
-    else if ( filter_flag == RequestManagerPoolInfoFilter::MINE_GROUP )
+    else if ( filter_flag == MINE_GROUP )
     {
         uid_filter << "uid = " << uid << " OR ( (";
 
@@ -370,12 +371,12 @@ void PoolSQL::usr_filter(int                uid,
 
         uid_filter << ")";
     }
-    else if ( filter_flag == RequestManagerPoolInfoFilter::ALL )
+    else if ( filter_flag == ALL )
     {
         if (!all)
         {
             uid_filter << " uid = " << uid
-                    << " OR other_u = 1";
+                       << " OR other_u = 1";
 
             for (auto g_id : user_groups)
             {

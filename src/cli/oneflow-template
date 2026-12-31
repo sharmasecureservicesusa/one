@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -28,14 +28,9 @@ else
     GEMS_LOCATION     = ONE_LOCATION + '/share/gems'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 $LOAD_PATH << ONEFLOW_LOCATION
@@ -48,14 +43,29 @@ require 'tempfile'
 
 require 'command_parser'
 require 'opennebula/oneflow_client'
-require 'models'
 require 'cli_helper'
 require 'one_helper/oneflowtemplate_helper'
+require 'one_helper/onetemplate_helper'
 
 USER_AGENT = 'CLI'
 
 # Base Path representing the resource to be used in the requests
 RESOURCE_PATH = '/service_template'
+
+RESOURCE_DOCUMENT_TYPE = '101'
+
+def check_document_type(response)
+    if CloudClient.is_error?(response)
+        return if response.code == '500' # could be wrong document_type; skip this id
+
+        exit_with_code response.code.to_i, response.to_s
+    else
+        document_type = JSON.parse(response.body)['DOCUMENT']['TYPE']
+        if document_type == RESOURCE_DOCUMENT_TYPE
+            yield
+        end
+    end
+end
 
 CommandParser::CmdParser.new(ARGV) do
     MULTIPLE = {
@@ -68,7 +78,7 @@ CommandParser::CmdParser.new(ARGV) do
 
     RECURSIVE = {
         :name  => 'recursive',
-        :short => '-r',
+        :short => '-R',
         :large => '--recursive',
         :description => 'Clone the template recursively (templates and images)'
     }
@@ -92,6 +102,8 @@ CommandParser::CmdParser.new(ARGV) do
         :description => 'Delete associated VM templates and images when ' \
                         'deleting service template'
     }
+
+    FORMAT = [OpenNebulaHelper::JSON, OpenNebulaHelper::YAML]
 
     usage '`oneflow-template` <command> [<args>] [<options>]'
     version OpenNebulaHelper::ONE_VERSION
@@ -130,7 +142,8 @@ CommandParser::CmdParser.new(ARGV) do
         List the available Service Templates
     EOT
 
-    command :list, list_desc, :options => OpenNebulaHelper::FORMAT do
+    command :list, list_desc,
+            :options => FORMAT + CLIHelper::OPTIONS + [OpenNebulaHelper::DESCRIBE] do
         helper.list_service_template_pool(helper.client(options), options)
     end
 
@@ -158,22 +171,33 @@ CommandParser::CmdParser.new(ARGV) do
         Show detailed information of a given Service Template
     EOT
 
-    command :show,
-            show_desc,
-            :templateid,
-            :options => OpenNebulaHelper::FORMAT do
+    command :show, show_desc, :templateid, :options => FORMAT do
         helper.format_resource(helper.client(options), args[0], options)
     end
 
     ###
 
     create_desc = <<-EOT.unindent
-        Create a new Service Template
+        Create a new Service Template from a json service definition
+
+        #{OpenNebulaHelper::TEMPLATE_INPUT}
     EOT
 
-    command :create, create_desc, :file, :options => Service::JSON_FORMAT do
-        client   = helper.client(options)
-        response = client.post(RESOURCE_PATH, File.read(args[0]))
+    command :create, create_desc, [:file, nil], :options => Service::JSON_FORMAT do
+        client = helper.client(options)
+
+        if args[0]
+            template = File.read(args[0])
+        elsif !(stdin = OpenNebulaHelper.read_stdin).empty?
+            template = stdin
+        end
+
+        if !template
+            STDERR.puts 'A template must be provided'
+            exit(-1)
+        end
+
+        response = client.post(RESOURCE_PATH, template)
 
         if CloudClient.is_error?(response)
             [response.code.to_i, response.to_s]
@@ -215,7 +239,10 @@ CommandParser::CmdParser.new(ARGV) do
         body['delete_type'] = delete
 
         Service.perform_actions(args[0]) do |template_id|
-            client.delete("#{RESOURCE_PATH}/#{template_id}", body.to_json)
+            response = client.get("#{RESOURCE_PATH}/#{template_id}")
+            check_document_type response do
+                client.delete("#{RESOURCE_PATH}/#{template_id}", body.to_json)
+            end
         end
     end
 
@@ -223,41 +250,51 @@ CommandParser::CmdParser.new(ARGV) do
 
     instantiate_desc = <<-EOT.unindent
         Instantiate a Service Template
+        Optionally append modifications with a json service definition
+
+        #{OpenNebulaHelper::TEMPLATE_INPUT}
     EOT
 
-    command :instantiate,
-            instantiate_desc,
-            :templateid,
-            [:file, nil],
+    command :instantiate, instantiate_desc, :templateid, [:file, nil],
             :options => [MULTIPLE, Service::JSON_FORMAT, Service::TOP] do
         number = options[:multiple] || 1
         params = {}
         rc     = 0
+        client = helper.client(options)
 
-        number.times do
-            params['merge_template'] = nil
-            params['merge_template'] = JSON.parse(File.read(args[1])) if args[1]
+        if args[1]
+            template = File.read(args[1])
+        elsif !(stdin = OpenNebulaHelper.read_stdin).empty?
+            template = stdin
+        end
+        params['merge_template'] = JSON.parse(template) if template
 
-            unless params['merge_template']
-                service_template = OpenNebula::ServiceTemplate
-                                   .new_with_id(args[0],
-                                                OpenNebula::Client.new)
-                service_template.info
+        unless params['merge_template']
+            response = client.get("#{RESOURCE_PATH}/#{args[0]}")
 
-                body = JSON.parse(service_template['/DOCUMENT/TEMPLATE/BODY'])
-
-                params['merge_template'] = helper.custom_attrs(
-                    body['custom_attrs']
-                )
-
-                params['merge_template'] = {} unless params['merge_template']
-
-                vnets = helper.networks(body['networks'])
-                params['merge_template'].merge!(vnets) unless vnets.nil?
+            if CloudClient.is_error?(response)
+                next [response.code.to_i, response.to_s]
             end
 
-            json     = Service.build_json_action('instantiate', params)
-            client   = helper.client(options)
+            params['merge_template'] = {}
+            body = JSON.parse(response.body)['DOCUMENT']['TEMPLATE']['BODY']
+
+            # Check global user inputs
+            user_inputs = helper.user_inputs(body['user_inputs'])
+            params['merge_template'].merge!(user_inputs) unless user_inputs.nil?
+
+            # Check role level user inputs
+            user_inputs_attrs = helper.role_user_inputs(body['roles'])
+            params['merge_template'].merge!(user_inputs_attrs) unless user_inputs_attrs.nil?
+
+            # Check vnets attributes
+            vnets = helper.networks(body['networks'])
+            params['merge_template'].merge!(vnets) unless vnets.nil?
+        end
+
+        json = Service.build_json_action('instantiate', params)
+
+        number.times do
             response = client.post("#{RESOURCE_PATH}/#{args[0]}/action", json)
 
             if CloudClient.is_error?(response)
@@ -336,7 +373,7 @@ CommandParser::CmdParser.new(ARGV) do
 
         Service.perform_actions(args[0]) do |service_id|
             params = {}
-            params['octet'] = args[1]
+            params['octet'] = OpenNebulaHelper.to_octet(args[1])
 
             json = Service.build_json_action('chmod', params)
 

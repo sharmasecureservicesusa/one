@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -31,15 +31,13 @@ class VirtualMachinePool : public PoolSQL
 public:
 
     VirtualMachinePool(SqlDB * db,
-                       std::vector<const SingleAttribute *>& restricted_attrs,
-                       std::vector<const SingleAttribute *>& encrypted_attrs,
+                       const std::vector<const SingleAttribute *>& restricted_attrs,
+                       const std::vector<const SingleAttribute *>& encrypted_attrs,
                        bool                         on_hold,
                        float                        default_cpu_cost,
                        float                        default_mem_cost,
                        float                        default_disk_cost,
                        bool                         showback_only_running);
-
-    ~VirtualMachinePool(){};
 
     /**
      *  Function to allocate a new VM object
@@ -57,15 +55,15 @@ public:
      *  the template
      */
     int allocate (
-        int                      uid,
-        int                      gid,
-        const std::string&       uname,
-        const std::string&       gname,
-        int                      umask,
-        std::unique_ptr<VirtualMachineTemplate> vm_template,
-        int *                    oid,
-        std::string&             error_str,
-        bool                     on_hold = false);
+            int                      uid,
+            int                      gid,
+            const std::string&       uname,
+            const std::string&       gname,
+            int                      umask,
+            std::unique_ptr<VirtualMachineTemplate> vm_template,
+            int *                    oid,
+            std::string&             error_str,
+            bool                     on_hold = false);
 
     /**
      *  Gets an object from the pool (if needed the object is loaded from the
@@ -133,16 +131,7 @@ public:
      *
      *    @return 0 on success.
      */
-    virtual int update(PoolObjectSQL * objsql);
-
-    /**
-     *  Gets a VM ID by its deploy_id, the dedploy_id - VM id mapping is keep
-     *  in the import_table.
-     *    @param deploy_id to search the id for
-     *    @return -1 if not found or VMID
-     *
-     */
-    int get_vmid(const std::string& deploy_id);
+    int update(PoolObjectSQL * objsql) override;
 
     /**
      *  Function to get the IDs of running VMs
@@ -153,9 +142,9 @@ public:
      *   @return 0 on success
      */
     int get_running(
-        std::vector<int>&    oids,
-        int             vm_limit,
-        time_t          last_poll);
+            std::vector<int>&    oids,
+            int             vm_limit,
+            time_t          last_poll);
 
     /**
      *  Function to get the IDs of pending VMs
@@ -163,7 +152,25 @@ public:
      *   @return 0 on success
      */
     int get_pending(
-        std::vector<int>&    oids);
+            std::vector<int>&    oids);
+
+    /**
+     *  Function to get the IDs of VMs in backup state
+     *   @param oids a vector that contains the IDs
+     *   @return 0 on success
+     */
+    int get_backup(std::vector<int>& oids);
+
+    /**
+     *  Function to get the IDs of VMs deployd on specific cluster
+     *   @param user_id user ID or -1
+     *   @param group_id group ID or -1
+     *   @param cid a cluster ID
+     *   @param oids a vector that contains the IDs
+     *   @return 0 on success
+     */
+    int get_cluster_vms(int user_id, int group_id, int cid,
+                        std::vector<int>& oids);
 
     /**
      *  Gets the IDs of VMs matching the given SQL where string.
@@ -186,7 +193,7 @@ public:
      *    @return 0 on success
      */
     int insert_history(
-        VirtualMachine * vm)
+            VirtualMachine * vm)
     {
         return vm->insert_history(db);
     }
@@ -197,7 +204,7 @@ public:
      *    @return 0 on success
      */
     int update_history(
-        VirtualMachine * vm)
+            VirtualMachine * vm)
     {
         return vm->update_history(db);
     }
@@ -208,7 +215,7 @@ public:
      *    @return 0 on success
      */
     int update_previous_history(
-        VirtualMachine * vm)
+            VirtualMachine * vm)
     {
         return vm->update_previous_history(db);
     }
@@ -219,7 +226,7 @@ public:
      *    @return 0 on success
      */
     int update_search(
-        VirtualMachine * vm)
+            VirtualMachine * vm)
     {
         return vm->update_search(db);
     }
@@ -230,13 +237,7 @@ public:
      */
     static int bootstrap(SqlDB * _db)
     {
-        int rc;
-        std::ostringstream oss_import(one_db::vm_import_db_bootstrap);
-
-        rc  = VirtualMachine::bootstrap(_db);
-        rc += _db->exec_local_wr(oss_import);
-
-        return rc;
+        return VirtualMachine::bootstrap(_db);
     };
 
     /**
@@ -252,7 +253,7 @@ public:
      *  @return 0 on success
      */
     int dump(std::string& oss, const std::string& where, int sid, int eid,
-        bool desc)
+             bool desc) override
     {
         return PoolSQL::dump(oss, "VM_POOL", "short_body", one_db::vm_table, where,
                              sid, eid, desc);
@@ -272,7 +273,7 @@ public:
      */
     int dump_extended(std::string& oss, const std::string& where,
                       int sid, int eid,
-                      bool desc)
+                      bool desc) override
     {
         return PoolSQL::dump(oss, "VM_POOL", "body", one_db::vm_table, where,
                              sid, eid, desc);
@@ -368,6 +369,16 @@ public:
     VirtualMachineMonitorInfo get_monitoring(int vmid);
 
     /**
+     *  Dumps the VM history records in XML format
+     *
+     *  @param oss the output stream to dump the pool contents
+     *  @param vid the Virtual Machine ID
+     *
+     *  @return 0 on success
+     */
+    int dump_history(std::string& oss, int vid);
+
+    /**
      * Processes all the history records, and stores the monthly cost for each
      * VM
      *  @param start_month First month (+year) to process. January is 1.
@@ -383,19 +394,22 @@ public:
      *  @return 0 on success
      */
     int calculate_showback(
-                int start_month,
-                int start_year,
-                int end_month,
-                int end_year,
-                std::string &error_str);
+            int start_month,
+            int start_year,
+            int end_month,
+            int end_year,
+            std::string &error_str);
 
     /**
      * Deletes the DISK that was in the process of being attached. Releases
      * Images and updates usage quotas
      *
      * @param vm unique_ptr to VM, will be release in the method
+     * @param update_backups true to sync backup config and reset incremental
+     * chain if the detached disk was part of the effective backup disk set
      */
-    void delete_attach_disk(std::unique_ptr<VirtualMachine> vm);
+    void delete_attach_disk(std::unique_ptr<VirtualMachine> vm,
+                            bool update_backups);
 
     /**
      * Deletes the NIC that was in the process of being attached/detached
@@ -404,20 +418,14 @@ public:
      */
     void delete_attach_nic(std::unique_ptr<VirtualMachine> vm);
 
-    /**
-     * Deletes an entry in the HV-2-vmid mapping table for imported VMs
-     *   @param deploy_id of the VM
-     */
-    void drop_index(const std::string& deploy_id);
-
 private:
     /**
      *  Factory method to produce VM objects
      *    @return a pointer to the new VM
      */
-    PoolObjectSQL * create()
+    PoolObjectSQL * create() override
     {
-        return new VirtualMachine(-1,-1,-1,"","",0,0);
+        return new VirtualMachine(-1, -1, -1, "", "", 0, 0);
     };
 
     /**
@@ -440,20 +448,6 @@ private:
      * note: datastore cost is always counted in poweroff and suspended state
      */
     bool _showback_only_running;
-
-    /**
-     * Callback used to get an int in the DB it is used by VM Pool in:
-     *   - calculate_showback (min_stime)
-     *   - get_vmid (vmid)
-     */
-    int db_int_cb(void * _min_stime, int num, char **values, char **names);
-
-    /**
-     * Insert deploy_id - vmid index.
-     *   @param replace will replace and not insert
-     *   @return 0 on success
-     */
-    int insert_index(const std::string& deploy_id, int vm_id, bool replace);
 };
 
 #endif /*VIRTUAL_MACHINE_POOL_H_*/

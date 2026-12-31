@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -41,7 +41,8 @@ struct ContextVariable
     bool ar_lookup;
 };
 
-const std::vector<ContextVariable> NETWORK_CONTEXT = {
+const std::vector<ContextVariable> NETWORK_CONTEXT =
+{
     {"IP", "IP", "", false},
     {"MAC", "MAC", "", false},
     {"MASK", "NETWORK_MASK", "", true},
@@ -51,22 +52,71 @@ const std::vector<ContextVariable> NETWORK_CONTEXT = {
     {"SEARCH_DOMAIN", "SEARCH_DOMAIN", "", true},
     {"MTU", "GUEST_MTU", "", true},
     {"METRIC", "METRIC", "", true},
+    {"METHOD", "METHOD", "", true},
     {"VLAN_ID", "VLAN_ID", "", true},
     {"VROUTER_IP", "VROUTER_IP", "", false},
     {"VROUTER_MANAGEMENT", "VROUTER_MANAGEMENT", "", false},
     {"EXTERNAL", "EXTERNAL", "", false},
+    {"ROUTES", "ROUTES", "", true},
 };
 
-const std::vector<ContextVariable> NETWORK6_CONTEXT = {
+const std::vector<ContextVariable> NETWORK6_CONTEXT =
+{
     {"IP6", "IP6_GLOBAL", "IP6", false},
     {"IP6_ULA", "IP6_ULA", "", false},
-    {"GATEWAY6", "GATEWAY6", "", true},
-    {"METRIC6", "METRIC6", "", true},
-    {"CONTEXT_FORCE_IPV4", "CONTEXT_FORCE_IPV4", "", true},
+    {"IP6_GATEWAY", "GATEWAY6", "", true},
+    {"IP6_METRIC", "IP6_METRIC", "", true},
+    {"IP6_METHOD", "IP6_METHOD", "", true},
     {"IP6_PREFIX_LENGTH", "PREFIX_LENGTH", "", true},
     {"VROUTER_IP6", "VROUTER_IP6_GLOBAL", "VROUTER_IP6", false},
+    {"VROUTER_IP6_PREFIX_LENGTH", "VROUTER_IP6_PREFIX_LENGTH", "", false},
     {"EXTERNAL", "EXTERNAL", "", false},
 };
+
+struct DiskContextVariable
+{
+    std::string context_name;
+    std::string disk_name;
+};
+
+const std::vector<DiskContextVariable> DISK_CONTEXT =
+{
+    {"MOUNT_TAG", "MOUNT_TAG"},
+    {"MOUNT_POINT", "MOUNT_POINT"}
+};
+
+bool is_restricted(const string& path,
+                   const set<string>& restricted,
+                   const set<string>& safe)
+{
+    auto canonical_c = realpath(path.c_str(), nullptr);
+
+    if (canonical_c == nullptr)
+    {
+        return false;
+    }
+
+    string canonical_str(canonical_c);
+    free(canonical_c);
+
+    for (auto& s : safe)
+    {
+        if (canonical_str.find(s) == 0)
+        {
+            return false;
+        }
+    }
+
+    for (auto& r : restricted)
+    {
+        if (canonical_str.find(r) == 0)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
@@ -75,12 +125,10 @@ const std::vector<ContextVariable> NETWORK6_CONTEXT = {
 /* -------------------------------------------------------------------------- */
 
 int VirtualMachine::generate_context(string &files, int &disk_id,
-        const string& token_password)
+                                     const string& token_password)
 {
     ofstream file;
     string   files_ds, error_str;
-
-    vector<const VectorAttribute*> attrs;
 
     files = "";
     bool token;
@@ -90,8 +138,6 @@ int VirtualMachine::generate_context(string &files, int &disk_id,
         return -1;
     }
 
-    decrypt();
-
     VectorAttribute * context = obj_template->get("CONTEXT");
 
     if ( context == 0 )
@@ -100,7 +146,12 @@ int VirtualMachine::generate_context(string &files, int &disk_id,
         return 0;
     }
 
-    //Generate dynamic context attributes
+    // -------------------------------------------------------------------------
+    // Generate dynamic context attributes
+    //   - Network
+    //   - Disk FS
+    //   - PCI guest address
+    //--------------------------------------------------------------------------
     int rc = generate_network_context(context, error_str, false); //no AUTO mode
 
     if ( rc == 0 )
@@ -117,7 +168,30 @@ int VirtualMachine::generate_context(string &files, int &disk_id,
         return -1;
     }
 
-    file.open(history->context_file.c_str(),ios::out);
+    generate_disk_context(context, error_str);
+
+    vector<VectorAttribute *> vatts;
+
+    obj_template->get("PCI", vatts);
+
+    for(auto& pci : vatts)
+    {
+        ostringstream cvar;
+
+        cvar << "PCI" << pci->vector_value("PCI_ID") << "_ADDRESS";
+
+        string cval = pci->vector_value("VM_ADDRESS");
+
+        if (!cval.empty())
+        {
+            context->replace(cvar.str(), cval);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Context Files
+    //--------------------------------------------------------------------------
+    file.open(history->context_file.c_str(), ios::out);
 
     if (file.fail() == true)
     {
@@ -128,7 +202,37 @@ int VirtualMachine::generate_context(string &files, int &disk_id,
         return -1;
     }
 
+    auto& nd = Nebula::instance();
     files    = context->vector_value("FILES");
+
+    string restricted_dirs, safe_dirs;
+
+    nd.get_configuration_attribute("CONTEXT_RESTRICTED_DIRS", restricted_dirs);
+    nd.get_configuration_attribute("CONTEXT_SAFE_DIRS", safe_dirs);
+
+    set<string> restricted, safe;
+
+    one_util::split_unique(restricted_dirs, ' ', restricted);
+    one_util::split_unique(safe_dirs, ' ', safe);
+
+    set<string> files_set;
+
+    one_util::split_unique(files, ' ', files_set);
+
+    for (auto& f : files_set)
+    {
+        if (is_restricted(f, restricted, safe))
+        {
+            string error = "CONTEXT/FILES cannot use " + f
+                           + ", it's in restricted directories";
+
+            log("VM", Log::ERROR, error);
+            set_template_error_message(error);
+
+            return -1;
+        }
+    }
+
     files_ds = context->vector_value("FILES_DS");
 
     if (!files_ds.empty())
@@ -137,7 +241,7 @@ int VirtualMachine::generate_context(string &files, int &disk_id,
         files += files_ds;
     }
 
-    for (size_t i=0;i<files.length();i++)
+    for (size_t i=0; i<files.length(); i++)
     {
         if (files[i] == '\n')
         {
@@ -145,6 +249,9 @@ int VirtualMachine::generate_context(string &files, int &disk_id,
         }
     }
 
+    // -------------------------------------------------------------------------
+    // TOKEN for OneGate
+    //--------------------------------------------------------------------------
     context->vector_value("TOKEN", token);
 
     if (token)
@@ -194,7 +301,12 @@ int VirtualMachine::generate_context(string &files, int &disk_id,
         files += (" " + history->token_file);
     }
 
-    const map<string, string>& values = context->value();
+    // -------------------------------------------------------------------------
+    // Context file generation
+    // -------------------------------------------------------------------------
+    decrypt();
+
+    const auto& values = context->value();
 
     file << "# Context variables generated by OpenNebula\n";
 
@@ -206,7 +318,7 @@ int VirtualMachine::generate_context(string &files, int &disk_id,
 
         while ((pos = escape_str.find('\'', pos)) != string::npos)
         {
-            escape_str.replace(pos,1,"'\\''");
+            escape_str.replace(pos, 1, "'\\''");
             pos = pos + 4;
         }
 
@@ -216,6 +328,8 @@ int VirtualMachine::generate_context(string &files, int &disk_id,
     file.close();
 
     context->vector_value("DISK_ID", disk_id);
+
+    encrypt();
 
     return 1;
 }
@@ -242,7 +356,7 @@ int VirtualMachine::get_created_by_uid() const
 /* -------------------------------------------------------------------------- */
 
 static void parse_context_network(const std::vector<ContextVariable>& cvars,
-        VectorAttribute * context, VectorAttribute * nic)
+                                  VectorAttribute * context, VectorAttribute * nic)
 {
     string nic_id = nic->vector_value("NIC_ID");
 
@@ -289,10 +403,9 @@ static void parse_context_network(const std::vector<ContextVariable>& cvars,
 /* -------------------------------------------------------------------------- */
 
 int VirtualMachine::generate_network_context(VectorAttribute* context,
-        string& error_str, bool only_auto)
+                                             string& error_str, bool only_auto)
 {
     bool net_context;
-    string net_mode = "";
 
     bool parse_vnets = false; //VNETs needs parse, NIC context generated
 
@@ -317,7 +430,7 @@ int VirtualMachine::generate_network_context(VectorAttribute* context,
 
     if ( num_tatts == 0 )
     {
-         return 0;
+        return 0;
     }
 
     vatts.insert(vatts.end(), aatts.begin(), aatts.end());
@@ -325,9 +438,8 @@ int VirtualMachine::generate_network_context(VectorAttribute* context,
     for(int i=0; i<num_tatts; i++)
     {
         std::string net_mode = vatts[i]->vector_value("NETWORK_MODE");
-        one_util::toupper(net_mode);
 
-        if ( net_mode == "AUTO" && !only_auto )
+        if ( one_util::icasecmp(net_mode, "AUTO") && !only_auto )
         {
             continue;
         }
@@ -346,15 +458,16 @@ int VirtualMachine::generate_network_context(VectorAttribute* context,
                 clear_nic_context(nic_id);
                 continue;
             }
-            else if (get_nic(nic_id)->is_alias()) // If nic was detached and current is alias
-	    {
+            // If nic was detached and current is alias
+            else if (get_nic(nic_id)->is_alias())
+            {
                 int parent_id;
 
                 vatts[i]->vector_value("PARENT_ID", parent_id);
 
                 // If parent was detached clear alis
                 if (get_nic(parent_id)->vector_value("ATTACH") == "YES")
-		{
+                {
                     int alias_id;
 
                     vatts[i]->vector_value("ALIAS_ID", alias_id);
@@ -416,14 +529,61 @@ int VirtualMachine::generate_network_context(VectorAttribute* context,
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-static void parse_pci_context_network(const std::vector<ContextVariable>& cvars,
-        VectorAttribute * context, VectorAttribute * nic)
+
+static void parse_context_disk(const std::vector<DiskContextVariable>& cvars,
+                               VectorAttribute * _context, VectorAttribute * disk)
 {
-    string pci_id = nic->vector_value("PCI_ID");
+    const string& disk_id = disk->vector_value("DISK_ID");
+
+    if (disk_id.empty())
+    {
+        return;
+    }
 
     for (const auto& con : cvars)
     {
-		ostringstream cvar;
+        ostringstream cvar;
+        string cval;
+
+        cvar << "DISK" << disk_id << "_" << con.context_name;
+
+        cval = disk->vector_value(con.disk_name);
+
+        _context->replace(cvar.str(), cval);
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+
+void VirtualMachine::generate_disk_context(VectorAttribute* context,
+                                           string& error_str)
+{
+    vector<VectorAttribute *> _disks;
+
+    obj_template->get("DISK", _disks);
+
+    for (auto disk : _disks)
+    {
+        if ( disk->vector_value("TYPE") != "FILESYSTEM" )
+        {
+            continue;
+        }
+
+        parse_context_disk(DISK_CONTEXT, context, disk);
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+static void parse_pci_context_network(const std::vector<ContextVariable>& cvars,
+                                      VectorAttribute * context, const VectorAttribute * nic)
+{
+    const string& pci_id = nic->vector_value("PCI_ID");
+
+    for (const auto& con : cvars)
+    {
+        ostringstream cvar;
 
         cvar << "PCI" << pci_id << "_" << con.context_name;
 
@@ -436,17 +596,13 @@ static void parse_pci_context_network(const std::vector<ContextVariable>& cvars,
 
         if (!cval.empty())
         {
-			context->replace(cvar.str(), cval);
+            context->replace(cvar.str(), cval);
         }
     }
 }
 
-/**
- *  Generate the PCI related CONTEXT setions, i.e. PCI_*. This function
- *  is also adds basic network attributes for pass-through NICs
- *    @param context attribute of the VM
- *    @return true if the net context was generated.
- */
+/* -------------------------------------------------------------------------- */
+
 bool VirtualMachine::generate_pci_context(VectorAttribute * context)
 {
     bool net_context;
@@ -454,29 +610,66 @@ bool VirtualMachine::generate_pci_context(VectorAttribute * context)
 
     context->vector_value("NETWORK", net_context);
 
+    if (!net_context)
+    {
+        return false;
+    }
+
     int num_vatts = obj_template->get("PCI", vatts);
 
     for(int i=0; i<num_vatts; i++)
     {
-		if ( net_context && vatts[i]->vector_value("TYPE") == "NIC" )
-		{
-			parse_pci_context_network(NETWORK_CONTEXT, context, vatts[i]);
-			parse_pci_context_network(NETWORK6_CONTEXT, context, vatts[i]);
-		}
-
-		ostringstream cvar;
-
-		cvar << "PCI" << vatts[i]->vector_value("PCI_ID") << "_ADDRESS";
-
-		string cval = vatts[i]->vector_value("VM_ADDRESS");
-
-		if (!cval.empty())
-		{
-			context->replace(cvar.str(), cval);
-		}
+        if ( vatts[i]->vector_value("TYPE") == "NIC" )
+        {
+            parse_pci_context_network(NETWORK_CONTEXT, context, vatts[i]);
+            parse_pci_context_network(NETWORK6_CONTEXT, context, vatts[i]);
+        }
     }
 
-    return net_context;
+    return true;
+}
+
+/* -------------------------------------------------------------------------- */
+
+void VirtualMachine::clear_pci_context(VectorAttribute * pci)
+{
+    VectorAttribute * context = obj_template->get("CONTEXT");
+
+    if (context == 0)
+    {
+        return;
+    }
+
+    ostringstream att_name;
+
+    att_name << "PCI" << pci->vector_value("PCI_ID") << "_ADDRESS";
+
+    context->remove(att_name.str());
+}
+
+/* -------------------------------------------------------------------------- */
+
+void VirtualMachine::add_pci_context(VectorAttribute * pci)
+{
+    VectorAttribute * context = obj_template->get("CONTEXT");
+
+    if (context == 0)
+    {
+        return;
+    }
+
+    string addr = pci->vector_value("VM_ADDRESS");
+
+    if (addr.empty())
+    {
+        return;
+    }
+
+    ostringstream att_name;
+
+    att_name << "PCI" <<  pci->vector_value("PCI_ID") << "_ADDRESS";
+
+    context->replace(att_name.str(), addr);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -549,7 +742,7 @@ int VirtualMachine::parse_context(string& error_str, bool all_nics)
         return -1;
     }
 
-	generate_pci_context(context);
+    generate_pci_context(context);
 
     // -------------------------------------------------------------------------
     // Parse FILE_DS variables
@@ -557,7 +750,6 @@ int VirtualMachine::parse_context(string& error_str, bool all_nics)
     if (!files_ds.empty())
     {
         string files_ds_parsed;
-        string st;
 
         ostringstream oss_parsed;
 
@@ -575,7 +767,7 @@ int VirtualMachine::parse_context(string& error_str, bool all_nics)
             ImagePool * ipool = nd.get_ipool();
 
             Image::ImageType type;
-            Image::ImageState state;
+            Image::ImageState st;
 
             for ( auto iid : img_ids )
             {
@@ -585,7 +777,7 @@ int VirtualMachine::parse_context(string& error_str, bool all_nics)
                                << img->get_name() << "' ";
 
                     type  = img->get_type();
-                    state = img->get_state();
+                    st = img->get_state();
 
                     if (type != Image::CONTEXT)
                     {
@@ -594,7 +786,7 @@ int VirtualMachine::parse_context(string& error_str, bool all_nics)
                         return -1;
                     }
 
-                    if ( state != Image::READY )
+                    if ( st != Image::READY )
                     {
                         ostringstream oss;
 
@@ -610,7 +802,7 @@ int VirtualMachine::parse_context(string& error_str, bool all_nics)
             }
         }
 
-        files_ds_parsed = oss_parsed.str();
+        files_ds_parsed = one_util::trim(oss_parsed.str());
 
         if ( !files_ds_parsed.empty() )
         {
@@ -648,7 +840,7 @@ int VirtualMachine::parse_context(string& error_str, bool all_nics)
 /* -------------------------------------------------------------------------- */
 
 int VirtualMachine::parse_context_variables(VectorAttribute ** context,
-        string& error_str)
+                                            string& error_str)
 {
     int rc;
 
@@ -681,7 +873,7 @@ int VirtualMachine::parse_context_variables(VectorAttribute ** context,
 
 
 static void clear_context_network(const std::vector<ContextVariable>& cvars,
-        VectorAttribute * context, int nic_id)
+                                  VectorAttribute * context, int nic_id)
 {
     ostringstream att_name;
 
@@ -697,11 +889,24 @@ static void clear_context_network(const std::vector<ContextVariable>& cvars,
 
 /* -------------------------------------------------------------------------- */
 
+// The ETHx_* variables are only generated (and so only owned) by OpenNebula when
+// NETWORK=YES. Otherwise they are defined by the user and must not be removed.
+static bool network_context_enabled(const VectorAttribute * context)
+{
+    bool net_context;
+
+    context->vector_value("NETWORK", net_context);
+
+    return net_context;
+}
+
+/* -------------------------------------------------------------------------- */
+
 void VirtualMachine::clear_nic_context(int nicid)
 {
     VectorAttribute * context = obj_template->get("CONTEXT");
 
-    if (context == 0)
+    if (context == 0 || !network_context_enabled(context))
     {
         return;
     }
@@ -714,7 +919,7 @@ void VirtualMachine::clear_nic_context(int nicid)
 /* ------------------------------------------------------------------------ */
 
 static void clear_context_alias_network(const std::vector<ContextVariable>& cvars,
-        VectorAttribute * context, int nic_id, int alias_id)
+                                        VectorAttribute * context, int nic_id, int alias_id)
 {
     ostringstream att_name;
 
@@ -735,13 +940,36 @@ void VirtualMachine::clear_nic_alias_context(int nicid, int aliasidx)
 {
     VectorAttribute * context = obj_template->get("CONTEXT");
 
-    if (context == 0)
+    if (context == 0 || !network_context_enabled(context))
     {
         return;
     }
 
     clear_context_alias_network(NETWORK_CONTEXT, context, nicid, aliasidx);
     clear_context_alias_network(NETWORK6_CONTEXT, context, nicid, aliasidx);
+}
+
+/* -------------------------------------------------------------------------- */
+
+void VirtualMachine::clear_disk_context(int disk_id)
+{
+    VectorAttribute * context = obj_template->get("CONTEXT");
+
+    if (context == 0)
+    {
+        return;
+    }
+
+    ostringstream att_name;
+
+    for (const auto& con : DISK_CONTEXT)
+    {
+        att_name.str("");
+
+        att_name << "DISK" << disk_id << "_" << con.context_name;
+
+        context->remove(att_name.str());
+    }
 }
 
 /* ------------------------------------------------------------------------ */

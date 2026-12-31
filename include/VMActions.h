@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -27,7 +27,8 @@ class VMActions
 public:
 
     enum Action
-    {                                       //Associated XML-RPC API call
+    {
+        //Associated XML-RPC API call
         NONE_ACTION            = 0,         // "one.vm.migrate"
         MIGRATE_ACTION         = 1,         // "one.vm.migrate"
         LIVE_MIGRATE_ACTION    = 2,
@@ -77,7 +78,23 @@ public:
         ALIAS_ATTACH_ACTION      = 46,      // "one.vm.attachnic"
         ALIAS_DETACH_ACTION      = 47,      // "one.vm.detachnic"
         POFF_MIGRATE_ACTION      = 48,      // "one.vm.migrate"
-        POFF_HARD_MIGRATE_ACTION = 49       // "one.vm.migrate"
+        POFF_HARD_MIGRATE_ACTION = 49,      // "one.vm.migrate"
+        BACKUP_ACTION            = 50,      // "one.vm.backup"
+        NIC_UPDATE_ACTION        = 51,      // "one.vm.updatenic"
+        BACKUP_CANCEL_ACTION     = 52,      // "one.vm.backupcancel"
+        SCHED_ADD_ACTION         = 53,      // "one.vm.schedadd"
+        SCHED_UPDATE_ACTION      = 54,      // "one.vm.schedupdate"
+        SCHED_DELETE_ACTION      = 55,      // "one.vm.scheddelete"
+        SG_ATTACH_ACTION         = 56,      // "one.vm.attachsg"
+        SG_DETACH_ACTION         = 57,      // "one.vm.detachsg"
+        PCI_ATTACH_ACTION        = 58,      // "one.vm.attachpci"
+        PCI_DETACH_ACTION        = 59,      // "one.vm.detachpci"
+        RESTORE_ACTION           = 60,      // "one.vm.restore"
+        EXEC_ACTION              = 61,      // "one.vm.exec"
+        EXEC_RETRY_ACTION        = 62,      // "one.vm.retryexec"
+        EXEC_CANCEL_ACTION       = 63,      // "one.vm.cancelexec"
+        VMGROUP_ADD_ACTION       = 64,      // "one.vm.vmgroupadd"
+        VMGROUP_DEL_ACTION       = 65       // "one.vm.vmgroupdel"
     };
 
     static std::string action_to_str(Action action);
@@ -137,8 +154,8 @@ private:
     /**
      *  Returns action set from a string of actions seperated by commas
      */
-    int set_auth_ops(const std::string& ops_str,
-       ActionSet<Action>& ops_set, std::string& error);
+    static int set_auth_ops(const std::string& ops_str,
+                            ActionSet<Action>& ops_set, std::string& error);
 };
 
 #endif /*VMACTIONS_H*/

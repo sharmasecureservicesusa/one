@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -16,9 +16,20 @@
 
 #include "NebulaService.h"
 
+#include <sstream>
+
 using std::string;
 
 NebulaService* NebulaService::nebula_service = nullptr;
+
+string NebulaService::version()
+{
+    std::ostringstream os;
+    os << "OpenNebula " << code_version();
+    os << " (" << GITVERSION << ")";
+
+    return os.str();
+}
 
 Log::MessageType NebulaService::get_debug_level(Log::MessageType default_) const
 {
@@ -29,7 +40,7 @@ Log::MessageType NebulaService::get_debug_level(Log::MessageType default_) const
 
     if (log != 0)
     {
-        string value = log->vector_value("DEBUG_LEVEL");
+        const string& value = log->vector_value("DEBUG_LEVEL");
 
         log_level_int = std::atoi(value.c_str());
 

@@ -1,7 +1,7 @@
 #! /bin/sh
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -59,7 +59,7 @@ start()
   touch $HEM_LOCK_FILE
 
   # Start the oneflow-server daemon
-  ruby $HEM_SERVER >$HEM_LOG 2>$HEM_LOG_ERROR &
+  ruby $HEM_SERVER >>$HEM_LOG 2>>$HEM_LOG_ERROR &
 
   LASTRC=$?
   LASTPID=$!
@@ -99,7 +99,7 @@ stop()
 
   # Remove pid files
   rm -f $HEM_PID > /dev/null 2>&1
-  rm -f $HEM_LOCK_FILE &> /dev/null
+  rm -f $HEM_LOCK_FILE > /dev/null 2>&1
 
   echo "onehem-server stopped"
 }

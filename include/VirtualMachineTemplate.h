@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -28,17 +28,17 @@
 class VirtualMachineTemplate : public Template
 {
 public:
-    VirtualMachineTemplate():Template(false,'=',"TEMPLATE"){};
+    VirtualMachineTemplate():Template(false, '=', "TEMPLATE") {};
 
     VirtualMachineTemplate(
             bool _replace_mode,
             const char   _separator,
             const char * _xml_root):
-        Template(_replace_mode, _separator, _xml_root){};
+        Template(_replace_mode, _separator, _xml_root) {};
 
-    ~VirtualMachineTemplate(){};
+    VirtualMachineTemplate(const Template& vmt):Template(vmt) {};
 
-    VirtualMachineTemplate(const Template& vmt):Template(vmt){};
+    VirtualMachineTemplate(const VirtualMachineTemplate& t) = default;
 
     VirtualMachineTemplate& operator=(const VirtualMachineTemplate& t)
     {
@@ -55,40 +55,37 @@ public:
         Template::set_xml_root(_xml_root);
     };
 
-    /**
-     * Replaces the given image from the DISK attribute with a new one
-     *   @param target_id IMAGE_ID the image to be replaced
-     *   @param target_name IMAGE the image to be replaced
-     *   @param target_uname IMAGE_UNAME the image to be replaced
-     *   @param new_name of the new image
-     *   @param new_uname of the owner of the new image
-     */
-    int replace_disk_image(int target_id, const std::string&
-        target_name, const std::string& target_uname,
-        const std::string& new_name, const std::string& new_uname);
-
     // -------------------------------------------------------------------------
     // Restricted attributes interface implementation
     // -------------------------------------------------------------------------
-    virtual bool check_restricted(std::string& rs_attr, const Template* base)
+    bool check_restricted(std::string& rs_attr, const Template* base, bool append) override
     {
-        return Template::check_restricted(rs_attr, base, restricted);
+        return Template::check_restricted(rs_attr, base, restricted, append);
     }
 
-    virtual bool check_restricted(std::string& rs_attr)
+    bool check_restricted(std::string& rs_attr) override
     {
         return Template::check_restricted(rs_attr, restricted);
     }
 
-    static void parse_restricted(std::vector<const SingleAttribute *>& ra)
+    static void parse_restricted(const std::vector<const SingleAttribute *>& ra)
     {
         Template::parse_restricted(ra, restricted);
     }
 
+    /** Attributes supplied by the lease or by OpenNebula's Virtual Router. */
+    static bool is_auto_nic_attr(std::string name, bool vrouter);
+
+    /** Strip generated values before authorizing a user-supplied VM or router template. */
+    static void remove_auto_nic_attrs(Template& tmpl, bool vrouter);
+
     // -------------------------------------------------------------------------
     // UpdateConf attributes
     // -------------------------------------------------------------------------
-    static std::map<std::string,std::vector<std::string>> UPDATECONF_ATTRS;
+    static std::map<std::string, std::vector<std::string>> UPDATECONF_ATTRS;
+
+    static int validate_cpu_features(const VectorAttribute * cpu_model,
+                                     std::string& error);
 
     /**
      *  Returns a new template that contains only the attribues vaild in an
@@ -101,17 +98,17 @@ public:
     // -------------------------------------------------------------------------
     // Encrypted attributes interface implementation
     // -------------------------------------------------------------------------
-    virtual void encrypt(const std::string& one_key)
+    void encrypt(const std::string& one_key) override
     {
         Template::encrypt(one_key, encrypted);
     }
 
-    virtual void decrypt(const std::string& one_key)
+    void decrypt(const std::string& one_key) override
     {
         Template::decrypt(one_key, encrypted);
     }
 
-    static void parse_encrypted(std::vector<const SingleAttribute *>& ea)
+    static void parse_encrypted(const std::vector<const SingleAttribute *>& ea)
     {
         Template::parse_encrypted(ea, encrypted);
     }
@@ -133,6 +130,11 @@ public:
     {
         get_restricted("DISK", rs);
     }
+
+    /*
+     * Add attributes used for VM quotas
+    */
+    void update_quota_attributes();
 
 private:
     /**

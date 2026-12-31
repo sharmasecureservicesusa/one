@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -40,9 +40,8 @@ class UserPool : public PoolSQL
 public:
 
     UserPool(SqlDB * db, time_t  __session_expiration_time, bool is_slave,
-        std::vector<const SingleAttribute *>& restricted_attrs);
-
-    ~UserPool() = default;
+             const std::vector<const SingleAttribute *>& restricted_attrs,
+             const std::vector<const SingleAttribute *>& encrypted_attrs);
 
     /**
      *  Function to allocate a new User object
@@ -50,15 +49,15 @@ public:
      *    @return the oid assigned to the object or -1 in case of failure
      */
     int allocate(
-        int * oid,
-        const std::string& uname,
-        int   gid,
-        const std::string& password,
-        const std::string& auth,
-        bool  enabled,
-        const std::set<int>& gids,
-        const std::set<int>& agids,
-        std::string& error_str);
+            int * oid,
+            const std::string& uname,
+            int   gid,
+            const std::string& password,
+            const std::string& auth,
+            bool  enabled,
+            const std::set<int>& gids,
+            const std::set<int>& agids,
+            std::string& error_str);
 
     /**
      *  Drops the object's data in the data base. The object mutex SHOULD be
@@ -67,7 +66,7 @@ public:
      *    @param error_msg Error reason, if any
      *    @return 0 on success, -1 DB error
      */
-    int drop(PoolObjectSQL * objsql, std::string& error_msg);
+    int drop(PoolObjectSQL * objsql, std::string& error_msg) override;
 
     /**
      *  Gets an object from the pool (if needed the object is loaded from the
@@ -113,10 +112,10 @@ public:
      *    @param username
      *    @return a pointer to the User, 0 if the User could not be loaded
      */
-    std::unique_ptr<User> get(std::string name)
+    std::unique_ptr<User> get(const std::string& name)
     {
-        // The owner is set to -1, because it is not used in the key() method
-        auto u = PoolSQL::get<User>(name,-1);
+        // Look up the user by name alone.
+        auto u = PoolSQL::get<User>(name, -1);
 
         if (u)
         {
@@ -132,9 +131,9 @@ public:
      *    @param username
      *    @return a pointer to the User, 0 if the User could not be loaded
      */
-    std::unique_ptr<User> get_ro(std::string name)
+    std::unique_ptr<User> get_ro(const std::string& name)
     {
-        // The owner is set to -1, because it is not used in the key() method
+        // Look up the user by name alone.
         auto u = PoolSQL::get_ro<User>(name, -1);
 
         if (u)
@@ -144,6 +143,12 @@ public:
 
         return u;
     }
+
+    /**
+     *  Gets a locked user for authentication or login token management.
+     *  Prefer an exact name, then try the lowercase name for LDAP accounts.
+     */
+    std::unique_ptr<User> get_auth_user(const std::string& name);
 
     /**
      *  Function to get the token password of an user from the pool
@@ -159,7 +164,7 @@ public:
      *    @param user pointer to User
      *    @return 0 on success
      */
-    int update(PoolObjectSQL * objsql);
+    int update(PoolObjectSQL * objsql) override;
 
     /**
      * Update a particular User's Quotas
@@ -217,7 +222,7 @@ public:
      *  @return 0 on success
      */
     int dump(std::string& oss, const std::string& where,
-             int sid, int eid, bool desc);
+             int sid, int eid, bool desc) override;
 
     /**
      *  Name for the OpenNebula core authentication process
@@ -315,9 +320,9 @@ private:
      *  Factory method to produce User objects
      *    @return a pointer to the new User
      */
-    PoolObjectSQL * create()
+    PoolObjectSQL * create() override
     {
-        return new User(-1,-1,"","","",UserPool::CORE_AUTH,true);
+        return new User(-1, -1, "", "", "", UserPool::CORE_AUTH, true);
     };
 };
 

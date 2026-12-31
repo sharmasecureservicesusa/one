@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -19,6 +19,7 @@ package goca
 // Since version 5.8 of OpenNebula
 
 import (
+	"context"
 	"encoding/xml"
 	"errors"
 
@@ -45,9 +46,14 @@ func (c *Controller) VNTemplate(id int) *VNTemplateController {
 
 // ByName returns a VNTemplate id from name
 func (c *VNTemplatesController) ByName(name string) (int, error) {
+	return c.ByNameContext(context.Background(), name)
+}
+
+// ByNameContext returns a VNTemplate id from name
+func (c *VNTemplatesController) ByNameContext(ctx context.Context, name string) (int, error) {
 	var id int
 
-	vnTemplatePool, err := c.Info()
+	vnTemplatePool, err := c.InfoContext(ctx)
 	if err != nil {
 		return -1, err
 	}
@@ -73,13 +79,19 @@ func (c *VNTemplatesController) ByName(name string) (int, error) {
 // Info returns a vntemplate pool. A connection to OpenNebula is
 // performed.
 func (vc *VNTemplatesController) Info(args ...int) (*vntemplate.Pool, error) {
+	return vc.InfoContext(context.Background(), args...)
+}
+
+// InfoContext returns a vntemplate pool. A connection to OpenNebula is
+// performed.
+func (vc *VNTemplatesController) InfoContext(ctx context.Context, args ...int) (*vntemplate.Pool, error) {
 
 	fArgs, err := handleArgs(args)
 	if err != nil {
 		return nil, err
 	}
 
-	response, err := vc.c.Client.Call("one.vntemplatepool.info", fArgs...)
+	response, err := vc.c.Client.VNTemplatePoolInfo(ctx, fArgs[0], fArgs[1], fArgs[2])
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +108,12 @@ func (vc *VNTemplatesController) Info(args ...int) (*vntemplate.Pool, error) {
 
 // Info connects to OpenNebula and fetches the information of the VNTemplate
 func (vc *VNTemplateController) Info(decrypt bool) (*vntemplate.VNTemplate, error) {
-	response, err := vc.c.Client.Call("one.vntemplate.info", vc.ID, decrypt)
+	return vc.InfoContext(context.Background(), decrypt)
+}
+
+// InfoContext connects to OpenNebula and fetches the information of the VNTemplate
+func (vc *VNTemplateController) InfoContext(ctx context.Context, decrypt bool) (*vntemplate.VNTemplate, error) {
+	response, err := vc.c.Client.VNTemplateInfo(ctx, vc.ID, decrypt)
 	if err != nil {
 		return nil, err
 	}
@@ -110,8 +127,13 @@ func (vc *VNTemplateController) Info(decrypt bool) (*vntemplate.VNTemplate, erro
 }
 
 // Create allocates a new vntemplate. It returns the new vntemplate ID.
-func (vc *VNTemplateController) Create(vntemplate string) (int, error) {
-	response, err := vc.c.Client.Call("one.vntemplate.allocate", vntemplate)
+func (vc *VNTemplatesController) Create(vntemplate string) (int, error) {
+	return vc.CreateContext(context.Background(), vntemplate)
+}
+
+// CreateContext allocates a new vntemplate. It returns the new vntemplate ID.
+func (vc *VNTemplatesController) CreateContext(ctx context.Context, vntemplate string) (int, error) {
+	response, err := vc.c.Client.VNTemplateAllocate(ctx, vntemplate)
 	if err != nil {
 		return -1, err
 	}
@@ -124,40 +146,75 @@ func (vc *VNTemplateController) Create(vntemplate string) (int, error) {
 // * uType: Update type: Replace: Replace the whole template.
 //   Merge: Merge new template with the existing one.
 func (vc *VNTemplateController) Update(tpl string, uType parameters.UpdateType) error {
-	_, err := vc.c.Client.Call("one.vntemplate.update", vc.ID, tpl, uType)
+	return vc.UpdateContext(context.Background(), tpl, uType)
+}
+
+// UpdateContext adds vntemplate content.
+//   - ctx: context for cancelation
+//   - tpl: The new vntemplate contents. Syntax can be the usual attribute=value or XML.
+//   - uType: Update type: Replace: Replace the whole template.
+//     Merge: Merge new template with the existing one.
+func (vc *VNTemplateController) UpdateContext(ctx context.Context, tpl string, uType parameters.UpdateType) error {
+	_, err := vc.c.Client.VNTemplateUpdate(ctx, vc.ID, tpl, int(uType))
 	return err
 }
 
 // Chown changes the owner/group of a vntemplate. If uid or gid is -1 it will not
 // change
 func (vc *VNTemplateController) Chown(uid, gid int) error {
-	_, err := vc.c.Client.Call("one.vntemplate.chown", vc.ID, uid, gid)
+	return vc.ChownContext(context.Background(), uid, gid)
+}
+
+// ChownContext changes the owner/group of a vntemplate. If uid or gid is -1 it will not
+// change
+func (vc *VNTemplateController) ChownContext(ctx context.Context, uid, gid int) error {
+	_, err := vc.c.Client.VNTemplateChown(ctx, vc.ID, uid, gid)
 	return err
 }
 
 // Chmod changes the permissions of a vntemplate. If any perm is -1 it will not
 // change
 func (vc *VNTemplateController) Chmod(perm shared.Permissions) error {
-	args := append([]interface{}{vc.ID}, perm.ToArgs()...)
-	_, err := vc.c.Client.Call("one.vntemplate.chmod", args...)
+	return vc.ChmodContext(context.Background(), perm)
+}
+
+// ChmodContext changes the permissions of a vntemplate. If any perm is -1 it will not
+// change
+func (vc *VNTemplateController) ChmodContext(ctx context.Context, perm shared.Permissions) error {
+	_, err := vc.c.Client.VNTemplateChmod(ctx, vc.ID, perm)
 	return err
 }
 
 // Rename changes the name of vntemplate
 func (vc *VNTemplateController) Rename(newName string) error {
-	_, err := vc.c.Client.Call("one.vntemplate.rename", vc.ID, newName)
+	return vc.RenameContext(context.Background(), newName)
+}
+
+// RenameContext changes the name of vntemplate
+func (vc *VNTemplateController) RenameContext(ctx context.Context, newName string) error {
+	_, err := vc.c.Client.VNTemplateRename(ctx, vc.ID, newName)
 	return err
 }
 
 // Delete will remove the vntemplate from OpenNebula.
 func (vc *VNTemplateController) Delete() error {
-	_, err := vc.c.Client.Call("one.vntemplate.delete", vc.ID)
+	return vc.DeleteContext(context.Background())
+}
+
+// DeleteContext will remove the vntemplate from OpenNebula.
+func (vc *VNTemplateController) DeleteContext(ctx context.Context) error {
+	_, err := vc.c.Client.VNTemplateDelete(ctx, vc.ID)
 	return err
 }
 
 // Instantiate will instantiate the template
 func (vc *VNTemplateController) Instantiate(name string, extra string) (int, error) {
-	response, err := vc.c.Client.Call("one.vntemplate.instantiate", vc.ID, name, extra)
+	return vc.InstantiateContext(context.Background(), name, extra)
+}
+
+// InstantiateContext will instantiate the template
+func (vc *VNTemplateController) InstantiateContext(ctx context.Context, name string, extra string) (int, error) {
+	response, err := vc.c.Client.VNTemplateInstantiate(ctx, vc.ID, name, extra)
 
 	if err != nil {
 		return -1, err
@@ -168,18 +225,33 @@ func (vc *VNTemplateController) Instantiate(name string, extra string) (int, err
 
 // Clone an existing vntemplate.
 func (vc *VNTemplateController) Clone(name string) error {
-	_, err := vc.c.Client.Call("one.vntemplate.clone", vc.ID, name)
+	return vc.CloneContext(context.Background(), name)
+}
+
+// CloneContext an existing vntemplate.
+func (vc *VNTemplateController) CloneContext(ctx context.Context, name string) error {
+	_, err := vc.c.Client.VNTemplateClone(ctx, vc.ID, name)
 	return err
 }
 
-//Lock an existing vntemplate. See levels in locks.go.
+// Lock an existing vntemplate. See levels in locks.go.
 func (vc *VNTemplateController) Lock(level shared.LockLevel) error {
-	_, err := vc.c.Client.Call("one.vntemplate.lock", vc.ID, level)
+	return vc.LockContext(context.Background(), level)
+}
+
+// LockContext an existing vntemplate. See levels in locks.go.
+func (vc *VNTemplateController) LockContext(ctx context.Context, level shared.LockLevel) error {
+	_, err := vc.c.Client.VNTemplateLock(ctx, vc.ID, int(level), false)
 	return err
 }
 
-//Unlock an existing vntemplate
+// Unlock an existing vntemplate
 func (vc *VNTemplateController) Unlock() error {
-	_, err := vc.c.Client.Call("one.vntemplate.unlock", vc.ID)
+	return vc.UnlockContext(context.Background())
+}
+
+// UnlockContext an existing vntemplate
+func (vc *VNTemplateController) UnlockContext(ctx context.Context) error {
+	_, err := vc.c.Client.VNTemplateUnlock(ctx, vc.ID)
 	return err
 }

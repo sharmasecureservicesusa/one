@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -45,7 +45,10 @@ HostMonitorManager::HostMonitorManager(
         const std::string& driver_path,
         int                timer_period,
         int                monitor_interval_host)
-    : hpool(hp)
+    : driver_manager(make_unique<driver_manager_t>(driver_path))
+    , udp_driver(make_unique<UDPMonitorDriver>(addr, port))
+    , tcp_driver(make_unique<TCPMonitorDriver>(addr, port))
+    , hpool(hp)
     , vmpool(vmp)
     , threads(_threads)
     , timer_period(timer_period)
@@ -53,10 +56,7 @@ HostMonitorManager::HostMonitorManager(
     , is_leader(false)
 {
     oned_driver    = make_unique<OneMonitorDriver>(this);
-    udp_driver     = make_unique<UDPMonitorDriver>(addr, port);
-    tcp_driver     = make_unique<TCPMonitorDriver>(addr, port);
-    driver_manager = make_unique<driver_manager_t>(driver_path);
-};
+}
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
@@ -101,11 +101,12 @@ int HostMonitorManager::start(std::string& error)
     }
 
     //Start the timer action thread
-    thread timer_thr = thread([&, this]{
+    thread timer_thr = thread([&, this]
+    {
         unique_lock<mutex> end_lck(end_mtx);
 
         while(!end_cv.wait_for(end_lck, chrono::seconds(timer_period),
-                    [&](){return end;}))
+        [&]() {return end;}))
         {
             timer_action();
         }
@@ -159,8 +160,15 @@ void HostMonitorManager::update_host(int oid, const std::string &xml)
                 start_host_monitor(host);
             }
 
+            // Reset last monitoring timestamps
+            host->last_state_vm(0);
+            host->last_exec_vm(0);
+            host->last_monitor_vm(0);
+            host->last_monitor_host(0);
+            host->last_system_host(0);
+
             NebulaLog::debug("HMM", "Updated Host " + to_string(host->oid())
-                + ", state " + Host::state_to_str(host->state()));
+                             + ", state " + Host::state_to_str(host->state()));
         }
     }
     else
@@ -263,7 +271,7 @@ void HostMonitorManager::monitor_host(int oid, const Template &tmpl)
     {
         string str;
         NebulaLog::log("HMM", Log::ERROR, "Error parsing host monitoring template: "
-                + tmpl.to_str(str));
+                       + tmpl.to_str(str));
         return;
     }
 
@@ -329,7 +337,7 @@ void HostMonitorManager::monitor_vm(int oid,
     {
         string str;
         NebulaLog::log("HMM", Log::ERROR, "Error parsing VM monitoring: "
-                + tmpl.to_str(str));
+                       + tmpl.to_str(str));
         return;
     }
 
@@ -340,29 +348,6 @@ void HostMonitorManager::monitor_vm(int oid,
     };
 
     NebulaLog::info("HMM", "Successfully monitored VM: " + to_string(oid));
-}
-
-/* -------------------------------------------------------------------------- */
-/* -------------------------------------------------------------------------- */
-
-void HostMonitorManager::monitor_wild_vm(const string& deploy_id,
-                                         const Template &tmpl)
-{
-    if (!is_leader)
-    {
-        return;
-    }
-
-    // Wild VM, check if it is imported to OpenNebula
-    int oid = vmpool->get_vmid(deploy_id);
-
-    if (oid < 0)
-    {
-        // Not imported VM, ignore monitoring
-        return;
-    }
-
-    monitor_vm(oid, tmpl);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -418,10 +403,8 @@ void HostMonitorManager::start_monitor_success(int oid)
 void HostMonitorManager::timer_action()
 {
     static int mark = 0;
-    static int tics = timer_period;
 
     mark += timer_period;
-    tics += timer_period;
 
     if ( mark >= 600 )
     {
@@ -509,7 +492,7 @@ void HostMonitorManager::start_host_monitor(const HostRPCPool::HostBaseLock& hos
     host->last_monitored(time(nullptr));
 
     NebulaLog::debug("HMM", "Monitoring host " +host->name() + "("
-            + to_string(host->oid()) + ")");
+                     + to_string(host->oid()) + ")");
 
     string xml = host->to_xml();
 
@@ -535,7 +518,7 @@ void HostMonitorManager::stop_host_monitor(const HostRPCPool::HostBaseLock& host
     }
 
     NebulaLog::debug("HMM", "Stopping Monitoring on host " +host->name() + "("
-        + to_string(host->oid()) + ")");
+                     + to_string(host->oid()) + ")");
 
     string xml = host->to_xml();
 
@@ -578,7 +561,7 @@ void HostMonitorManager::error_monitor(int oid, const string& msg)
 /* -------------------------------------------------------------------------- */
 
 bool HostMonitorManager::test_set_timestamp(MonitorDriverMessages type, int oid,
-        time_t ts) const
+                                            time_t ts) const
 {
     time_t last_ts;
 
@@ -592,7 +575,7 @@ bool HostMonitorManager::test_set_timestamp(MonitorDriverMessages type, int oid,
     if (!host.valid())
     {
         NebulaLog::warn("HMM", "message ignored for unknown host "
-            + to_string(oid));
+                        + to_string(oid));
         return false;
     }
 
@@ -609,6 +592,10 @@ bool HostMonitorManager::test_set_timestamp(MonitorDriverMessages type, int oid,
             last_ts = host->last_state_vm();
             break;
 
+        case MonitorDriverMessages::EXEC_VM:
+            last_ts = host->last_exec_vm();
+            break;
+
         case MonitorDriverMessages::MONITOR_HOST:
             last_ts = host->last_monitor_host();
             break;
@@ -620,7 +607,7 @@ bool HostMonitorManager::test_set_timestamp(MonitorDriverMessages type, int oid,
     if ( last_ts > ts )
     {
         NebulaLog::warn("HMM", "out of order message ignored for host "
-            + to_string(oid));
+                        + to_string(oid));
         return false;
     }
 
@@ -635,6 +622,10 @@ bool HostMonitorManager::test_set_timestamp(MonitorDriverMessages type, int oid,
 
         case MonitorDriverMessages::STATE_VM:
             host->last_state_vm(ts);
+            break;
+
+        case MonitorDriverMessages::EXEC_VM:
+            host->last_exec_vm(ts);
             break;
 
         case MonitorDriverMessages::MONITOR_HOST:

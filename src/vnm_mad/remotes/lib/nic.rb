@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -30,6 +30,7 @@ module VNMMAD
 
             def initialize(hypervisor)
                 @nicClass = HYPERVISORS[hypervisor] || NicKVM
+                super([])
             end
 
             def new_nic
@@ -45,15 +46,65 @@ module VNMMAD
         #   - get_tap to set the [:tap] attribute with the associated NIC
         ########################################################################
 
+        # Base class for Nic objects it includes common operations on NIC
+        # attributes used by different drivers
+        class Nic < Hash
+
+            VLAN_METHODS = {
+                'vlan_trunk' => :vlan_tagged_id,
+                'cvlans'     => :cvlans
+            }
+
+            VLAN_METHODS.each do |prefix, attr|
+                define_method("#{prefix}?".to_sym) do
+                    range?(self[attr])
+                end
+
+                define_method(prefix.to_sym) do
+                    range(self[attr])
+                end
+
+                define_method("#{prefix}_to_s".to_sym) do
+                    range(self[attr]).uniq.join(',')
+                end
+            end
+
+            private
+
+            def range?(r)
+                return !r.to_s.match(/^\d+(\s*[,-]\s*\d+)*$/).nil?
+            end
+
+            def range(r)
+                return [] unless range?(r)
+
+                items = []
+
+                r.split(',').each do |i|
+                    l, r = i.split('-')
+
+                    l = l.to_i
+                    r = r.to_i unless r.nil?
+
+                    if r.nil?
+                        items << l
+                    elsif r >= l
+                        items.concat((l..r).to_a)
+                    else
+                        items.concat((r..l).to_a)
+                    end
+                end
+
+                items
+            end
+
+        end
+
         # A NIC using KVM. This class implements functions to get the physical
         # interface that the NIC is using, based on the MAC address
-        class NicKVM < Hash
+        class NicKVM < Nic
 
             VNMNetwork::HYPERVISORS['kvm'] = self
-
-            def initialize
-                super(nil)
-            end
 
             # Get the VM information with virsh dumpxml
             def get_info(vm)
@@ -79,123 +130,79 @@ module VNMMAD
             # devices/interface[@type='bridge']/mac[@address='<mac>']/../target"
             def get_tap(vm)
                 dumpxml = vm.vm_info[:dumpxml]
+                bxpath  = "devices/interface[@type='bridge' or @type='vhostuser']/" \
+                          "mac[@address='#{self[:mac]}']/../"
 
-                if dumpxml
-                    dumpxml_root = REXML::Document.new(dumpxml).root
+                return self unless dumpxml
 
-                    xpath = "devices/interface[@type='bridge' or @type='vhostuser']/" \
-                            "mac[@address='#{self[:mac]}']/../target"
+                dumpxml_root = REXML::Document.new(dumpxml).root
 
-                    tap = dumpxml_root.elements[xpath]
+                tap = dumpxml_root.elements["#{bxpath}target"]
 
-                    self[:tap] = tap.attributes['dev'] if tap
+                self[:tap] = tap.attributes['dev'] if tap
+
+                # DPDK interfaces (post phase) only have source not target
+                if !self[:tap] || self[:tap].empty?
+                    source = dumpxml_root.elements["#{bxpath}source"]
+
+                    self[:tap] = File.basename(source.attributes['path']) if source
                 end
 
                 self
             end
 
-        end
+            # Return true if an interface is attached to a KVM domain.
+            #
+            # Example domiflist output lines:
+            #  Interface    Type     Source     Model    MAC
+            # --------------------------------------------------------------
+            #  one-1095-0   bridge   vbr1       virtio   02:00:cd:c3:00:9e
+            #  one-1095-1   bridge   vbr1       virtio   02:00:cd:c3:00:9f
+            #  one-1095-2   bridge   onebr301   virtio   02:00:c0:a8:fe:02
+            def nic_attached?(interface, deploy_id)
+                o, e, rc = VNMNetwork::Command.run(:virsh, "domiflist #{deploy_id}")
 
-        # A NIC using LXD. This class implements functions to get the physical
-        # interface that the NIC is using, based on the MAC address
-        class NicLXD < Hash
+                return false unless rc.success?
 
-            VNMNetwork::HYPERVISORS['lxd'] = self
-
-            def initialize
-                super(nil)
-
-                _o, _e, snap = Open3.capture3('snap list lxd;') # avoid cmd not found with;
-                @lxc_cmd = 'lxc'
-                @lxc_cmd.prepend('sudo -n ') if snap.exitstatus.zero?
+                interfaces = o.lines.map { |line| line.split[0] }.compact
+                interfaces.include?(interface)
             end
 
-            # Get the VM information with lxc config show
-            def get_info(vm)
-                if vm.deploy_id
-                    deploy_id = vm.deploy_id
-                else
-                    deploy_id = vm['DEPLOY_ID']
+            # rubocop:disable Naming/AccessorMethodName
+            def set_qos(deploy_id)
+                if !nic_attached?(self[:target], deploy_id)
+                    message = "Not setting QoS. NIC #{self[:target]} not in domain"
+                    OpenNebula::DriverLogger.log_warning(message)
+
+                    return
                 end
 
-                return if !deploy_id || !vm.vm_info[:dumpxml].nil?
+                opts = "domiftune --live #{deploy_id} #{self[:target]} "
 
-                cmd = "#{@lxc_cmd} config show #{deploy_id}"
-                config, _e, _s = Open3.capture3(cmd)
+                ['INBOUND', 'OUTBOUND'].each do |type|
+                    opts << "--#{type.downcase} "
+                    vals = []
 
-                vm.vm_info[:dumpxml] = YAML.safe_load(config)
-
-                vm.vm_info.each_key do |k|
-                    vm.vm_info[k] = nil if vm.vm_info[k].to_s.strip.empty?
-                end
-            end
-
-            # Look for the tap in config
-            def get_tap(vm)
-                dumpxml = vm.vm_info[:dumpxml]
-
-                if dumpxml
-                    devices = dumpxml['devices']
-                    xpath = find_path(devices, self[:mac])
-                end
-
-                if xpath
-                    self[:tap] = devices[xpath]['host_name'] if devices[xpath]['host_name']
-                end
-
-                self
-            end
-
-            private
-
-            def find_path(hash, text)
-                path = '' unless path.is_a?(String)
-                hash.each do |k, v|
-                    if v == text
-                        return k
+                    ['AVG_BW', 'PEAK_BW', 'PEAK_KB'].each do |att|
+                        vals << (self["#{type}_#{att}".downcase.to_sym] rescue 0)
                     end
 
-                    if v.is_a?(Hash)
-                        path = k
-                        tmp = find_path(v, text)
-                    end
-                    return path unless tmp.nil?
+                    opts << "#{vals.join(',')} "
                 end
-                nil
+
+                _, e, rc = VNMNetwork::Command.run(:virsh, opts)
+
+                raise "Error updating QoS values: #{e}" unless rc.success?
             end
+            # rubocop:enable Naming/AccessorMethodName
 
-        end
-
-        # A NIC using Firecracker. This class implements functions to get (by
-        # its name) the host network interface that the NIC is using.
-        class NicFirecracker < Hash
-
-            VNMNetwork::HYPERVISORS['firecracker'] = self
-
-            def initialize
-                super(nil)
-            end
-
-            def get_info(_vm)
-                nil
-            end
-
-            def get_tap(vm)
-                self[:tap] = "#{vm.deploy_id}-#{self[:nic_id]}"
-
-                self
-            end
         end
 
         # A NIC using LXC. This class implements functions to get (by its name)
         # the host network interface that the NIC is using.
-        class NicLXC < Hash
+        class NicLXC < Nic
 
             VNMNetwork::HYPERVISORS['lxc'] = self
-
-            def initialize
-                super(nil)
-            end
 
             def get_info(_vm)
                 nil
@@ -208,6 +215,13 @@ module VNMMAD
 
                 self
             end
+
+            # rubocop:disable Naming/AccessorMethodName
+            #
+            def set_qos(_deploy_id)
+                nil
+            end
+            # rubocop:enable Naming/AccessorMethodName
 
         end
 

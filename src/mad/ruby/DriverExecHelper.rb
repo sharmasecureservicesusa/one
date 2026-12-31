@@ -1,6 +1,5 @@
-# rubocop:disable Naming/FileName
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -26,6 +25,14 @@ module DriverExecHelper
         :failure => 'FAILURE'
     }
 
+    # Log severity map to oned char log level
+    SEVERITY_MAP = {
+        'ERROR' => 'E',
+        'INFO'  => 'I',
+        'WARN'  => 'W',
+        'DEBUG' => 'D'
+    }
+
     def self.failed?(rc_str)
         rc_str == RESULT[:failure]
     end
@@ -33,7 +40,7 @@ module DriverExecHelper
     # Initialize module variables
     def initialize_helper(directory, options)
         @config = read_configuration
-        @remote_scripts_base_path = @config['SCRIPTS_REMOTE_DIR']
+        @remote_scripts_base_path = '/var/lib/one-remotes'
 
         @local_actions = options[:local_actions]
         @per_drvr_local_actions = options[:per_drvr_local_actions] || []
@@ -68,9 +75,7 @@ module DriverExecHelper
     # @param [String, nil] default_name alternative name for the script
     # @param [String, ''] directory to append to the scripts path for actions
     # @return [String] command line needed to execute the action
-    def action_command_line(action, parameters,
-                            default_name = nil, directory = '')
-
+    def action_command_line(action, parameters, default_name = nil, directory = '')
         if action.is_a?(String) && action[0] == '/'
             return action + ' ' + parameters if parameters
 
@@ -110,76 +115,99 @@ module DriverExecHelper
     #                METHODS FOR LOGS & COMMAND OUTPUT
     #
     # Sends a message to the OpenNebula core through stdout
-    # rubocop:disable Metrics/ParameterLists
-    def send_message(action = '-', result = RESULT[:failure],
-                     id = '-', info = '-')
-
+    # rubocop:disable-next Metrics/ParameterLists
+    def send_message(action = '-', result = RESULT[:failure], id = '-', info = '-')
         @send_mutex.synchronize do
             STDOUT.puts "#{action} #{result} #{id} #{info}"
             STDOUT.flush
         end
     end
-    # rubocop:enable Metrics/ParameterLists
 
     # Sends a log message to ONE. The +message+ can be multiline, it will
     # be automatically splitted by lines.
-    def log(number, message, all = true)
-        in_error_message=false
-        msg=message.strip
-        msg.each_line do |line|
-            all ? severity='I' : severity=nil
-            l=line.strip
+    def log(number, message, all = true, options = {})
+        msg = message.strip
 
-            if l=='ERROR MESSAGE --8<------'
-                in_error_message=true
-                next
-            elsif l=='ERROR MESSAGE ------>8--'
-                in_error_message=false
-                next
+        msg.each_line do |line|
+            m = line.match(/^(ERROR|WARN|DEBUG|INFO):(.*)$/)
+
+            if m
+                severity = SEVERITY_MAP[m[1]]
+                line     = m[2]
+            elsif all
+                severity = 'I'
             else
-                if in_error_message
-                    severity='E'
-                elsif line.match(/^(ERROR|DEBUG|INFO):(.*)$/)
-                    line=Regexp.last_match(2)
-                    case Regexp.last_match(1)
-                    when 'ERROR'
-                        severity='E'
-                    when 'DEBUG'
-                        severity='D'
-                    when 'INFO'
-                        severity='I'
-                    end
-                end
+                severity = nil
             end
 
-            send_message('LOG', severity, number, line.strip) if severity
+            line.strip!
+
+            line = Zlib::Deflate.deflate(line, Zlib::BEST_COMPRESSION) if options[:compress]
+            line = Base64.strict_encode64(line) if options[:encode]
+
+            send_message('LOG', severity, number, line) if severity
         end
     end
 
     # Generates a proc with that calls log with a hardcoded number. It will
     # be used to add loging to command actions
-    def log_method(num)
+    def log_method(num, options = {})
         lambda {|message, all = true|
-            log(num, message, all)
+            log(num, message, all, options)
         }
     end
 
-    # This method returns the result in terms
-    def get_info_from_execution(command_exe)
+    # This methods process the command output:
+    #  - Log messages written to STDERR are sent to oned as LOG commands
+    #  - In case of error, non log lines in STDERR are merged and returned as info
+    #  - In case of success, STDOUT is returned as info
+    #
+    # TODO Review calls to method to encode/zip info as with LOG messages
+    def get_info_from_execution(command_exe, opts = {})
+        o = {
+            :compress => false,
+            :encode   => false
+        }.merge(opts)
+
+        err_info = ''
+
+        command_exe.stderr.each_line do |line|
+            line.strip!
+
+            m = line.match(/^(ERROR|INFO|WARN|DEBUG):\s+(\d+)?\s*(.*)$/)
+            if !m
+                err_info << line
+                next
+            end
+
+            sev = SEVERITY_MAP[m[1]]
+            id  = begin
+                Integer(m[2])
+            rescue StandardError
+                '-1'
+            end
+
+            msg = m[3].strip
+
+            msg = Zlib::Deflate.deflate(msg, Zlib::BEST_COMPRESSION) if o[:compress]
+            msg = Base64.strict_encode64(msg) if o[:encode]
+
+            send_message('LOG', sev, id, msg)
+        end
+
         if command_exe.code == 0
             result = RESULT[:success]
             info   = command_exe.stdout
         else
             result = RESULT[:failure]
-            info   = command_exe.get_error_message
+            info   = err_info.tr("\n", ' ').strip
         end
 
-        info = '-' if info.nil? || info.empty?
+        info = '-' if info.empty?
 
         [result, info]
     end
 
-    #
     #
     # Simple parser for the config file generated by OpenNebula
     def read_configuration
@@ -199,7 +227,7 @@ module DriverExecHelper
                 cfg=file.read
             end
 
-            cfg.split(/\n/).each do |line|
+            cfg.split("\n").each do |line|
                 m=line.match(/^([^=]+)=(.*)$/)
 
                 next unless m
@@ -217,7 +245,7 @@ module DriverExecHelper
                     config[name]=value
                 end
             end
-        rescue StandardException => e
+        rescue StandardError => e
             STDERR.puts "Error reading config: #{e.inspect}"
             STDERR.flush
         end
@@ -226,4 +254,3 @@ module DriverExecHelper
     end
 
 end
-# rubocop:enable Naming/FileName

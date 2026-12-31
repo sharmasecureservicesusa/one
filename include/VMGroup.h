@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -51,8 +51,6 @@ enum class VMGroupPolicy;
 class VMGroup : public PoolObjectSQL
 {
 public:
-    virtual ~VMGroup() = default;
-
     /**
      * Function to print the VMGroup object into a string in XML format
      *   @param xml the resulting XML string
@@ -67,15 +65,6 @@ public:
      */
     int from_xml(const std::string &xml_str) override;
 
-    /**
-     *  Returns a copy of the Template
-     *    @return A copy of the Template
-     */
-    Template * clone_template() const
-    {
-        return new Template(*obj_template);
-    };
-
     // -------------------------------------------------------------------------
     // Role Management
     // -------------------------------------------------------------------------
@@ -88,7 +77,7 @@ public:
      */
     int add_vm(const std::string& role_name, int vmid)
     {
-        return roles.add_vm(role_name, vmid);
+        return _roles.add_vm(role_name, vmid);
     }
 
     /**
@@ -100,8 +89,54 @@ public:
      */
     int del_vm(const std::string& role_name, int vmid)
     {
-        return roles.del_vm(role_name, vmid);
+        return _roles.del_vm(role_name, vmid);
     }
+
+    VMGroupRoles& roles()
+    {
+        return _roles;
+    }
+
+    /**
+     *  Adds a new role to the set
+     *    @param vrole VectorAttribute of the role
+     *    @param error string if any
+     *
+     *    @return 0 on success
+     */
+    int add_role(VectorAttribute * vrole, std::string& error);
+
+    /**
+     *  Delete role from the set
+     *    @param id ID of the role
+     *    @param error string if any
+     *
+     *    @return 0 on success
+     */
+    int del_role(int id, std::string& error);
+
+    /**
+     *  Update existing role
+     *    @param id ID of the role to update
+     *    @param vrole VectorAttribute of the role
+     *    @param error string if any
+     *
+     *    @return 0 on success
+     */
+    int update_role(int id, VectorAttribute * vrole, std::string& error);
+
+    int check_consistency(std::string& error_str);
+
+    /**
+     *  Check if adding a VM to a role violates affinity rules.
+     *    @param vmid ID of the VM
+     *    @param hid ID of the host where the VM is running
+     *    @param role name of the role
+     *    @param error description if any
+     *
+     *    @return 0 if compatible
+     */
+    int check_affinity(int vmid, int hid, const std::string& role, std::string& error);
 
 private:
     // -------------------------------------------------------------------------
@@ -183,7 +218,7 @@ private:
      *    @param error string describing the error if any
      *    @return 0 on success
      */
-    int post_update_template(std::string& error) override;
+    int post_update_template(std::string& error, Template *_old_tmpl) override;
 
     /**
      *  Factory method for VMGroup templates
@@ -196,10 +231,10 @@ private:
     // -------------------------------------------------------------------------
     // VMGroup attributes
     // -------------------------------------------------------------------------
-	/**
-	 *  The role set
-	 */
-	VMGroupRoles roles;
+    /**
+     *  The role set
+     */
+    VMGroupRoles _roles;
 };
 
 #endif /*VMGROUP_H_*/

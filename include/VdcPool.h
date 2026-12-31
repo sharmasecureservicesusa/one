@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -26,9 +26,7 @@ class VdcPool : public PoolSQL
 {
 public:
     VdcPool(SqlDB * db,
-             bool    is_federation_slave);
-
-    ~VdcPool(){};
+            bool    is_federation_slave);
 
     /* ---------------------------------------------------------------------- */
     /* Methods for DB management                                              */
@@ -63,7 +61,7 @@ public:
      *    @param vdc pointer to Vdc
      *    @return 0 on success
      */
-    int update(PoolObjectSQL * objsql);
+    int update(PoolObjectSQL * objsql) override;
 
     /**
      *  Drops the Vdc from the data base. The object mutex SHOULD be
@@ -74,7 +72,7 @@ public:
      *          -1 DB error,
      *          -2 object is a default Vdc (ID < 100)
      */
-    int drop(PoolObjectSQL * objsql, std::string& error_msg);
+    int drop(PoolObjectSQL * objsql, std::string& error_msg) override;
 
     /**
      *  Bootstraps the database table(s) associated to the Vdc pool
@@ -97,22 +95,11 @@ public:
      *  @return 0 on success
      */
     int dump(std::string& oss, const std::string& where, int sid, int eid,
-        bool desc)
+             bool desc) override
     {
         return PoolSQL::dump(oss, "VDC_POOL", "body", one_db::vdc_table,
                              where, sid, eid, desc);
     };
-
-    /**
-     *  Lists the VDC ids
-     *  @param oids a vector with the oids of the objects.
-     *
-     *  @return 0 on success
-     */
-     int list(std::vector<int>& oids)
-     {
-        return PoolSQL::list(oids, one_db::vdc_table);
-     }
 
     /**
      *  Default name for the default VDC
@@ -130,9 +117,9 @@ private:
      *  Factory method to produce objects
      *    @return a pointer to the new object
      */
-    PoolObjectSQL * create()
+    PoolObjectSQL * create() override
     {
-        return new Vdc(-1,0);
+        return new Vdc(-1, 0);
     };
 };
 

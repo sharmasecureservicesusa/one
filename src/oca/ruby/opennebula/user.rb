@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -60,6 +60,13 @@ module OpenNebula
         INVALID_NAME_CHARS = [" ", ":", "\t", "\n", "\v", "\f", "\r"]
         INVALID_PASS_CHARS = [" ", "\t", "\n", "\v", "\f", "\r"]
 
+        # Keep in sync with User::pass_can_change in the core.
+        PASSWORD_CHANGE_DISABLED_DRIVERS = %w[ldap saml].freeze
+
+        def self.pass_can_change?(driver)
+            !PASSWORD_CHANGE_DISABLED_DRIVERS.include?(driver)
+        end
+
         # Creates a User description with just its identifier
         # this method should be used to create plain User objects.
         # +id+ the id of the user
@@ -89,8 +96,8 @@ module OpenNebula
         #######################################################################
 
         # Retrieves the information of the given User.
-        def info()
-            super(USER_METHODS[:info], 'USER')
+        def info(decrypt = false)
+            super(USER_METHODS[:info], 'USER', decrypt)
         end
 
         alias_method :info!, :info

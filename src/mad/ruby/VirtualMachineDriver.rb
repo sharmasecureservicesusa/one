@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -31,29 +31,34 @@ class VirtualMachineDriver < OpenNebulaDriver
 
     # Virtual Machine Driver Protocol constants
     ACTION = {
-        :deploy      => "DEPLOY",
-        :shutdown    => "SHUTDOWN",
-        :reboot      => "REBOOT",
-        :reset       => "RESET",
-        :cancel      => "CANCEL",
-        :save        => "SAVE",
-        :restore     => "RESTORE",
-        :migrate     => "MIGRATE",
-        :poll        => "POLL",
-        :log         => "LOG",
-        :attach_disk => "ATTACHDISK",
-        :detach_disk => "DETACHDISK",
-        :snapshot_create => "SNAPSHOTCREATE",
-        :snapshot_revert => "SNAPSHOTREVERT",
-        :snapshot_delete => "SNAPSHOTDELETE",
-        :cleanup         => "CLEANUP",
-        :attach_nic  => "ATTACHNIC",
-        :detach_nic  => "DETACHNIC",
+        :deploy               => "DEPLOY",
+        :shutdown             => "SHUTDOWN",
+        :reboot               => "REBOOT",
+        :reset                => "RESET",
+        :cancel               => "CANCEL",
+        :save                 => "SAVE",
+        :restore              => "RESTORE",
+        :migrate              => "MIGRATE",
+        :poll                 => "POLL",
+        :log                  => "LOG",
+        :attach_disk          => "ATTACHDISK",
+        :detach_disk          => "DETACHDISK",
+        :snapshot_create      => "SNAPSHOTCREATE",
+        :snapshot_revert      => "SNAPSHOTREVERT",
+        :snapshot_delete      => "SNAPSHOTDELETE",
+        :cleanup              => "CLEANUP",
+        :attach_nic           => "ATTACHNIC",
+        :detach_nic           => "DETACHNIC",
         :disk_snapshot_create => "DISKSNAPSHOTCREATE",
-        :resize_disk => "RESIZEDISK",
-        :update_sg   => "UPDATESG",
-        :update_conf => "UPDATECONF",
-        :resize      => "RESIZE"
+        :resize_disk          => "RESIZEDISK",
+        :update_sg            => "UPDATESG",
+        :update_conf          => "UPDATECONF",
+        :resize               => "RESIZE",
+        :backup               => "BACKUP",
+        :update_nic           => "UPDATENIC",
+        :backup_cancel        => "BACKUPCANCEL",
+        :exec                 => "EXEC",
+        :exec_cancel          => "EXEC_CANCEL"
     }
 
     POLL_ATTRIBUTE = OpenNebula::VirtualMachine::Driver::POLL_ATTRIBUTE
@@ -76,23 +81,23 @@ class VirtualMachineDriver < OpenNebulaDriver
 
         super(directory, @options)
 
-        @hosts   = Array.new
+        @hosts = Array.new
 
-        register_action(ACTION[:deploy].to_sym,      method("deploy"))
-        register_action(ACTION[:shutdown].to_sym,    method("shutdown"))
-        register_action(ACTION[:reboot].to_sym,      method("reboot"))
-        register_action(ACTION[:reset].to_sym,       method("reset"))
-        register_action(ACTION[:cancel].to_sym,      method("cancel"))
-        register_action(ACTION[:save].to_sym,        method("save"))
-        register_action(ACTION[:restore].to_sym,     method("restore"))
-        register_action(ACTION[:migrate].to_sym,     method("migrate"))
-        register_action(ACTION[:poll].to_sym,        method("poll"))
+        register_action(ACTION[:deploy].to_sym, method("deploy"))
+        register_action(ACTION[:shutdown].to_sym, method("shutdown"))
+        register_action(ACTION[:reboot].to_sym, method("reboot"))
+        register_action(ACTION[:reset].to_sym, method("reset"))
+        register_action(ACTION[:cancel].to_sym, method("cancel"))
+        register_action(ACTION[:save].to_sym, method("save"))
+        register_action(ACTION[:restore].to_sym, method("restore"))
+        register_action(ACTION[:migrate].to_sym, method("migrate"))
+        register_action(ACTION[:poll].to_sym, method("poll"))
         register_action(ACTION[:attach_disk].to_sym, method("attach_disk"))
         register_action(ACTION[:detach_disk].to_sym, method("detach_disk"))
         register_action(ACTION[:snapshot_create].to_sym, method("snapshot_create"))
         register_action(ACTION[:snapshot_revert].to_sym, method("snapshot_revert"))
         register_action(ACTION[:snapshot_delete].to_sym, method("snapshot_delete"))
-        register_action(ACTION[:cleanup].to_sym,    method("cleanup"))
+        register_action(ACTION[:cleanup].to_sym, method("cleanup"))
         register_action(ACTION[:attach_nic].to_sym, method("attach_nic"))
         register_action(ACTION[:detach_nic].to_sym, method("detach_nic"))
         register_action(ACTION[:disk_snapshot_create].to_sym, method("disk_snapshot_create"))
@@ -100,6 +105,11 @@ class VirtualMachineDriver < OpenNebulaDriver
         register_action(ACTION[:update_sg].to_sym, method("update_sg"))
         register_action(ACTION[:update_conf].to_sym, method("update_conf"))
         register_action(ACTION[:resize].to_sym, method("resize"))
+        register_action(ACTION[:backup].to_sym, method("backup"))
+        register_action(ACTION[:update_nic].to_sym, method("update_nic"))
+        register_action(ACTION[:backup_cancel].to_sym, method("backup_cancel"))
+        register_action(ACTION[:exec].to_sym, method("exec"))
+        register_action(ACTION[:exec_cancel].to_sym, method("exec_cancel"))
     end
 
     # Decodes the encoded XML driver message received from the core
@@ -232,6 +242,31 @@ class VirtualMachineDriver < OpenNebulaDriver
     def resize(id, drv_message)
         error = "Action not implemented by driver #{self.class}"
         send_message(ACTION[:resize],RESULT[:failure],id,error)
+    end
+
+    def backup(id, drv_message)
+        error = "Action not implemented by driver #{self.class}"
+        send_message(ACTION[:backup],RESULT[:failure],id,error)
+    end
+
+    def update_nic(id, drv_message)
+        error = "Action not implemented by driver #{self.class}"
+        send_message(ACTION[:update_nic],RESULT[:failure],id,error)
+    end
+
+    def backup_cancel(id, drv_message)
+        error = "Action not implemented by driver #{self.class}"
+        send_message(ACTION[:backup_cancel],RESULT[:failure],id,error)
+    end
+
+    def exec(id, drv_message)
+        error = "Action not implemented by driver #{self.class}"
+        send_message(ACTION[:exec],RESULT[:failure],id,error)
+    end
+
+    def exec_cancel(id, drv_message)
+        error = "Action not implemented by driver #{self.class}"
+        send_message(ACTION[:exec_cancel],RESULT[:failure],id,error)
     end
 
 private

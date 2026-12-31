@@ -1,0 +1,21 @@
+[Unit]
+Description=OpenNebula Prometheus OVS Exporter
+After=network-online.target openvswitch.service
+Wants=network-online.target
+StartLimitInterval=60
+StartLimitBurst=3
+
+[Service]
+User=oneadmin
+Group=oneadmin
+Type=simple
+Restart=on-failure
+RestartSec=5
+
+# Put the sudo wrappers for ovs-vsctl/ovs-appctl first in PATH, the OVS sockets are root-only.
+Environment=PATH=/usr/lib/one/ovs_exporter/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+ExecStart=/usr/bin/ovs_exporter
+
+[Install]
+WantedBy=multi-user.target

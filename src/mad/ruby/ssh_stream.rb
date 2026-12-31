@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -16,7 +16,7 @@
 
 require 'CommandManager'
 require 'open3'
-require 'scripts_common'
+require 'DriverLogger'
 
 class SshStream
     attr_reader :stream_out, :stream_err, :stdin
@@ -147,7 +147,7 @@ class SshStream
                             message = "Error connecting to #{@host}"
                             code    = tmp[0][0].to_i
 
-                            @err << OpenNebula.format_error_message(message)
+                            @err << message
 
                             @alive = false
                             break
@@ -229,7 +229,7 @@ class SshStreamCommand < RemotesCommand
         @stderr = @stream.err
 
         if @code != 0
-            log("Command execution fail: #{command}")
+            log("Command execution fail (exit code: #{@code}): #{command}")
         end
 
         log(@stderr)

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -21,7 +21,10 @@
 #include "HookStateVM.h"
 #include "HookManager.h"
 #include "ImageManager.h"
+#include "SchedulerManager.h"
+#include "HostPool.h"
 
+#include <algorithm>
 #include <sstream>
 
 using namespace std;
@@ -31,18 +34,18 @@ using namespace std;
 
 VirtualMachinePool::VirtualMachinePool(
         SqlDB * db,
-        vector<const SingleAttribute *>& restricted_attrs,
-        vector<const SingleAttribute *>& encrypted_attrs,
+        const vector<const SingleAttribute *>& restricted_attrs,
+        const vector<const SingleAttribute *>& encrypted_attrs,
         bool    on_hold,
         float   default_cpu_cost,
         float   default_mem_cost,
         float   default_disk_cost,
         bool    showback_only_running)
     : PoolSQL(db, one_db::vm_table),
-    _submit_on_hold(on_hold),
-    _default_cpu_cost(default_cpu_cost), _default_mem_cost(default_mem_cost),
-    _default_disk_cost(default_disk_cost),
-    _showback_only_running(showback_only_running)
+      _submit_on_hold(on_hold),
+      _default_cpu_cost(default_cpu_cost), _default_mem_cost(default_mem_cost),
+      _default_disk_cost(default_disk_cost),
+      _showback_only_running(showback_only_running)
 {
     // Set restricted attributes
     VirtualMachineTemplate::parse_restricted(restricted_attrs);
@@ -75,103 +78,38 @@ int VirtualMachinePool::update(PoolObjectSQL * objsql)
     return vm->update(db);
 };
 
-/* -------------------------------------------------------------------------- */
-/* -------------------------------------------------------------------------- */
-
-int VirtualMachinePool::insert_index(const string& deploy_id, int vmid,
-    bool replace)
-{
-    ostringstream oss;
-    char *        deploy_name = db->escape_str(deploy_id);
-
-    if (deploy_name == 0)
-    {
-        return -1;
-    }
-
-    if (replace)
-    {
-        oss << "REPLACE ";
-    }
-    else
-    {
-        oss << "INSERT ";
-    }
-
-    oss << "INTO " << one_db::vm_import_table
-        << " (" << one_db::vm_import_db_names << ") "
-        << " VALUES ('" << deploy_name << "'," << vmid << ")";
-
-    db->free_str(deploy_name);
-
-    return db->exec_wr(oss);
-};
 
 /* -------------------------------------------------------------------------- */
-
-void VirtualMachinePool::drop_index(const string& deploy_id)
-{
-    ostringstream oss;
-    char *        deploy_name = db->escape_str(deploy_id);
-
-    if (deploy_name == 0)
-    {
-        return;
-    }
-
-    oss << "DELETE FROM " << one_db::vm_import_table << " WHERE deploy_id='"
-        << deploy_name << "'";
-
-    db->exec_wr(oss);
-}
-
 /* -------------------------------------------------------------------------- */
 
 int VirtualMachinePool::allocate(
-    int            uid,
-    int            gid,
-    const string&  uname,
-    const string&  gname,
-    int            umask,
-    unique_ptr<VirtualMachineTemplate> vm_template,
-    int *          oid,
-    string&        error_str,
-    bool           on_hold)
+        int            uid,
+        int            gid,
+        const string&  uname,
+        const string&  gname,
+        int            umask,
+        unique_ptr<VirtualMachineTemplate> vm_template,
+        int *          oid,
+        string&        error_str,
+        bool           on_hold)
 {
-    string deploy_id;
-
     // ------------------------------------------------------------------------
     // Build a new Virtual Machine object
     // ------------------------------------------------------------------------
-    auto vm = new VirtualMachine(-1, uid, gid, uname, gname, umask, move(vm_template));
+    VirtualMachine vm {-1, uid, gid, uname, gname, umask, move(vm_template)};
 
-    if ( _submit_on_hold == true || on_hold )
+    if ( _submit_on_hold || on_hold )
     {
-        vm->state = VirtualMachine::HOLD;
+        vm.state = VirtualMachine::HOLD;
 
-        vm->user_obj_template->replace("SUBMIT_ON_HOLD", true);
+        vm.user_obj_template->replace("SUBMIT_ON_HOLD", true);
     }
     else
     {
-        vm->state = VirtualMachine::PENDING;
+        vm.state = VirtualMachine::PENDING;
     }
 
-    vm->prev_state = vm->state;
-
-    vm->user_obj_template->get("DEPLOY_ID", deploy_id);
-
-    if (!deploy_id.empty())
-    {
-        vm->state = VirtualMachine::HOLD;
-
-        if (insert_index(deploy_id, -1, false) == -1) //Set import in progress
-        {
-            delete vm;
-
-            error_str = "Virtual Machine " + deploy_id + " already imported.";
-            return -1;
-        }
-    }
+    vm.prev_state = vm.state;
 
     // ------------------------------------------------------------------------
     // Insert the Object in the pool
@@ -183,25 +121,18 @@ int VirtualMachinePool::allocate(
     // Insert the deploy_id - vmid index for imported VMs
     // ------------------------------------------------------------------------
 
-    if (!deploy_id.empty())
-    {
-        if (*oid >= 0)
-        {
-            insert_index(deploy_id, *oid, true);
-        }
-        else
-        {
-            drop_index(deploy_id);
-        }
-    }
-
     if (*oid >= 0)
     {
-        if (auto vm = get_ro(*oid))
+        if (auto vm2 = get_ro(*oid))
         {
-            std::string event = HookStateVM::format_message(vm.get());
+            std::string event = HookStateVM::format_message(vm2.get());
 
             Nebula::instance().get_hm()->trigger_send_event(event);
+        }
+
+        if ( !_submit_on_hold && !on_hold)
+        {
+            Nebula::instance().get_sm()->trigger_place();
         }
     }
 
@@ -212,9 +143,9 @@ int VirtualMachinePool::allocate(
 /* -------------------------------------------------------------------------- */
 
 int VirtualMachinePool::get_running(
-    vector<int>&    oids,
-    int             vm_limit,
-    time_t          last_poll)
+        vector<int>&    oids,
+        int             vm_limit,
+        time_t          last_poll)
 {
     ostringstream   os;
     string          where;
@@ -234,12 +165,17 @@ int VirtualMachinePool::get_running(
 /* -------------------------------------------------------------------------- */
 
 int VirtualMachinePool::get_pending(
-    vector<int>&    oids)
+        vector<int>&    oids)
 {
     ostringstream   os;
     string          where;
 
-    os << "state = " << VirtualMachine::PENDING;
+    // Pending or ((poweroff or running or unknown) and resched))
+    os << "state = " << VirtualMachine::PENDING << " OR "
+       << "((state = " << VirtualMachine::POWEROFF << " OR "
+       << " lcm_state = " << VirtualMachine::RUNNING << " OR "
+       << " lcm_state = " << VirtualMachine::UNKNOWN <<") AND "
+       << " resched = 1 )";
 
     where = os.str();
 
@@ -249,8 +185,59 @@ int VirtualMachinePool::get_pending(
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+int VirtualMachinePool::get_backup(vector<int>& oids)
+{
+    ostringstream   os;
+
+    os << "state = " << VirtualMachine::ACTIVE
+       << " and ( lcm_state = " << VirtualMachine::BACKUP
+       << " or lcm_state = " << VirtualMachine::BACKUP_POWEROFF << " )";
+
+    return PoolSQL::search(oids, one_db::vm_table, os.str());
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int VirtualMachinePool::get_cluster_vms(int user_id, int group_id, int cid,
+                                        vector<int>& oids)
+{
+    ostringstream   os;
+
+    // Filter user
+    if (user_id >= 0)
+    {
+        os << "uid = " << user_id << " AND ";
+    }
+
+    // Filter group
+    if (group_id >= 0)
+    {
+        os << "gid = " << group_id << " AND ";
+    }
+
+    // Filter VM state
+    os << "state != " << VirtualMachine::DONE << " AND ";
+
+    // Filter cluster
+    if (db->supports(SqlDB::SqlFeature::JSON_QUERY))
+    {
+        os << "JSON_CONTAINS(body_json, '\"" << cid
+           << "\"', '$.VM.HISTORY_RECORDS.HISTORY[0].CID')";
+    }
+    else
+    {
+        os << "short_body LIKE '%<CID>" << cid << "</CID>%'";
+    }
+
+    return PoolSQL::search(oids, one_db::vm_table, os.str());
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
 int VirtualMachinePool::dump_acct(string& oss, const string&  where,
-    int time_start, int time_end)
+                                  int time_start, int time_end)
 {
     ostringstream cmd;
 
@@ -285,7 +272,7 @@ int VirtualMachinePool::dump_acct(string& oss, const string&  where,
 /* -------------------------------------------------------------------------- */
 
 int VirtualMachinePool::dump_acct(string& oss,
-    int time_start, int time_end, int sid, int rows)
+                                  int time_start, int time_end, int sid, int rows)
 {
     ostringstream cmd;
 
@@ -344,13 +331,13 @@ int VirtualMachinePool::dump_showback(string& oss,
         if (start_month != -1 && start_year != -1)
         {
             cmd << " AND (year > " << start_year <<
-                   " OR  (year = " << start_year << " AND month >= " << start_month << ") )";
+                " OR  (year = " << start_year << " AND month >= " << start_month << ") )";
         }
 
         if (end_month != -1 && end_year != -1)
         {
             cmd << " AND (year < " << end_year <<
-                   " OR  (year = " << end_year << " AND month <= " << end_month << ") )";
+                " OR  (year = " << end_year << " AND month <= " << end_month << ") )";
         }
     }
 
@@ -423,7 +410,7 @@ int VirtualMachinePool::dump_monitoring(
 
             if ( !where.empty() )
             {
-                cmd << " ANS " << where;
+                cmd << " AND " << where;
             }
 
             cmd << " ORDER BY vmid, " << one_db::vm_monitor_table << ".last_poll;";
@@ -432,6 +419,19 @@ int VirtualMachinePool::dump_monitoring(
     }
 
     return PoolSQL::dump(oss, "MONITORING_DATA", cmd);
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int VirtualMachinePool::dump_history(std::string& oss, int vid)
+{
+    ostringstream cmd;
+
+    cmd << "SELECT body FROM " << one_db::history_table
+        << " WHERE vid = " << vid << " ORDER BY seq ASC";
+
+    return PoolSQL::dump(oss, "HISTORY_RECORDS", cmd);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -457,38 +457,6 @@ VirtualMachineMonitorInfo VirtualMachinePool::get_monitoring(int vmid)
     }
 
     return info;
-}
-
-/* -------------------------------------------------------------------------- */
-/* -------------------------------------------------------------------------- */
-
-int VirtualMachinePool::get_vmid(const string& deploy_id)
-{
-    int rc;
-    int vmid = -1;
-    ostringstream oss;
-
-    auto sql_id = db->escape_str(deploy_id);
-
-    single_cb<int> cb;
-
-    cb.set_callback(&vmid);
-
-    oss << "SELECT vmid FROM " << one_db::vm_import_table
-        << " WHERE deploy_id = '" << sql_id << "'";
-
-    rc = db->exec_rd(oss, &cb);
-
-    cb.unset_callback();
-
-    db->free_str(sql_id);
-
-    if (rc != 0 )
-    {
-        return -1;
-    }
-
-    return vmid;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -520,20 +488,23 @@ static string put_time(time_t t)
  *  SBrecord is an implementation structure to aggregate metric costs. It
  *  includes a method to write the showback record to an xml stream
  */
-struct SBRecord {
+struct SBRecord
+{
     ostringstream& to_xml(ostringstream &oss)
     {
         string cpuc_s = one_util::float_to_str(cpu_cost);
         string memc_s = one_util::float_to_str(mem_cost);
         string diskc_s= one_util::float_to_str(disk_cost);
         string hour_s = one_util::float_to_str(hours);
+        string rhour_s= one_util::float_to_str(rhours);
         string cost_s = one_util::float_to_str(cpu_cost + mem_cost + disk_cost);
 
         oss << "<CPU_COST>"   << cpuc_s << "</CPU_COST>"
             << "<MEMORY_COST>"<< memc_s << "</MEMORY_COST>"
             << "<DISK_COST>"  << diskc_s<< "</DISK_COST>"
             << "<TOTAL_COST>" << cost_s << "</TOTAL_COST>"
-            << "<HOURS>"      << hour_s << "</HOURS>";
+            << "<HOURS>"      << hour_s << "</HOURS>"
+            << "<RHOURS>"     << rhour_s << "</RHOURS>";
 
         return oss;
     };
@@ -542,9 +513,11 @@ struct SBRecord {
     float mem_cost = 0;
     float disk_cost = 0;
     float hours = 0;
+    float rhours = 0;
 };
 
-struct VMCost {
+struct VMCost
+{
     int uid = -1;
     int gid = -1;
 
@@ -703,7 +676,7 @@ int VirtualMachinePool::calculate_showback(
 
         std::string acct_str;
 
-        rc = dump_acct(acct_str, start_time, end_time, start_index, chunk_size);
+        dump_acct(acct_str, start_time, end_time, start_index, chunk_size);
         start_index += chunk_size;
 
         ObjectXML xml(acct_str);
@@ -713,7 +686,7 @@ int VirtualMachinePool::calculate_showback(
         //--------------------------------------------------------------------------
 
         nodes.clear();
-        rc = xml.get_nodes("/HISTORY_RECORDS/HISTORY", nodes);
+        xml.get_nodes("/HISTORY_RECORDS/HISTORY", nodes);
 
         for ( auto node : nodes )
         {
@@ -730,11 +703,11 @@ int VirtualMachinePool::calculate_showback(
             history.xpath<float>(cpu,  "/HISTORY/VM/TEMPLATE/CPU", 0.0);
             history.xpath(mem,  "/HISTORY/VM/TEMPLATE/MEMORY", 0);
             history.xpath<float>(disk, "sum(/HISTORY/VM/TEMPLATE/DISK/SIZE | "
-                "/HISTORY/VM/TEMPLATE/DISK/DISK_SNAPSHOT_TOTAL_SIZE)", 0.0);
+                                 "/HISTORY/VM/TEMPLATE/DISK/DISK_SNAPSHOT_TOTAL_SIZE)", 0.0);
 
             history.xpath(cpu_cost, "/HISTORY/VM/TEMPLATE/CPU_COST", _default_cpu_cost);
             history.xpath(mem_cost, "/HISTORY/VM/TEMPLATE/MEMORY_COST", _default_mem_cost);
-            history.xpath(disk_cost,"/HISTORY/VM/TEMPLATE/DISK_COST", _default_disk_cost);
+            history.xpath(disk_cost, "/HISTORY/VM/TEMPLATE/DISK_COST", _default_disk_cost);
 
             auto& vm_cost = vm_costs[vid];
             history.xpath(vm_cost.vmname, "/HISTORY/VM/NAME", "");
@@ -743,41 +716,40 @@ int VirtualMachinePool::calculate_showback(
             history.xpath(vm_cost.gid, "/HISTORY/VM/GID", -1);
             history.xpath(vm_cost.gname, "/HISTORY/VM/GNAME", "");
 
-    #ifdef SBDDEBUG
+#ifdef SBDDEBUG
             int seq;
             history.xpath(seq, "/HISTORY/SEQ", -1);
 
             debug.str("");
             debug << "VM " << vid << " SEQ " << seq << endl
-                << "h_stime   " << h_stime << endl
-                << "h_etime   " << h_etime << endl
-                << "cpu_cost  " << cpu_cost << endl
-                << "mem_cost  " << mem_cost << endl
-                << "disk_cost " << disk_cost << endl
-                << "cpu       " << cpu << endl
-                << "mem       " << mem << endl
-                << "disk      " << disk;
+                  << "h_stime   " << h_stime << endl
+                  << "h_etime   " << h_etime << endl
+                  << "cpu_cost  " << cpu_cost << endl
+                  << "mem_cost  " << mem_cost << endl
+                  << "disk_cost " << disk_cost << endl
+                  << "cpu       " << cpu << endl
+                  << "mem       " << mem << endl
+                  << "disk      " << disk;
 
             NebulaLog::log("SHOWBACK", Log::DEBUG, debug);
-    #endif
+#endif
 
             for ( auto slot_it = showback_slots.begin(); slot_it != showback_slots.end()-1; slot_it++ )
             {
                 time_t t      = *slot_it;
                 time_t t_next = *(slot_it+1);
 
-                auto count_sb_record = [&](time_t st, time_t et, bool cpu_mem, bool disk_total)
+                auto count_sb_record = [&](time_t st, time_t et, bool cpu_mem, bool disk_total, bool running_hours)
                 {
                     if( (et > t || et == 0) &&
-                        (st != 0 && st <= t_next) ) {
+                        (st != 0 && st <= t_next) )
+                    {
 
-                        time_t stime = t;
-                        if(st != 0){
-                            stime = max(t, st);
-                        }
+                        time_t stime = max(t, st);
 
                         time_t etime = t_next;
-                        if(et != 0){
+                        if(et != 0)
+                        {
                             etime = min(t_next, et);
                         }
 
@@ -796,24 +768,28 @@ int VirtualMachinePool::calculate_showback(
                             totals.disk_cost+= disk_cost* disk* n_hours;
                             totals.hours    += n_hours;
                         }
+                        if (running_hours)
+                        {
+                            totals.rhours   += n_hours;
+                        }
                     }
                 };
 
                 if (_showback_only_running)
                 {
-                    count_sb_record(h_stime, h_etime, false, true);
-                    count_sb_record(h_rstime, h_retime, true, false);
+                    count_sb_record(h_stime, h_etime, false, true, false);
+                    count_sb_record(h_rstime, h_retime, true, false, true);
                 }
                 else
                 {
-                    count_sb_record(h_stime, h_etime, true, true);
+                    count_sb_record(h_stime, h_etime, true, true, false);
+                    count_sb_record(h_rstime, h_retime, false, false, true);
                 }
             }
         }
 
         xml.free_nodes(nodes);
-    }
-    while (!nodes.empty());
+    } while (!nodes.empty());
 
 #ifdef SBDEBUG
     auto debug_t_2 = std::chrono::high_resolution_clock::now();
@@ -869,14 +845,14 @@ int VirtualMachinePool::calculate_showback(
             body.str("");
 
             body << "<SHOWBACK>"
-                    << "<VMID>"     << vmid                     << "</VMID>"
-                    << "<VMNAME>"   << vm_cost.vmname           << "</VMNAME>"
-                    << "<UID>"      << vm_cost.uid              << "</UID>"
-                    << "<GID>"      << vm_cost.gid              << "</GID>"
-                    << "<UNAME>"    << vm_cost.uname            << "</UNAME>"
-                    << "<GNAME>"    << vm_cost.gname            << "</GNAME>"
-                    << "<YEAR>"     << tmp_tm.tm_year + 1900    << "</YEAR>"
-                    << "<MONTH>"    << tmp_tm.tm_mon + 1        << "</MONTH>";
+                 << "<VMID>"     << vmid                     << "</VMID>"
+                 << "<VMNAME>"   << vm_cost.vmname           << "</VMNAME>"
+                 << "<UID>"      << vm_cost.uid              << "</UID>"
+                 << "<GID>"      << vm_cost.gid              << "</GID>"
+                 << "<UNAME>"    << vm_cost.uname            << "</UNAME>"
+                 << "<GNAME>"    << vm_cost.gname            << "</GNAME>"
+                 << "<YEAR>"     << tmp_tm.tm_year + 1900    << "</YEAR>"
+                 << "<MONTH>"    << tmp_tm.tm_mon + 1        << "</MONTH>";
 
             vm_month_it->second.to_xml(body) << "</SHOWBACK>";
 
@@ -927,12 +903,12 @@ int VirtualMachinePool::calculate_showback(
             debug.str("");
 
             debug << "VM " << vm_it->first
-                << " cost for Y " << tmp_tm.tm_year + 1900
-                << " M " << tmp_tm.tm_mon + 1
-                << " COST " << one_util::float_to_str(
-                        vm_month_it->second.cpu_cost +
-                        vm_month_it->second.mem_cost) << " €"
-                << " HOURS " << vm_month_it->second.hours;
+                  << " cost for Y " << tmp_tm.tm_year + 1900
+                  << " M " << tmp_tm.tm_mon + 1
+                  << " COST " << one_util::float_to_str(
+                          vm_month_it->second.cpu_cost +
+                          vm_month_it->second.mem_cost) << " €"
+                  << " HOURS " << vm_month_it->second.hours;
 
             NebulaLog::log("SHOWBACK", Log::DEBUG, debug);
 #endif
@@ -956,15 +932,18 @@ int VirtualMachinePool::calculate_showback(
     auto debug_t_3 = std::chrono::high_resolution_clock::now();
 
     debug.str("");
-    debug << "Preparation time:        " << std::chrono::duration_cast<std::chrono::duration<double>>(debug_t_1 - debug_t_0).count();
+    debug << "Preparation time:        " << std::chrono::duration_cast<std::chrono::duration<double>>
+          (debug_t_1 - debug_t_0).count();
     NebulaLog::log("SHOWBACK", Log::DEBUG, debug);
 
     debug.str("");
-    debug << "Time to process numbers: " << std::chrono::duration_cast<std::chrono::duration<double>>(debug_t_2 - debug_t_1).count();
+    debug << "Time to process numbers: " << std::chrono::duration_cast<std::chrono::duration<double>>
+          (debug_t_2 - debug_t_1).count();
     NebulaLog::log("SHOWBACK", Log::DEBUG, debug);
 
     debug.str("");
-    debug << "Time to write to db:     " << std::chrono::duration_cast<std::chrono::duration<double>>(debug_t_3 - debug_t_2).count();
+    debug << "Time to write to db:     " << std::chrono::duration_cast<std::chrono::duration<double>>
+          (debug_t_3 - debug_t_2).count();
     NebulaLog::log("SHOWBACK", Log::DEBUG, debug);
 #endif
 
@@ -974,37 +953,74 @@ int VirtualMachinePool::calculate_showback(
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-void VirtualMachinePool::delete_attach_disk(std::unique_ptr<VirtualMachine> vm)
+void VirtualMachinePool::delete_attach_disk(std::unique_ptr<VirtualMachine> vm,
+                                            bool update_backups)
 {
-    int uid;
-    int gid;
-    int oid;
-
     VirtualMachineDisk * disk = nullptr;
+    vector<int> backup_disk_ids;
+
+    if (update_backups && vm->backups().configured())
+    {
+        vm->backup_disk_ids(backup_disk_ids);
+    }
 
     disk = vm->delete_attach_disk();
 
-    uid  = vm->get_uid();
-    gid  = vm->get_gid();
-    oid  = vm->get_oid();
+    if (disk != nullptr && update_backups && vm->backups().configured())
+    {
+        auto& backups = vm->backups();
+        int disk_id = disk->get_disk_id();
+
+        if (find(backup_disk_ids.begin(), backup_disk_ids.end(), disk_id) !=
+            backup_disk_ids.end())
+        {
+            backups.last_increment_id(-1);
+            backups.incremental_backup_id(-1);
+        }
+
+        backups.del_disk_id(disk_id);
+    }
+
+    int uid  = vm->get_uid();
+    int gid  = vm->get_gid();
+    int oid  = vm->get_oid();
+    int cid  = vm->get_cid();
+
+    vm->set_vm_info();
+
+    vm->update_history(db);
 
     update(vm.get());
-
-    vm.reset();
 
     if ( disk == nullptr )
     {
         return;
     }
 
+    if (disk->is_filesystem())
+    {
+        vm->clear_disk_context(disk->get_disk_id());
+    }
+
+    // skip image release if there is other disk using the same image
+    int      image_id;
+    set<int> image_ids;
+
+    disk->vector_value("IMAGE_ID", image_id);
+
+    vm->get_disks().get_image_ids(image_ids, uid);
+
+    bool do_image_release = image_ids.count(image_id) == 0;
+
+    vm.reset();
+
     Nebula&       nd     = Nebula::instance();
     ImageManager* imagem = nd.get_imagem();
 
     Template tmpl;
-    int      image_id;
 
+    tmpl.add("CLUSTER_ID", cid);
     tmpl.set(disk->vector_attribute());
-    tmpl.add("VMS", 0);
 
     if (disk->is_volatile())
     {
@@ -1012,18 +1028,37 @@ void VirtualMachinePool::delete_attach_disk(std::unique_ptr<VirtualMachine> vm)
     }
     else
     {
-        disk->vector_value("IMAGE_ID", image_id);
-
         Quotas::quota_del(Quotas::IMAGE, uid, gid, &tmpl);
 
         if (!disk->is_persistent())
         {
             Quotas::quota_del(Quotas::VM, uid, gid, &tmpl);
+
+            vector<unique_ptr<Template>> ds_quotas;
+            VirtualMachineDisks::image_ds_quotas(&tmpl, ds_quotas);
+
+            if (!ds_quotas.empty())
+            {
+                Quotas::quota_del(Quotas::DATASTORE, uid, gid, ds_quotas[0].get());
+            }
+        }
+
+        if (update_backups && disk->is_persistent())
+        {
+            long long original_size;
+            long long size;
+
+            if (disk->vector_value("SIZE", size) == 0 &&
+                disk->vector_value("ORIGINAL_SIZE", original_size) == 0 &&
+                size > original_size)
+            {
+                imagem->set_image_size(image_id, size);
+            }
         }
 
         const Snapshots * snaps = disk->get_snapshots();
 
-        if (snaps != nullptr)
+        if (snaps != nullptr && disk->persistent_snapshots())
         {
             imagem->set_image_snapshots(image_id, *snaps);
         }
@@ -1032,7 +1067,10 @@ void VirtualMachinePool::delete_attach_disk(std::unique_ptr<VirtualMachine> vm)
             imagem->clear_image_snapshots(image_id);
         }
 
-        imagem->release_image(oid, image_id, false);
+        if (do_image_release)
+        {
+            imagem->release_image(oid, image_id, false);
+        }
     }
 
     delete disk;
@@ -1043,19 +1081,13 @@ void VirtualMachinePool::delete_attach_disk(std::unique_ptr<VirtualMachine> vm)
 
 void VirtualMachinePool::delete_attach_nic(std::unique_ptr<VirtualMachine> vm)
 {
-    VirtualMachineNic * nic, * p_nic;
-
-    int uid;
-    int gid;
-    int oid;
-
     set<int> pre, post;
 
     Template tmpl;
 
     vm->get_security_groups(pre);
 
-    nic = vm->delete_attach_nic();
+    VirtualMachineNic * nic = vm->delete_attach_nic();
 
     if ( nic == nullptr )
     {
@@ -1064,7 +1096,10 @@ void VirtualMachinePool::delete_attach_nic(std::unique_ptr<VirtualMachine> vm)
         return;
     }
 
-    int nic_id = nic->get_nic_id();
+    int hid  = vm->get_hid();
+    int vmid = vm->get_oid();
+
+    int nic_id  = nic->get_nic_id();
 
     if (!nic->is_alias())
     {
@@ -1079,7 +1114,7 @@ void VirtualMachinePool::delete_attach_nic(std::unique_ptr<VirtualMachine> vm)
 
         vm->clear_nic_alias_context(parent_id, alias_id);
 
-        p_nic = vm->get_nic(parent_id);
+        VirtualMachineNic * p_nic = vm->get_nic(parent_id);
 
         // As NIC is an alias, parent ALIAS_IDS array should be updated
         // to remove the alias_id
@@ -1092,9 +1127,12 @@ void VirtualMachinePool::delete_attach_nic(std::unique_ptr<VirtualMachine> vm)
         p_nic->replace("ALIAS_IDS", one_util::join(p_a_ids, ','));
     }
 
-    uid  = vm->get_uid();
-    gid  = vm->get_gid();
-    oid  = vm->get_oid();
+    int uid = vm->get_uid();
+    int gid = vm->get_gid();
+    int oid = vm->get_oid();
+    int cid = vm->get_cid();
+
+    bool running_quota = vm->is_running_quota();
 
     vm->get_security_groups(post);
 
@@ -1120,26 +1158,53 @@ void VirtualMachinePool::delete_attach_nic(std::unique_ptr<VirtualMachine> vm)
 
         tmpl.set(nic_a->vector_attribute()->clone());
 
-        nic_a->release_network_leases(oid);
+        nic_a->release_network_leases(oid, &vm->nics);
 
         vm->clear_nic_alias_context(nic_id, alias_id);
     }
 
-    nic->release_network_leases(oid);
+    nic->release_network_leases(oid, &vm->nics);
 
     vm->delete_attach_alias(nic);
+
+    vm->update_mirrors();
 
     update(vm.get());
 
     vm.reset();
 
+    //Check if PCI and delete capacity from host
+    if (nic->is_pci() && hid != -1)
+    {
+        HostPool * hpool = Nebula::instance().get_hpool();
+
+        HostShareCapacity sr;
+
+        sr.vmid = vmid;
+        sr.pci.push_back(nic->vector_attribute());
+
+        if (auto host = hpool->get(hid))
+        {
+            host->del_pci(sr);
+            hpool->update(host.get());
+        }
+
+        tmpl.add("CLUSTER_ID", cid);
+        tmpl.add("PCI_NIC", 1);
+
+        if (running_quota)
+        {
+            tmpl.add("RUNNING_PCI_NIC", 1);
+        }
+    }
+
+    //Adjust quotas
     tmpl.set(nic->vector_attribute());
 
-    Quotas::quota_del(Quotas::NETWORK, uid, gid, &tmpl);
+    Quotas::quota_del(Quotas::VIRTUALMACHINE, uid, gid, &tmpl);
 
     delete nic;
 }
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
-

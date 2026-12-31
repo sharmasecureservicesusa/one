@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -31,17 +31,22 @@ module VNMMAD
             #   @param xpath_filer [String] to get the VM NICs
             #   @param deploy_id [String] refers to the VM in the hypervisor
             def initialize(vm_root, xpath_filter, deploy_id)
-                @vm_root      = vm_root
-                @deploy_id    = deploy_id
+                @vm_root   = vm_root
+                @deploy_id = deploy_id
 
-                @vm_info      = {}
+                @vm_info = {}
 
                 @deploy_id = nil if deploy_id == '-'
 
-                nics = VNMNetwork::Nics.new(hypervisor)
+                @nics       = VNMNetwork::Nics.new(hypervisor)
+                @nics_alias = VNMNetwork::Nics.new(hypervisor)
+
+                @pcis       = VNMNetwork::Nics.new(hypervisor)
+
+                return if xpath_filter.nil?
 
                 @vm_root.elements.each(xpath_filter) do |nic_element|
-                    nic = nics.new_nic
+                    nic = @nics.new_nic
 
                     nic_build_hash(nic_element, nic)
 
@@ -50,35 +55,26 @@ module VNMMAD
                         nic.get_tap(self)
                     end
 
-                    nics << nic
+                    @nics << nic
                 end
 
-                @nics = nics
-
-                nics_alias  = VNMNetwork::Nics.new(hypervisor)
-
-                if xpath_filter.nil?
-                    xpath_alias = nil
-                else
-                    xpath_alias = xpath_filter.gsub('TEMPLATE/NIC',
-                                                    'TEMPLATE/NIC_ALIAS')
-                end
-
-                @vm_root.elements.each(xpath_alias) do |nic_element|
-                    nic = nics_alias.new_nic
+                @vm_root.elements.each('TEMPLATE/NIC_ALIAS') do |nic_element|
+                    nic = @nics_alias.new_nic
 
                     nic_build_hash(nic_element, nic)
 
-                    parent = @nics.select do |n|
-                        n[:nic_id] == nic[:parent_id]
-                    end
-
-                    nic[:parent_nic] = parent.first
-
-                    nics_alias << nic
+                    @nics_alias << nic
                 end
 
-                @nics_alias = nics_alias
+                pci_xpath_filter = xpath_filter.gsub(/\/NIC/,'/PCI')
+
+                @vm_root.elements.each(pci_xpath_filter) do |ne|
+                    nic = @pcis.new_nic
+
+                    nic_build_hash(ne, nic)
+
+                    @pcis << nic
+                end
             end
 
             # Iterator on each NIC of the VM
@@ -99,6 +95,15 @@ module VNMMAD
                 end
             end
 
+            # Iterator on each PCI of the VM
+            def each_pci(&block)
+                return if @pcis.nil?
+
+                @pcis.each do |the_nic|
+                    block.call(the_nic)
+                end
+            end
+
             def each_nic_all(&block)
                 all_nics = @nics
 
@@ -113,6 +118,14 @@ module VNMMAD
                 all_nics.each do |the_nic|
                     block.call(the_nic)
                 end
+            end
+
+            def parent(nic_alias)
+                @nics.each do |the_nic|
+                    return the_nic if the_nic[:nic_id] == nic_alias[:parent_id]
+                end
+
+                nil
             end
 
             # Access an XML Element of the VM
@@ -141,6 +154,16 @@ module VNMMAD
                 vm_id = @vm_root.root.elements['ID'].text
 
                 "#{ds_location}/#{ds_id}/#{vm_id}"
+            end
+
+            def changes
+                changes = {}
+
+                @vm_root.elements['TEMPLATE/VNET_UPDATE'].each do |elem|
+                    changes[elem.name.downcase.to_sym] = elem.text
+                end
+
+                changes
             end
 
             private

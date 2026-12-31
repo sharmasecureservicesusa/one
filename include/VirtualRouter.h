@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -25,7 +25,8 @@
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
-struct RequestAttributes;
+class RequestAttributes;
+class VirtualMachineNic;
 
 /**
  *  The VirtualRouter class.
@@ -33,8 +34,6 @@ struct RequestAttributes;
 class VirtualRouter : public PoolObjectSQL
 {
 public:
-
-    virtual ~VirtualRouter() = default;
 
     /**
      * Function to print the VirtualRouter object into a string in XML format
@@ -161,7 +160,7 @@ public:
      *    @param  check_lock for check if the resource is lock or not
      */
     static void set_auth_request(int uid, AuthRequest& ar, Template *tmpl,
-                                bool check_lock);
+                                 bool check_lock);
 
 
     // -------------------------------------------------------------------------
@@ -214,7 +213,7 @@ private:
      *
      *    @return 0 on success, -1 otherwise
      */
-    int from_xml(const std::string &xml_str);
+    int from_xml(const std::string &xml_str) override;
 
     // *************************************************************************
     // Constructor
@@ -276,10 +275,11 @@ private:
      * Releases the network lease taken by this NIC
      *
      * @param nic NIC to be released
+     * @param remaining router template after detach, or nullptr for full removal
      *
      * @return 0 on success, -1 otherwise
      */
-    int release_network_leases(const VectorAttribute  * nic);
+    int release_network_leases(const VirtualMachineNic * nic, const Template * remaining);
 
     /**
      * Returns the nic with the giver nic_id, or 0

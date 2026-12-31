@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -22,6 +22,7 @@
 #include <memory>
 
 #include "VirtualMachineAttribute.h"
+#include "Image.h"
 #include "Snapshots.h"
 #include "NebulaUtil.h"
 
@@ -34,9 +35,12 @@ class VirtualMachineDisk : public VirtualMachineAttribute
 {
 public:
     VirtualMachineDisk(VectorAttribute *va, int id):
-        VirtualMachineAttribute(va, id), snapshots(0){};
+        VirtualMachineAttribute(va, id), snapshots(0) {};
 
-    virtual ~VirtualMachineDisk()
+    VirtualMachineDisk(const VirtualMachineDisk&) = delete;
+    VirtualMachineDisk& operator=(const VirtualMachineDisk&) = delete;
+
+    ~VirtualMachineDisk() override
     {
         delete snapshots;
     };
@@ -56,17 +60,9 @@ public:
         return is_flag("PERSISTENT");
     }
 
-    Snapshots::AllowOrphansMode allow_orphans() const
-    {
-        std::string orphans;
+    bool persistent_snapshots() const;
 
-        if (vector_value("ALLOW_ORPHANS", orphans) == -1)
-        {
-            orphans = Snapshots::DENY;
-        }
-
-        return Snapshots::str_to_allow_orphans_mode(one_util::toupper(orphans));
-    }
+    Snapshots::AllowOrphansMode allow_orphans() const;
 
     void set_attach()
     {
@@ -93,14 +89,16 @@ public:
         return is_flag("CLONING");
     }
 
-    void set_active_snapshot()
+    void set_active_snapshot(const std::string& fs_freeze)
     {
         set_flag("DISK_SNAPSHOT_ACTIVE");
+        replace("DISK_SNAPSHOT_FS_FREEZE", fs_freeze);
     };
 
     void clear_active_snapshot()
     {
         clear_flag("DISK_SNAPSHOT_ACTIVE");
+        remove("DISK_SNAPSHOT_FS_FREEZE");
     };
 
     bool is_active_snapshot() const
@@ -156,6 +154,13 @@ public:
      *  Return the TM_MAD_SYSTEM attribute
      */
     std::string get_tm_mad_system() const;
+
+    /**
+     *  Check if the disk supports interactive backups, as set by the
+     *  INTERACTIVE_BACKUP and INTERACTIVE_BACKUP_FORMATS attributes of the
+     *  TM_MAD_CONF of the disk's TM_MAD
+     */
+    bool support_interactive() const;
 
     /* ---------------------------------------------------------------------- */
     /* Image Manager Interface                                                */
@@ -220,7 +225,7 @@ public:
             return 0;
         }
 
-        return snapshots->get_total_size();
+        return snapshots->total_size();
     }
 
     /**
@@ -235,7 +240,7 @@ public:
             return 0;
         }
 
-        return snapshots->get_snapshot_size(snap_id);
+        return snapshots->snapshot_size(snap_id);
     }
 
     /**
@@ -282,7 +287,8 @@ public:
      *    @param error if any
      *    @return the id of the new snapshot or -1 if error
      */
-    int create_snapshot(const std::string& name, std::string& error);
+    int create_snapshot(const std::string& name, std::string& error,
+                        const std::string& fs_freeze);
 
     /**
      *  Sets the snap_id as active, the VM will boot from it next time
@@ -301,8 +307,40 @@ public:
      *    @param io delete ds quotas from image owners
      *    @param vo delete ds quotas from vm owners
      */
-    void delete_snapshot(int snap_id, Template **ds_quota, Template **vm_quota,
-            bool& io, bool& vo);
+    void revert_snapshot_quotas(int snap_id, Template& ds_quota, Template& vm_quota,
+                                bool& io, bool& vo);
+
+    /**
+     *  Deletes the snap_id from the list
+     *    @param snap_id of the snapshot
+     *    @param ds_quotas template with snapshot usage for the DS quotas
+     *    @param vm_quotas template with snapshot usage for the VM quotas
+     *    @param io delete ds quotas from image owners
+     *    @param vo delete ds quotas from vm owners
+     */
+    void delete_snapshot(int snap_id, Template& ds_quota, Template& vm_quota,
+                         bool& io, bool& vo);
+
+    /**
+     *  Deletes all younger (bigger snap_id) snapshots
+     *    @param snap_id of the last snapshot to keep
+     *    @param ds_quotas template with snapshot usage for the DS quotas
+     *    @param vm_quotas template with snapshot usage for the VM quotas
+     *    @param io delete ds quotas from image owners
+     *    @param vo delete ds quotas from vm owners
+     */
+    void delete_younger_snapshots(int snap_id, Template& ds_quota, Template& vm_quota,
+        bool& io, bool& vo);
+
+    /**
+     *  Check if the disk supports snapshots
+     *
+     *  @return true if the disk supports snapshots
+     */
+    bool snapshot_support() const
+    {
+        return !is_volatile() && !is_filesystem();
+    }
 
     /* ---------------------------------------------------------------------- */
     /* Disk resize functions                                                  */
@@ -315,24 +353,25 @@ public:
 
     /**
      *  Calculate the quotas for a resize operation on the disk
-     *    @param new_size of disk
+     *    @param delta_size = new_size - old_size
      *    @param dsdeltas increment in datastore usage
      *    @param vmdelta increment in system datastore usage
      *    @param do_img_owner quotas counter allocated for image uid/gid
      *    @param do_vm_owner quotas counter allocated for vm uid/gid
      *
      */
-   void resize_quotas(long long new_size, Template& dsdelta, Template& vmdelta,
-           bool& do_img_owner, bool& do_vm_owner);
+    void resize_quotas(long long delta_size, Template& dsdelta, Template& vmdelta,
+                       bool& do_img_owner, bool& do_vm_owner);
 
     /* ---------------------------------------------------------------------- */
     /* Disk space usage functions                                             */
     /* ---------------------------------------------------------------------- */
 
     /**
+     *  @param include_snapshots count also disk snapshot size
      *  @return the space required by this disk in the system datastore
      */
-    long long system_ds_size() const;
+    long long system_ds_size(bool include_snapshots) const;
 
     /**
      *  @return the space required by this disk in the image datastore
@@ -360,6 +399,16 @@ public:
      *    @param stream to write the disk XML description
      */
     void to_xml_short(std::ostringstream& oss) const;
+
+    /* ---------------------------------------------------------------------- */
+    /* Disk requirements helpers                                              */
+    /* ---------------------------------------------------------------------- */
+    /**
+     *  Checks if the disk is a file system
+     *
+     *  @return true if the disk should be skipped
+     */
+    bool is_filesystem() const;
 
 private:
 
@@ -407,9 +456,7 @@ public:
      *  Creates an empty disk set
      */
     VirtualMachineDisks(bool dispose):
-        VirtualMachineAttributeSet(dispose){};
-
-    virtual ~VirtualMachineDisks(){};
+        VirtualMachineAttributeSet(dispose) {};
 
     /**
      *  Function used to initialize the attribute map based on a vector of DISK
@@ -435,9 +482,9 @@ public:
     class DiskIterator : public AttributeIterator
     {
     public:
-        DiskIterator():AttributeIterator(){};
-        DiskIterator(const AttributeIterator& dit):AttributeIterator(dit){};
-        virtual ~DiskIterator(){};
+        DiskIterator():AttributeIterator() {};
+        DiskIterator(const AttributeIterator& dit):AttributeIterator(dit) {};
+        virtual ~DiskIterator() {};
 
         VirtualMachineDisk * operator*() const
         {
@@ -475,11 +522,12 @@ public:
     /**
      *  Computes the storage needed in the system datastore. The static version
      *  uses the disk definitions in the template (first argument)
+     *    @param include_snapshots count also disk snapshot size
      *    @return the total disk SIZE that the VM instance needs in the system DS
      */
-    long long system_ds_size();
+    long long system_ds_size(bool include_snapshots);
 
-    static long long system_ds_size(Template * ds_tmpl);
+    static long long system_ds_size(Template * ds_tmpl, bool include_snapshots);
 
     /**
      *  Completes the information of the disks (IMAGE_ID, SIZE...)
@@ -514,6 +562,19 @@ public:
      */
     void get_image_ids(std::set<int>& ids, int uid);
 
+    /**
+     *  Marshall disks in XML format with just essential information
+     *    @param xml string to write the disk XML description
+     */
+    std::string& to_xml_short(std::string& xml);
+
+    /**
+     *  Check if a tm_mad is valid for each Virtual Machine Disk and set
+     *  clone_target and ln_target
+     *  @param tm_mad is the tm_mad for system datastore chosen
+     */
+    int check_tm_mad(const std::string& tm_mad, std::string& error);
+
     /* ---------------------------------------------------------------------- */
     /* Image Manager Interface                                                */
     /* ---------------------------------------------------------------------- */
@@ -528,8 +589,8 @@ public:
      *  @return 0 if success
      */
     int get_images(int vm_id, int uid, const std::string& tm_mad_sys,
-            std::vector<Attribute *> disks, VectorAttribute * context,
-            std::string& error_str);
+                   std::vector<VectorAttribute *>& disks, VectorAttribute * context,
+                   bool is_q35, std::string& error_str);
 
     /**
      *  Release the images in the disk set
@@ -585,9 +646,10 @@ public:
     /**
      *  Sets the attach attribute to the given disk
      *    @param disk_id of the DISK
+     *    @param error reason
      *    @return 0 if the disk_id was found -1 otherwise
      */
-    int set_attach(int disk_id);
+    int set_attach(int disk_id, std::string& error);
 
     /**
      *  Cleans the attach attribute from the disk
@@ -604,14 +666,19 @@ public:
      *     @param uid of VM owner
      *     @param cluster_id where the VM is running
      *     @param vdisk VectorAttribute for the new disk
+     *     @param tsys tm_mad_sys mode to deploy the disks
+     *     @param is_q35 Q35/virt guest
      *     @param vcontext VectorAttribute for the CONTEXT disk, 0 if none
      *     @param error
      *
      *     @return Pointer to the new disk or 0 in case of error
      */
     VirtualMachineDisk * set_up_attach(int vmid, int uid, int cluster_id,
-            VectorAttribute * vdisk, const std::string& tsys,
-            VectorAttribute * vcontext, std::string& error);
+                                       VectorAttribute * vdisk,
+                                       const std::string& tsys,
+                                       bool is_q35,
+                                       const VectorAttribute * vcontext,
+                                       std::string& error);
 
     /* ---------------------------------------------------------------------- */
     /* Save as Interface                                                      */
@@ -622,7 +689,7 @@ public:
     VirtualMachineDisk * get_saveas() const
     {
         return static_cast<VirtualMachineDisk *>(
-                get_attribute("HOTPLUG_SAVE_AS_ACTIVE"));
+                       get_attribute("HOTPLUG_SAVE_AS_ACTIVE"));
     }
 
     /**
@@ -636,7 +703,7 @@ public:
      *    @return -1 if the image cannot saveas, 0 on success
      */
     int set_saveas(int disk_id, int snap_id, int &iid, long long &size,
-            std::string& err_str);
+                   std::string& err_str);
 
     /**
      *  Set save attributes for the disk
@@ -664,7 +731,7 @@ public:
      *    @return -1 if failure
      */
     int get_saveas_info(int& disk_id, std::string& source, int& image_id,
-            std::string& snap_id, std::string& tm_mad, std::string& ds_id) const;
+                        std::string& snap_id, std::string& tm_mad, std::string& ds_id) const;
 
     /* ---------------------------------------------------------------------- */
     /* Resize disk Interface                                                  */
@@ -694,7 +761,7 @@ public:
      *
      *     @return 0 on success
      */
-	int set_up_resize(int disk_id, long size, std::string& error);
+    int set_up_resize(int disk_id, long size, std::string& error);
 
     /* ---------------------------------------------------------------------- */
     /* SNAPSHOT interface                                                     */
@@ -702,8 +769,13 @@ public:
     VirtualMachineDisk * get_active_snapshot() const
     {
         return static_cast<VirtualMachineDisk *>(
-                get_attribute("DISK_SNAPSHOT_ACTIVE"));
+                       get_attribute("DISK_SNAPSHOT_ACTIVE"));
     }
+
+    /**
+     *  @return true if any of the disks has snapshots
+     */
+    bool has_snapshots();
 
     /**
      *  Set the snapshots for a disk
@@ -737,7 +809,7 @@ public:
      *    @param snap_id of the snapshot
      */
     int get_active_snapshot(int& ds_id, std::string& tm_mad, int& disk_id,
-            int& snap_id) const;
+                            int& snap_id) const;
     /**
      *  Creates a new snapshot of the given disk
      *    @param disk_id of the disk
@@ -745,7 +817,8 @@ public:
      *    @param error if any
      *    @return the id of the new snapshot or -1 if error
      */
-    int create_snapshot(int disk_id, const std::string& name, std::string& error);
+    int create_snapshot(int disk_id, const std::string& name, std::string& error,
+                        const std::string& fs_freeze);
 
     /**
      *  Sets the snap_id as active, the VM will boot from it next time
@@ -766,8 +839,8 @@ public:
      *    @param io delete ds quotas from image owners
      *    @param vo delete ds quotas from vm owners
      */
-    void delete_snapshot(int disk_id, int snap_id, Template **ds_quota,
-            Template **vm_quota, bool& io, bool& vo);
+    void delete_snapshot(int disk_id, int snap_id, Template& ds_quota, Template& vm_quota,
+                         bool& io, bool& vo);
 
     /**
      *  Renames a given snapshot
@@ -785,26 +858,40 @@ public:
      *     @param vm_quotas The SYSTEM_DISK_SIZE freed by the deleted snapshots
      *     @param ds_quotas The DS SIZE freed from image datastores.
      */
-    void delete_non_persistent_snapshots(Template **vm_quotas,
+    void delete_non_persistent_snapshots(Template &vm_quotas,
                                          std::vector<Template *> &ds_quotas);
 
+    /* ---------------------------------------------------------------------- */
+    /* BACKUP interface                                                       */
+    /* ---------------------------------------------------------------------- */
     /**
-     *  Marshall disks in XML format with just essential information
-     *    @param xml string to write the disk XML description
+     * Returns upper limit of the disk size needed to do a VM backup
+     *  @param ds_quota The Datastore quota
+     *  @param disk_ids effective disk IDs to include
      */
-    std::string& to_xml_short(std::string& xml);
+    long long backup_size(Template &ds_quota,
+                          const std::vector<int>& disk_ids);
 
     /**
-     *  Check if a tm_mad is valid for each Virtual Machine Disk and set
-     *  clone_target and ln_target
-     *  @param tm_mad is the tm_mad for system datastore chosen
+     *  Returns true if the selected disks support incremental backups.
+     *
+     *  @param do_volatile consider volatile disks for incremental backups
+     *  @param disk_ids Selected disk IDs; empty means all disks
      */
-    int check_tm_mad(const std::string& tm_mad, std::string& error);
+    bool backup_increment(bool do_volatile, const std::vector<int>& disk_ids);
+
+    /**
+     *  Returns list of disk IDs, ready for backup
+     *
+     *  @param do_volatile consider volatile disks
+     *  @param ids output list of eligible disks.
+     */
+    void backup_disk_ids(bool do_volatile, std::vector<int>& ids);
 
 protected:
 
     VirtualMachineAttribute * attribute_factory(VectorAttribute * va,
-        int id) const
+                                                int id) const override
     {
         return new VirtualMachineDisk(va, id);
     };
@@ -821,10 +908,9 @@ private:
      *     with its bus (DEV_PREFIX)
      *     @param used_targets that cannot be used
      */
-    void assign_disk_targets(
+    static void assign_disk_targets(
             std::queue<std::pair <std::string, VirtualMachineDisk *> >& dqueue,
             std::set<std::string>& used_targets);
 };
 
 #endif  /*VIRTUAL_MACHINE_DISK_H_*/
-

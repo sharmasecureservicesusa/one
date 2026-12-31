@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -14,75 +14,39 @@
 # limitations under the License.                                             #
 #--------------------------------------------------------------------------- #
 
+require 'time'
+require 'fileutils'
 require 'one_helper'
 require 'one_helper/onevm_helper'
-require 'rubygems'
-require 'time'
+require 'opennebula/host'
+require 'opennebula/host_pool'
+require 'opennebula/system'
 
 # implements onehost command
 class OneHostHelper < OpenNebulaHelper::OneHelper
 
     TEMPLATE_XPATH = '//HOST/TEMPLATE'
-    HYBRID = {
-        :ec2 => {
-            :help => <<-EOT.unindent
-                #-----------------------------------------------------------------------
-                # Supported EC2 AUTH ATTRIBUTTES:
-                #
-                #  REGION_NAME = <the name of the ec2 region>
-                #
-                #  EC2_ACCESS = <Your ec2 access key id>
-                #  EC2_SECRET = <Your ec2 secret key>
-                #
-                #  CAPACITY = [
-                #    M1_SMALL  = <number of machines m1.small>,
-                #    M1_XLARGE = <number of machines m1.xlarge>,
-                #    M1_LARGE  = <number of machines m1.large>
-                #  ]
-                #
-                # You can set any machine type supported by ec2
-                # See your ec2_driver.conf for more information
-                #
-                #-----------------------------------------------------------------------
-            EOT
-        },
-        :az => {
-            :help => <<-EOT.unindent
-                #-----------------------------------------------------------------------
-                # Mandatory AZURE ATTRIBUTTES:
-                #
-                # AZ_SUB    = "XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"
-                # AZ_CLIENT = "XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"
-                # AZ_SECRET = "XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"
-                # AZ_TENANT = "XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"
-                # AZ_REGION = "XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"
-                #
-                # CAPACITY=[
-                #   STANDARD_B1LS =<number of machines Standard_B1ls>,
-                #   STANDARD_A1_V2=<number of machines Standard_A1_v2>
-                # ]
-                #
-                # Optional AZURE ATTRIBUTES:
-                #
-                # AZ_RGROUP = ""
-                #
-                # You can set any machine type supported by azure
-                # See your az_driver.conf for more information
-                #
-                #-----------------------------------------------------------------------
-            EOT
-        }
-    }
-
     VERSION_XPATH = "#{TEMPLATE_XPATH}/VERSION"
 
     MONITORING = {
-        'FREE_CPU'    => 'CAPACITY',
-        'FREE_MEMORY' => 'CAPACITY',
-        'USED_CPU'    => 'CAPACITY',
-        'USED_MEMORY' => 'CAPACITY',
-        'NETRX'       => 'SYSTEM',
-        'NETTX'       => 'SYSTEM'
+        'FREE_CPU'              => 'CAPACITY',
+        'FREE_CPU_FORECAST'     => 'CAPACITY',
+        'FREE_CPU_FORECAST_FAR' => 'CAPACITY',
+        'FREE_MEMORY'              => 'CAPACITY',
+        'FREE_MEMORY_FORECAST'     => 'CAPACITY',
+        'FREE_MEMORY_FORECAST_FAR' => 'CAPACITY',
+        'USED_CPU'                 => 'CAPACITY',
+        'USED_CPU_FORECAST'        => 'CAPACITY',
+        'USED_CPU_FORECAST_FAR'    => 'CAPACITY',
+        'USED_MEMORY'              => 'CAPACITY',
+        'USED_MEMORY_FORECAST'     => 'CAPACITY',
+        'USED_MEMORY_FORECAST_FAR' => 'CAPACITY',
+        'NETRX'               => 'SYSTEM',
+        'NETRX_FORECAST'      => 'SYSTEM',
+        'NETRX_FORECAST_FAR'  => 'SYSTEM',
+        'NETTX'               => 'SYSTEM',
+        'NETTX_FORECAST'      => 'SYSTEM',
+        'NETTX_FORECAST_FARR' => 'SYSTEM'
     }
 
     def self.rname
@@ -231,18 +195,18 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
         end
     end
 
-    def set_hybrid(type, path)
-        k = type.to_sym
-
-        return unless HYBRID.key?(k)
-
-        return OpenNebulaHelper.editor_input(HYBRID[k][:help]) if path.nil?
-
-        File.read(path)
-    end
-
     NUM_THREADS = 15
     def sync(host_ids, options)
+        # HostSyncManager lives in the driver tree and is only shipped with the
+        # server packages. It is required lazily here so that a CLI-only install
+        # (opennebula-tools) keeps working for every other onehost subcommand,
+        # and only 'onehost sync' degrades when the driver libs are absent.
+        begin
+            require 'HostSyncManager'
+        rescue LoadError
+            return -1, "'onehost sync' is only available on the frontend."
+        end
+
         if Process.uid.zero? || Process.gid.zero?
             STDERR.puts("Cannot run 'onehost sync' as root")
             exit(-1)
@@ -268,12 +232,7 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
 
         cluster_id = options[:cluster]
 
-        # Get remote_dir (implies oneadmin group)
-        rc = OpenNebula::System.new(@client).get_configuration
-        return -1, rc.message if OpenNebula.is_error?(rc)
-
-        conf = rc
-        remote_dir = conf['SCRIPTS_REMOTE_DIR']
+        sync_manager = HostSyncManager.new
 
         # Verify the existence of REMOTES_LOCATION
         if !File.directory? REMOTES_LOCATION
@@ -303,17 +262,10 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
                 next if host['CLUSTER_ID'].to_i != cluster_id
             end
 
-            vm_mad = host['VM_MAD'].downcase
             state = host['STATE']
-
-            # Skip this host from remote syncing if it's a PUBLIC_CLOUD host
-            next if host['TEMPLATE/PUBLIC_CLOUD'] == 'YES'
 
             # Skip this host from remote syncing if it's OFFLINE
             next if Host::HOST_STATES[state.to_i] == 'OFFLINE'
-
-            # Skip this host if it is a vCenter cluster
-            next if vm_mad == 'vcenter'
 
             host_version = host['TEMPLATE/VERSION']
 
@@ -339,6 +291,7 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
 
         # Run the jobs in threads
         host_errors = []
+        host_stale  = []
         queue_lock = Mutex.new
         error_lock = Mutex.new
         total = queue.length
@@ -363,31 +316,24 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
 
                     print_update_info(total - size, total, host['NAME'])
 
-                    if options[:ssh]
-                        sync_cmd = "ssh #{host['NAME']}" \
-                                   " rm -rf '#{remote_dir}' 2>/dev/null;" \
-                                   " mkdir -p '#{remote_dir}' 2>/dev/null &&" \
-                                   " scp -rp #{REMOTES_LOCATION}/*" \
-                                   " #{host['NAME']}:#{remote_dir} 2> /dev/null"
-                    else
-                        sync_cmd = "rsync -Laz --delete #{REMOTES_LOCATION}/" \
-                                   " #{host['NAME']}:#{remote_dir}/"
-                    end
+                    copy_method = options[:ssh] ? :ssh : :rsync
+                    rc = sync_manager.update_remotes(host['NAME'],
+                                                     nil,
+                                                     copy_method)
 
-                    retries = 3
+                    if rc == 0
+                        rc, pids = sync_manager.stop_stale_monitord_clients(
+                            host['NAME']
+                        )
 
-                    begin
-                        `#{sync_cmd} 2>/dev/null`
-                    rescue IOError
-                        # Workaround for broken Ruby 2.5
-                        # https://github.com/OpenNebula/one/issues/3229
-                        if (retries -= 1) > 0
-                            sleep 1
-                            retry
+                        if !pids.empty?
+                            error_lock.synchronize do
+                                host_stale << host['NAME']
+                            end
                         end
                     end
 
-                    if $CHILD_STATUS.nil? || !$CHILD_STATUS.success?
+                    if rc != 0
                         error_lock.synchronize do
                             host_errors << host['NAME']
                         end
@@ -402,6 +348,13 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
         ts.each {|t| t.join }
 
         puts
+
+        if !host_stale.empty?
+            puts 'Stopped the monitoring client running from the old ' \
+                 'remotes directory on the following hosts, monitord ' \
+                 'restarts it from the synced remotes:'
+            host_stale.each {|h| puts "* #{h}" }
+        end
 
         if host_errors.empty?
             puts 'All hosts updated successfully.'
@@ -438,17 +391,9 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
                 next if host['CLUSTER_ID'].to_i != cluster_id
             end
 
-            state = host['STATE']
-
-            # Skip this host from remote syncing if it's a PUBLIC_CLOUD host
-            next if host['TEMPLATE/PUBLIC_CLOUD'] == 'YES'
-
-            # Skip this host from remote syncing if it's OFFLINE
-            next if Host::HOST_STATES[state.to_i] == 'OFFLINE'
-
             rc = host.forceupdate
 
-            host_errors << host['NAME'] if OpenNebula.is_error?(rc)
+            host_errors << "#{host['NAME']}: #{rc.message}" if OpenNebula.is_error?(rc)
         end
 
         if host_errors.empty?
@@ -468,10 +413,7 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
         n_elems = options[:n_elems] || 8
 
         # Different available size units
-        units = %w[K M G T]
-
-        # Attrs that need units conversion
-        attrs = %w[FREE_MEMORY USED_MEMORY]
+        units = ['K', 'M', 'G', 'T']
 
         if unit && !units.include?(unit)
             STDERR.puts "Invalid unit `#{unit}`"
@@ -515,7 +457,7 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
         # Parse dcollected data
         x = monitoring_data.collect {|v| Time.at(v[0].to_i).strftime('%H:%M') }
         y = monitoring_data.collect do |v|
-            if attrs.include?(attr)
+            if attr.match(/_MEMORY/)
                 # GB is the default unit
                 v = OpenNebulaHelper.bytes_to_unit(v[1].to_i, unit).round(2)
                 "#{v} #{unit}B"
@@ -526,7 +468,7 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
 
         title = ''
         title << "Host #{host.id} #{attr} "
-        title << "in #{unit}B " if unit && attrs.include?(attr)
+        title << "in #{unit}B " if unit && attr.match(/_MEMORY/)
         title << "from #{start_d} to #{end_d}"
 
         x = x.last(n_elems)
@@ -692,7 +634,14 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
         end
 
         if numa_nodes && !numa_nodes.empty?
-            print_numa_nodes(numa_nodes)
+            begin
+                monitoring_numa =
+                    host.to_hash['HOST']['MONITORING']['NUMA_NODE']
+            rescue StandardError
+                monitoring_numa = nil
+            end
+
+            print_numa_nodes(numa_nodes, monitoring_numa)
         end
 
         puts
@@ -701,7 +650,7 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
 
         format = '%-30.30s %36s %4s %10s'
         CLIHelper.print_header(format(format, 'NAME',
-                                      'IMPORT_ID', 'CPU', 'MEMORY'),
+                                      'DEPLOY_ID', 'CPU', 'MEMORY'),
                                true)
 
         wilds.each do |wild|
@@ -719,8 +668,9 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
                              line[/CPU/]
                          end[0].split('=')[1].tr('"', ' ').strip
             else
-                name = wild['DEPLOY_ID']
-                import = memory = cpu = '-'
+                name = wild['VM_NAME']
+                import = wild['DEPLOY_ID']
+                memory = cpu = '-'
             end
 
             puts format(format, name, import, cpu, memory)
@@ -738,6 +688,33 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
     end
 
     def print_pcis(pcis)
+        total_vfs = Hash.new(0)
+        available_vfs = Hash.new(0)
+
+        pcis.each do |pci|
+            next unless pci['SRIOV'] == 'vf' && pci['PF_ADDRESS']
+
+            total_vfs[pci['PF_ADDRESS']]     += 1
+            available_vfs[pci['PF_ADDRESS']] += 1 if pci['VMID'] == '-1'
+        end
+
+        pcis = pcis.map do |pci|
+            next pci unless pci['SRIOV'] == 'pf'
+
+            total     = total_vfs[pci['ADDRESS']]
+            available = available_vfs[pci['ADDRESS']]
+
+            pci.merge('VFS' => "#{available}/#{total}")
+        end
+
+        extra_columns = {
+            :IFNAME       => 'Network interface',
+            :SRIOV        => 'SR-IOV role',
+            :PF_IFNAME    => 'Parent PF interface',
+            :VFS          => 'Available/total virtual functions',
+            :ESWITCH_MODE => 'Embedded switch mode'
+        }.select {|name, _| pcis.any? {|pci| pci.key?(name.to_s) } }
+
         puts
         CLIHelper.print_header('PCI DEVICES', false)
         puts
@@ -771,18 +748,50 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
                 d['VENDOR_NAME']
             end
 
-            default :VM, :ADDR, :TYPE, :NAME
+            extra_columns.each do |name, description|
+                column name, description, :size => name.to_s.length,
+                       :left => true, :adjust => true do |d|
+                    d[name.to_s] || '-'
+                end
+            end
+
+            default :VM, :ADDR, :TYPE, :NAME, *extra_columns.keys
         end
 
         table.show(pcis)
     end
 
-    def print_numa_nodes(numa_nodes)
+    def print_numa_nodes(numa_nodes, monitoring)
         numa_nodes = get_numa_data(numa_nodes)
+
+        merge_numa_monitoring(numa_nodes, monitoring)
 
         print_numa_cores(numa_nodes)
         print_numa_memory(numa_nodes)
         print_numa_hugepages(numa_nodes)
+    end
+
+    def merge_numa_monitoring(numa_nodes, monitoring)
+        return if monitoring.nil?
+
+        monitoring = [monitoring] if monitoring.class == Hash
+
+        numa_nodes.each do |node|
+            mon_node = monitoring.find {|x| x['NODE_ID'] == node['NODE_ID'] }
+
+            next if mon_node.nil?
+
+            node['MEMORY']['FREE'] = mon_node['MEMORY']['FREE']
+            node['MEMORY']['USED'] = mon_node['MEMORY']['USED']
+
+            node['HUGEPAGE'] = [node['HUGEPAGE']].flatten.compact
+            mon_node['HUGEPAGE'] = [mon_node['HUGEPAGE']].flatten.compact
+
+            node['HUGEPAGE'].each do |hp|
+                mon_hp = mon_node['HUGEPAGE'].find {|x| x['SIZE'] == hp['SIZE'] }
+                hp['FREE'] = mon_hp['FREE'] unless mon_hp.nil?
+            end
+        end
     end
 
     def get_numa_data(numa_nodes)
@@ -805,11 +814,15 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
     end
 
     def get_numa_cores(cores)
+        return unless cores
+
         ret  = ''
         free = 0
         used = 0
 
         [cores].flatten.each do |info|
+            next unless info['CPUS']
+
             core = info['CPUS'].split(',')
 
             core.uniq! do |c|
@@ -894,7 +907,11 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
             end
 
             column :USED_REAL, 'Used memory', :size => 20, :left => true do |d|
-                OpenNebulaHelper.unit_to_str(d['MEMORY']['USED'].to_i, {})
+                if d['MEMORY']['USED'].nil?
+                    '-'
+                else
+                    OpenNebulaHelper.unit_to_str(d['MEMORY']['USED'].to_i, {})
+                end
             end
 
             column :USED_ALLOCATED, 'U memory',
@@ -903,7 +920,11 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
             end
 
             column :FREE, 'Free memory', :size => 8, :left => true do |d|
-                OpenNebulaHelper.unit_to_str(d['MEMORY']['FREE'].to_i, {})
+                if d['MEMORY']['FREE'].nil?
+                    '-'
+                else
+                    OpenNebulaHelper.unit_to_str(d['MEMORY']['FREE'].to_i, {})
+                end
             end
 
             default :NODE_ID, :TOTAL, :USED_REAL, :USED_ALLOCATED, :FREE
@@ -941,7 +962,7 @@ class OneHostHelper < OpenNebulaHelper::OneHelper
             end
 
             column :FREE, 'Free pages', :size => 8, :left => true do |d|
-                d['HUGEPAGE']['FREE']
+                d['HUGEPAGE']['FREE'] || '-'
             end
 
             column :USED, 'allocated pages', :size => 8, :left => true do |d|

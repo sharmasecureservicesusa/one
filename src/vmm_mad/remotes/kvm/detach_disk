@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -16,8 +16,11 @@
 # limitations under the License.                                             #
 #--------------------------------------------------------------------------- #
 
-source $(dirname $0)/../../etc/vmm/kvm/kvmrc
-source $(dirname $0)/../../scripts_common.sh
+DRIVER_PATH="$(dirname $0)"
+source "${DRIVER_PATH}/../../etc/vmm/kvm/kvmrc"
+source "${DRIVER_PATH}/../../scripts_common.sh"
+
+XPATH="${DRIVER_PATH}/../../datastore/xpath.rb"
 
 DOMAIN="$1"
 SOURCE="$2"
@@ -29,12 +32,17 @@ DETACH_PARAMS="--domain $DOMAIN --target $TARGET"
 exec_and_log "virsh --connect $LIBVIRT_URI detach-disk $DETACH_PARAMS" \
     "Could not detach $TARGET from $DOMAIN"
 
-virsh --connect $LIBVIRT_URI dumpxml $DOMAIN | \
-    xmllint -xpath "//disk/target[@dev='$TARGET']" - >/dev/null 2>&1
+# libvirt can return before the guest finishes unplugging the disk.
+# Check immediately, then retry five times at five-second intervals.
+for ((attempt = 0; attempt <= 5; attempt++)); do
+    [ "$attempt" -eq 0 ] || sleep 1
 
-if [ $? -eq 0 ] ; then
-    error_message "Could not detach $TARGET from $DOMAIN"
-    exit -1
-fi
+    if xml=$(timeout -k 1 7 virsh --connect "$LIBVIRT_URI" dumpxml "$DOMAIN" 2>/dev/null) &&
+        "$XPATH" "/domain[not(devices/disk/target[@dev='$TARGET'])]/name" \
+            <<< "$xml" >/dev/null 2>&1; then
+        exit 0
+    fi
+done
 
-exit 0
+error_message "Could not detach $TARGET from $DOMAIN"
+exit 255

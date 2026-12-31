@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -25,13 +25,16 @@ class TransferManager;
 class DispatchManager;
 class VirtualMachineManager;
 class ImageManager;
+class BackupJobPool;
 class ClusterPool;
 class HostPool;
 class ImagePool;
+class DatastorePool;
 class SecurityGroupPool;
 class VirtualMachinePool;
 class VirtualMachine;
-struct RequestAttributes;
+class VirtualNetworkPool;
+class RequestAttributes;
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
@@ -48,8 +51,6 @@ public:
         : Listener("Life Cycle Manager")
     {
     };
-
-    ~LifeCycleManager() = default;
 
     /**
      *  This functions starts a new thread for the Life-cycle Manager. This
@@ -82,7 +83,7 @@ public:
     // -------------------------------------------------------------------------
     void start_prolog_migrate(VirtualMachine* vm);
 
-    void revert_migrate_after_failure(VirtualMachine* vm);
+    void revert_migrate_after_failure(VirtualMachine* vm, bool live);
 
     void trigger_save_success(int vid);
     void trigger_save_failure(int vid);
@@ -145,6 +146,18 @@ public:
     void trigger_resize_success(int vid);
     void trigger_resize_failure(int vid);
 
+    void trigger_disk_restore_success(int vid);
+    void trigger_disk_restore_failure(int vid);
+
+    void trigger_backup_success(int vid);
+    void trigger_backup_failure(int vid);
+
+    void trigger_exec_success(int vid);
+    void trigger_exec_failure(int vid);
+
+    void trigger_exec_cancel_success(int vid);
+    void trigger_exec_cancel_failure(int vid);
+
     // -------------------------------------------------------------------------
     // External Actions, triggered by user requests
     // -------------------------------------------------------------------------
@@ -152,7 +165,6 @@ public:
     void trigger_suspend(int vid, const RequestAttributes& ra);
     void trigger_restore(int vid, const RequestAttributes& ra);
     void trigger_stop(int vid, const RequestAttributes& ra);
-    void trigger_checkpoint(int vid);
     void trigger_migrate(int vid, const RequestAttributes& ra,
                          VMActions::Action vm_action);
     void trigger_migrate(int vid, const RequestAttributes& ra)
@@ -181,10 +193,12 @@ public:
     void trigger_poweroff(int vid, const RequestAttributes& ra);
     void trigger_poweroff_hard(int vid, const RequestAttributes& ra);
     void trigger_poweroff(int vid, bool hard, const RequestAttributes& ra);
-    void trigger_updatesg(int vid);
+    void trigger_updatesg(int sgid);
     void trigger_restart(int vid, const RequestAttributes& ra);
     void trigger_delete(int vid, const RequestAttributes& ra);
     void trigger_delete_recreate(int vid, const RequestAttributes& ra);
+
+    void trigger_updatevnet(int vnid);
 
 private:
     /**
@@ -203,14 +217,29 @@ private:
     ImagePool *             ipool = nullptr;
 
     /**
+     *  Pointer to the Datastore Pool, to access images
+     */
+    DatastorePool *         dspool = nullptr;
+
+    /**
      *  Pointer to the SecurityGroup Pool
      */
     SecurityGroupPool *     sgpool = nullptr;
 
     /**
+     *  Pointer to the SecurityGroup Pool
+     */
+    BackupJobPool *         bjpool = nullptr;
+
+    /**
      *  Pointer to the Cluster Pool
      */
     ClusterPool *           clpool = nullptr;
+
+    /**
+     *  Pointer to the Cluster Pool
+     */
+    VirtualNetworkPool *    vnpool = nullptr;
 
     /**
      * Pointer to TransferManager
@@ -242,7 +271,7 @@ private:
      * image may need to be set to error state.
      */
     void clean_up_vm(VirtualMachine *vm, bool dispose, int& image_id,
-            int uid, int gid, int req_id);
+                     int uid, int gid, int req_id, Template& quota_tmpl);
 };
 
 #endif /*LIFE_CYCLE_MANAGER_H_*/

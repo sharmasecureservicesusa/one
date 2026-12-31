@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -25,14 +25,17 @@
 #include "History.h"
 #include "Image.h"
 #include "NebulaLog.h"
+#include "Backups.h"
 
+#include <algorithm>
 #include <time.h>
 #include <set>
 #include <sstream>
 
 class AuthRequest;
 class Snapshots;
-class HostShareCapacity;
+
+struct HostShareCapacity;
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
@@ -125,7 +128,7 @@ public:
         DISK_SNAPSHOT_REVERT_POWEROFF  = 52,
         DISK_SNAPSHOT_DELETE_POWEROFF  = 53,
         DISK_SNAPSHOT_SUSPENDED        = 54,
-        DISK_SNAPSHOT_REVERT_SUSPENDED = 55,
+        //DISK_SNAPSHOT_REVERT_SUSPENDED = 55,
         DISK_SNAPSHOT_DELETE_SUSPENDED = 56,
         DISK_SNAPSHOT        = 57,
         //DISK_SNAPSHOT_REVERT = 58,
@@ -138,8 +141,14 @@ public:
         HOTPLUG_NIC_POWEROFF   = 65,
         HOTPLUG_RESIZE         = 66,
         HOTPLUG_SAVEAS_UNDEPLOYED = 67,
-        HOTPLUG_SAVEAS_STOPPED    = 68
+        HOTPLUG_SAVEAS_STOPPED    = 68,
+        BACKUP            = 69,
+        BACKUP_POWEROFF   = 70,
+        RESTORE           = 71
     };
+
+    static const int MAX_VNC_PASSWD_LENGTH = 8;
+    static const int MAX_SPICE_PASSWD_LENGTH = 59;
 
     /**
      *  Functions to convert to/from string the VM states
@@ -152,7 +161,10 @@ public:
 
     static std::string& lcm_state_to_str(std::string& st, LcmState state);
 
-    virtual ~VirtualMachine();
+    VirtualMachine(const VirtualMachine&) = delete;
+    VirtualMachine& operator=(const VirtualMachine&) = delete;
+
+    ~VirtualMachine() override;
 
     /**
      * Returns the VM state to string, using the lcm state if the current state
@@ -242,6 +254,11 @@ public:
         resched = do_sched ? 1 : 0;
     };
 
+    bool is_resched()
+    {
+        return resched == 1;
+    }
+
     // -------------------------------------------------------------------------
     // Log & Print
     // -------------------------------------------------------------------------
@@ -250,13 +267,13 @@ public:
      *  the VM MUST BE obtained through the VirtualMachinePool get() method.
      */
     void log(
-        const char *            module,
-        const Log::MessageType  type,
-        const std::ostringstream&    message) const
+            const char *            module,
+            const Log::MessageType  type,
+            const std::ostringstream&    message) const
     {
         if (_log != 0)
         {
-            _log->log(module,type,message.str().c_str());
+            _log->log(module, type, message.str().c_str());
         }
     };
 
@@ -265,13 +282,13 @@ public:
      *  the VM MUST BE obtained through the VirtualMachinePool get() method.
      */
     void log(
-        const char *            module,
-        const Log::MessageType  type,
-        const char *            message) const
+            const char *            module,
+            const Log::MessageType  type,
+            const char *            message) const
     {
         if (_log != 0)
         {
-            _log->log(module,type,message);
+            _log->log(module, type, message);
         }
     };
 
@@ -280,9 +297,9 @@ public:
      *  the VM MUST BE obtained through the VirtualMachinePool get() method.
      */
     void log(
-        const char *            module,
-        const Log::MessageType  type,
-        const std::string&      message) const
+            const char *            module,
+            const Log::MessageType  type,
+            const std::string&      message) const
     {
         log(module, type, message.c_str());
     };
@@ -302,7 +319,7 @@ public:
     /**
      * @return monitor info
      */
-    VirtualMachineMonitorInfo& get_info()
+    const VirtualMachineMonitorInfo& get_monitoring() const
     {
         return monitoring;
     }
@@ -339,7 +356,7 @@ public:
     {
         VectorAttribute * os = obj_template->get("OS");
 
-        if ( os == 0 )
+        if ( os == nullptr )
         {
             return;
         }
@@ -356,13 +373,39 @@ public:
     {
         VectorAttribute * os = obj_template->get("OS");
 
-        if ( os == 0 )
+        if ( os == nullptr )
         {
             return;
         }
 
         os->replace("INITRD", initrd);
     };
+
+    bool test_machine_type(const std::vector<std::string>& machine_types) const
+    {
+        return test_machine_type(obj_template->get("OS"), machine_types);
+    }
+
+    static bool test_machine_type(VectorAttribute* os,
+                                  const std::vector<std::string>& machine_types)
+    {
+        if ( os == nullptr )
+        {
+            return false;
+        }
+
+        const std::string machine = os->vector_value("MACHINE");
+
+        for (const auto& type : machine_types)
+        {
+            if (machine.find(type) != std::string::npos)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     // ------------------------------------------------------------------------
     // Access to VM locations
@@ -392,16 +435,21 @@ public:
     // ------------------------------------------------------------------------
     // History
     // ------------------------------------------------------------------------
+    /*
+     *  Loads all VM history recordsfrom the database
+    */
+    int load_history(SqlDB * db);
+
     /**
      *  Adds a new history record an writes it in the database.
      */
     void add_history(
-        int                hid,
-        int                cid,
-        const std::string& hostname,
-        const std::string& vmm_mad,
-        const std::string& tm_mad,
-        int                ds_id);
+            int                hid,
+            int                cid,
+            const std::string& hostname,
+            const std::string& vmm_mad,
+            const std::string& tm_mad,
+            int                ds_id);
 
     /**
      *  Duplicates the last history record. Only the host related fields are
@@ -603,16 +651,6 @@ public:
     };
 
     /**
-     *  Returns if the host is a public cloud based on the system ds and tm_mad.
-     *  The hasHistory() function MUST be called before this one.
-     *    @return the hostname
-     */
-    bool get_host_is_cloud() const
-    {
-        return ((history->ds_id == -1) && history->tm_mad_name.empty());
-    };
-
-    /**
      * Updates the current hostname. The hasHistory()
      *  function MUST be called before this one.
      * @param hostname New hostname
@@ -679,6 +717,16 @@ public:
     }
 
     /**
+     *  Set new cluster id. The hasHistory()
+     *  function MUST be called before this one.
+     */
+    void set_cid(int cid)
+    {
+        history->cid = cid;
+    }
+
+
+    /**
      *  Get cluster id where the VM was executing. The hasPreviousHistory()
      *  function MUST be called before this one.
      */
@@ -701,7 +749,9 @@ public:
      */
     void set_vm_info()
     {
-        to_xml_extended(history->vm_info, 0);
+        load_monitoring();
+
+        to_xml_extended(history->vm_info, 0, false);
     };
 
     /**
@@ -709,18 +759,16 @@ public:
      */
     void set_previous_vm_info()
     {
-        to_xml_extended(previous_history->vm_info, 0);
+        to_xml_extended(previous_history->vm_info, 0, false);
     };
 
     /**
-     *  Sets end time of a VM. It also sets the vm_info when the record is closed
+     *  Sets end time of a VM
      *    @param _etime time when the VM finished
      */
     void set_etime(time_t _etime)
     {
         history->etime = _etime;
-
-        to_xml_extended(history->vm_info, 0);
     };
 
     /**
@@ -732,15 +780,12 @@ public:
     }
 
     /**
-     *  Sets end time of a VM in the previous Host. It also sets the vm_info
-     *  when the record is closed
+     *  Sets end time of a VM in the previous Host
      *    @param _etime time when the VM finished
      */
     void set_previous_etime(time_t _etime)
     {
         previous_history->etime = _etime;
-
-        to_xml_extended(previous_history->vm_info, 0);
     };
 
     /**
@@ -856,7 +901,7 @@ public:
         history->req_id = -1;
     }
 
-    void set_previous_action(VMActions::Action action, int uid, int gid,int rid)
+    void set_previous_action(VMActions::Action action, int uid, int gid, int rid)
     {
         previous_history->action = action;
 
@@ -865,6 +910,31 @@ public:
 
         previous_history->req_id = rid;
     };
+
+    void plan_id(int id)
+    {
+        history->plan_id = id;
+    }
+
+    int plan_id() const
+    {
+        return history->plan_id;
+    }
+
+    void action_id(int id)
+    {
+        history->action_id = id;
+    }
+
+    int action_id() const
+    {
+        return history->action_id;
+    }
+
+    /**
+     *  Release VNC port
+     */
+    void release_vnc_port();
 
     /**
      *  Release the previous VNC port when a VM is migrated to another cluster
@@ -890,7 +960,7 @@ public:
      */
     std::string& to_xml(std::string& xml) const override
     {
-        return to_xml_extended(xml, 1);
+        return to_xml_extended(xml, 1, false);
     }
 
     /**
@@ -909,7 +979,7 @@ public:
      */
     std::string& to_xml_extended(std::string& xml) const
     {
-        return to_xml_extended(xml, 2);
+        return to_xml_extended(xml, 2, true);
     }
 
     /**
@@ -938,6 +1008,15 @@ public:
     }
 
     /**
+     *  Returns a copy of the VirtualMachine User Template
+     *    @return A copy of the VirtualMachine User Template
+     */
+    std::unique_ptr<VirtualMachineTemplate> clone_user_template() const
+    {
+        return std::make_unique<VirtualMachineTemplate>(*user_obj_template);
+    }
+
+    /**
      *  This function replaces the *user template*.
      *    @param tmpl_str new contents
      *    @param keep_restricted If true, the restricted attributes of the
@@ -946,7 +1025,7 @@ public:
      *    @return 0 on success
      */
     int replace_template(const std::string& tmpl_str, bool keep_restricted,
-            std::string& error) override;
+                         std::string& error) override;
 
     /**
      *  Append new attributes to the *user template*.
@@ -957,17 +1036,17 @@ public:
      *    @return 0 on success
      */
     int append_template(const std::string& tmpl_str, bool keep_restricted,
-            std::string& error) override;
+                        std::string& error) override;
 
     /**
      *  This function gets an attribute from the user template
      *    @param name of the attribute
      *    @param value of the attribute
      */
-    void get_user_template_attribute(const std::string& name,
-                                     std::string& value) const
+    template<typename T>
+    bool get_user_template_attribute(const std::string& name, T& value) const
     {
-        user_obj_template->get(name, value);
+        return user_obj_template->get(name, value);
     }
 
     /**
@@ -982,24 +1061,12 @@ public:
      *    @param message Message string
      */
     void set_template_error_message(const std::string& name,
-                                    const std::string& message);
+                                    const std::string& message) override;
 
     /**
      *  Deletes the error message from the template
      */
     void clear_template_error_message() override;
-
-    /**
-     *  Sets an error message with timestamp in the template (ERROR_MONITOR)
-     *    @param message Message string
-     */
-    void set_template_monitor_error(const std::string& message);
-
-    /**
-     *  Deletes the error message from the template (ERROR_MONITOR)
-     *    @param message Message string
-     */
-    void clear_template_monitor_error();
 
     // ------------------------------------------------------------------------
     // Timers & Requirements
@@ -1014,9 +1081,18 @@ public:
 
     /**
      *  Get the VM physical capacity requirements for the host.
-     *    @param sr the HostShareCapacity to store the capacity request.
+     *    @param sr the HostShareCapacity to store the capacity request. The sr
+     *      use pointers to VM template, do not destroy the VM object before sr.
      */
     void get_capacity(HostShareCapacity &sr) const;
+
+    /**
+     *  Get the VM physical capacity from the previous history
+     *    @param sr the HostShareCapacity to store the capacity request.
+     *    @param tmpl temporary object, to hold pointers, do not release the tmpl
+     *      before the HostShareCapacity
+     */
+    void get_previous_capacity(HostShareCapacity &sr, Template &tmpl) const;
 
     /**
      * Adds automatic placement requirements: Datastore and Cluster
@@ -1048,6 +1124,72 @@ public:
     void reset_resize();
 
     /**
+     * Clear QEMU_GA_EXEC block
+     */
+    void clear_vm_exec()
+    {
+        obj_template->erase("QEMU_GA_EXEC");
+    }
+
+    /**
+     * Get QEMU_GA_EXEC block
+     *    @return QEMU_GA_EXEC block
+     */
+    VectorAttribute* get_vm_exec() const
+    {
+        return obj_template->get("QEMU_GA_EXEC");
+    }
+
+    /**
+     * Update the QEMU_GA_EXEC block with the command execution result
+     *    @param qemu_ga_exec QEMU_GA_EXEC command execution result (hash)
+     *
+     *    @return 0 on success
+     */
+    int update_vm_exec(const VectorAttribute& vm_exec_attr);
+
+    /**
+     *  Get the value of a QEMU_GA_EXEC attribute
+     *    @param key name of the attribute
+     *    @return value of the attribute
+     */
+    std::string get_vm_exec_attribute(const std::string& key) const;
+
+    /**
+     *  Set the value of a QEMU_GA_EXEC attribute
+     *    @param key name of the attribute
+     *    @param value value of the attribute
+     */
+    void set_vm_exec_attribute(const std::string& key, const std::string& value);
+
+    /**
+     *  Get the status of the command executed on the VM
+     *    @return command status string
+     */
+    std::string get_vm_exec_status() const
+    {
+        return get_vm_exec_attribute("STATUS");
+    }
+
+    /**
+     *  Get the command executed on the VM
+     *    @return command string
+     */
+    std::string get_vm_exec_command() const
+    {
+        return get_vm_exec_attribute("COMMAND");
+    }
+
+    /**
+     *  Get the stdin data of the command executed on the VM
+     *    @return stdin string
+     */
+    std::string get_vm_exec_stdin() const
+    {
+        return get_vm_exec_attribute("STDIN");
+    }
+
+    /**
      *  Parse TOPOLOGY and NUMA_NODE
      *    @param tmpl template of the virtual machine
      *    @param error if any
@@ -1062,11 +1204,17 @@ public:
     bool is_pinned() const;
 
     /**
+     * @return true if Virtual Machine is in state, when running quota applies
+    */
+    bool is_running_quota() const;
+
+    /**
     * Fill a template only with the necessary attributes to update the quotas
     *   @param qtmpl template that will be filled
-    *   @param only_running true to not add CPU, MEMORY and VMS counters
+    *   @param basic_quota true to add basic quota attributes (from Template and User template)
+    *   @param running_quota true to add RUNNING_ quota attributes (for Template and User Template)
     */
-    void get_quota_template(VirtualMachineTemplate& qtmpl, bool only_running);
+    void get_quota_template(VirtualMachineTemplate& quota_tmpl, bool basic_quota, bool running_quota);
 
     // ------------------------------------------------------------------------
     // Virtual Machine Disks
@@ -1107,6 +1255,16 @@ public:
     }
 
     /**
+     * Returns a set of the NIC IDs that uses NETWORK_MODE auto
+     *     @param ids a set of NIC IDs
+     *     @return the number of ids in the set
+     */
+    int get_auto_nics(std::set<int>& ids)
+    {
+        return nics.get_auto_nics(ids);
+    }
+
+    /**
      * Returns a set of the security group IDs in use in this VM.
      *     @param sgs a set of security group IDs
      */
@@ -1124,6 +1282,23 @@ public:
     }
 
     /**
+     * Update nic with values from Virtual Network
+     *   @param vnid ID of the network with updated attributes
+     *   @return 0 on success, -1 on error,
+     */
+    int nic_update(int vnid);
+
+    /** Rebuild shared mirror definitions and NIC references from their networks. */
+    void update_mirrors();
+
+    /**
+     * Update nic with values user template
+     *   @param vnid ID of the network with updated attributes
+     *   @return 0 on success, -1 on error
+     */
+    int nic_update(int nic_id, VirtualMachineNic *new_nic, bool live);
+
+    /**
      *  Remove the rules associated to the given security group rules
      *    @param sgid the security group ID
      */
@@ -1137,25 +1312,11 @@ public:
      */
     void release_vmgroup();
 
-    // ------------------------------------------------------------------------
-    // Imported VM interface
-    // ------------------------------------------------------------------------
-    /**
-     *  Check if the VM is imported
-     */
-    bool is_imported() const;
 
     /**
-     *  Return state of the VM right before import
+     *  @return the ID of the VMGroup, -1 if none
      */
-    std::string get_import_state() const;
-
-    /**
-     * Checks if the current VM MAD supports the given action for imported VMs
-     * @param action VM action to check
-     * @return true if the current VM MAD supports the given action for imported VMs
-     */
-    bool is_imported_action_supported(VMActions::Action action) const;
+    int vmgroup_id();
 
     // ------------------------------------------------------------------------
     // Virtual Router related functions
@@ -1198,21 +1359,25 @@ public:
      *  Updates the configuration attributes based on a template, the state of
      *  the virtual machine is checked to assure operation consistency
      *    @param tmpl with the new attributes include: OS, RAW, FEAUTRES,
-     *      CONTEXT and GRAPHICS.
+     *      CONTEXT, INPUT, BACKUP_CONFIG, CPU_MODEL and GRAPHICS.
      *    @param err description if any
+     *    @param append true append, false replace
      *
-     *    @return 0 on success
+     *    @return -1 (error), 0 (context change), 1 (no context changed)
      */
-    int updateconf(VirtualMachineTemplate* tmpl, std::string &err);
+    int updateconf(VirtualMachineTemplate* tmpl, std::string &err, bool append);
 
     /**
-     *  Get the configuration attributes used in an updateconf API call.
-     *    @param err description if any
-     *    @return template with the attributes
+     *  Check if the template includes any restricted attribute, different from
+     *  this VM template.
+     *    @param template to look for for restricted. The resulting tgt template
+     *    will have the same restricted Attributes as this VM.
+     *    @param ra the restricted attribute found to be different
+     *    @return true if a different restricted is found
      */
-    std::unique_ptr<VirtualMachineTemplate> get_updateconf_template() const
+    bool check_restricted(std::string& ra, VirtualMachineTemplate * tgt, bool append) const
     {
-        return static_cast<VirtualMachineTemplate*>(obj_template.get())->get_updateconf_template();
+        return tgt->check_restricted(ra, obj_template.get(), append);
     }
 
     // -------------------------------------------------------------------------
@@ -1229,7 +1394,7 @@ public:
      *    @return -1 if the image cannot saveas, 0 on success
      */
     int set_saveas_disk(int disk_id, int snap_id, int &img_id, long long &size,
-            std::string& err_str)
+                        std::string& err_str)
     {
         return disks.set_saveas(disk_id, snap_id, img_id, size, err_str);
     }
@@ -1287,10 +1452,10 @@ public:
      *    @return -1 if failure
      */
     int get_saveas_disk(int& disk_id, std::string& source, int& image_id,
-            std::string& snap_id, std::string& tm_mad, std::string& ds_id) const
+                        std::string& snap_id, std::string& tm_mad, std::string& ds_id) const
     {
         return disks.get_saveas_info(disk_id, source, image_id, snap_id,
-                tm_mad, ds_id);
+                                     tm_mad, ds_id);
     }
 
     // ------------------------------------------------------------------------
@@ -1305,7 +1470,7 @@ public:
      *    @param  check_lock for check if the resource is lock or not
      */
     static void set_auth_request(int uid, AuthRequest& ar,
-            VirtualMachineTemplate *tmpl, bool check_lock);
+                                 VirtualMachineTemplate *tmpl, bool check_lock);
 
     // -------------------------------------------------------------------------
     // Attach Disk Interface
@@ -1363,9 +1528,9 @@ public:
      *    @param disk_id of the DISK
      *    @return 0 if the disk_id was found -1 otherwise
      */
-    int set_attach_disk(int disk_id)
+    int set_attach_disk(int disk_id, std::string& error)
     {
-        return disks.set_attach(disk_id);
+        return disks.set_attach(disk_id, error);
     }
 
     // -------------------------------------------------------------------------
@@ -1400,13 +1565,6 @@ public:
     }
 
     /**
-     *  Sets the resize attribute to the given disk
-     *    @param disk_id of the DISK
-     *    @return 0 if the disk_id was found -1 otherwise
-     */
-    int set_resize_disk(int disk_id);
-
-    /**
      *  Prepares a disk to be resized.
      *     @param disk_id of disk
      *     @param size new size for the disk (needs to be greater than current)
@@ -1420,8 +1578,48 @@ public:
     }
 
     // ------------------------------------------------------------------------
-    // NIC Hotplug related functions
+    // NIC/PCI Hotplug related functions
     // ------------------------------------------------------------------------
+
+    /**
+     *  Checks the attributes of a PCI device. It also cleans allocation attributes:
+     *    - NUMA_NODE
+     *    - UUID
+     *    - DOMAIN, BUS, SLOT, FUNCITION
+     *    - ADDRESS, PREV_ADDRESS
+     *    - MDEV_MODE
+     *
+     *  VM_BUS is also set to the the default PCI passthrough bus if not set.
+     */
+    static int check_pci_attributes(VectorAttribute * pci, std::string& err);
+
+    /**
+     *  Get PCI attribute from VM (VectorAttribute form)
+     *
+     *  @param pci_id of the PCI device
+     *
+     *  @return pointer to the PCI Attribute
+     */
+    VectorAttribute * get_pci(int pci_id);
+
+    /**
+     *  Check for a shared SWITCH label, optionally including a device to attach.
+     */
+    bool has_pci_switch(const VectorAttribute* attaching = nullptr) const;
+
+    /**
+     *  Attach/Detach a PCI attribute to the VM it generates the PCI_ID and VM_BUS
+     *  paratmeters.
+     *
+     *  @param vpci attribute wih the PCI information
+     *  @param err string
+     *
+     *  @return 0 on success
+     */
+    int attach_pci(VectorAttribute * vpci, std::string& err);
+
+    void detach_pci(VectorAttribute * vpci);
+
     /**
      * Generate and attach a new NIC attribute to the VM. This method check
      * that the NIC is compatible with the VM cluster allocation and fills SG
@@ -1476,6 +1674,14 @@ public:
     // Disk Snapshot related functions
     // ------------------------------------------------------------------------
     /**
+     * @return true if the VM has disk with snapshots
+     */
+    bool has_disk_snapshots()
+    {
+        return disks.has_snapshots();
+    }
+
+    /**
      *  Return the snapshot list for the disk
      *    @param disk_id of the disk
      *    @param error if any
@@ -1493,38 +1699,10 @@ public:
      *    @param error if any
      *    @return the id of the new snapshot or -1 if error
      */
-    int new_disk_snapshot(int disk_id, const std::string& name, std::string& error)
+    int new_disk_snapshot(int disk_id, const std::string& name, std::string& error,
+                          const std::string& fs_freeze)
     {
-        return disks.create_snapshot(disk_id, name, error);
-    }
-
-    /**
-     *  Sets the snap_id as active, the VM will boot from it next time
-     *    @param disk_id of the disk
-     *    @param snap_id of the snapshot
-     *    @param error if any
-     *    @param revert true if the cause of changing the active snapshot
-     *                  is because a revert
-     *    @return -1 if error
-     */
-    int revert_disk_snapshot(int disk_id, int snap_id, bool revert)
-    {
-        return disks.revert_snapshot(disk_id, snap_id, revert);
-    }
-
-    /**
-     *  Deletes the snap_id from the list
-     *    @param disk_id of the disk
-     *    @param snap_id of the snapshot
-     *    @param ds_quotas template with snapshot usage for the DS quotas
-     *    @param vm_quotas template with snapshot usage for the VM quotas
-     *    @param io delete ds quotas from image owners
-     *    @param vo delete ds quotas from vm owners
-     */
-    void delete_disk_snapshot(int disk_id, int snap_id, Template **ds_quotas,
-            Template **vm_quotas, bool& io, bool& vo)
-    {
-        disks.delete_snapshot(disk_id, snap_id, ds_quotas, vm_quotas, io, vo);
+        return disks.create_snapshot(disk_id, name, error, fs_freeze);
     }
 
     /**
@@ -1547,9 +1725,14 @@ public:
      *     @param vm_quotas The SYSTEM_DISK_SIZE freed by the deleted snapshots
      *     @param ds_quotas The DS SIZE freed from image datastores.
      */
-    void delete_non_persistent_disk_snapshots(Template **vm_quotas,
-        std::vector<Template *>& ds_quotas)
+    void delete_non_persistent_disk_snapshots(Template& vm_quotas,
+                                              std::vector<Template *>& ds_quotas)
     {
+        if (hasHistory())
+        {
+            vm_quotas.replace("CLUSTER_ID", get_cid());
+        }
+
         disks.delete_non_persistent_snapshots(vm_quotas, ds_quotas);
     }
 
@@ -1561,7 +1744,7 @@ public:
      *    @param snap_id of the snapshot
      */
     int get_snapshot_disk(int& ds_id, std::string& tm_mad, int& disk_id,
-            int& snap_id) const
+                          int& snap_id) const
     {
         return disks.get_active_snapshot(ds_id, tm_mad, disk_id, snap_id);
     }
@@ -1588,15 +1771,20 @@ public:
     // System Snapshot related functions
     // ------------------------------------------------------------------------
     /**
+     * @return true if VM has system snapshots defined
+     */
+    bool has_snapshots();
+
+    /**
      * Creates a new Snapshot attribute, and sets it to ACTIVE=YES
      *
      * @param name for the new Snapshot. If it is empty, the generated name
      * will be placed in this param
      * @param snap_id Id of the new snapshot
      *
-     * @return 0 on success
+     * @return Created VectorAttribute with the snapshot data
      */
-    int new_snapshot(std::string& name, int& snap_id);
+    VectorAttribute* new_snapshot(std::string& name, int& snap_id);
 
     /**
      * Sets the given Snapshot as ACTIVE=YES
@@ -1613,6 +1801,8 @@ public:
      *  @return the on-going ACTION associated to the ACTIVE snapshot
      */
     std::string get_snapshot_action() const;
+
+    VectorAttribute* get_active_snapshot() const;
 
     /**
      * Replaces HYPERVISOR_ID for the active SNAPSHOT
@@ -1636,8 +1826,14 @@ public:
 
     /**
      * Deletes all SNAPSHOT attributes
+     * @param snapshots Returns template with deleted snapshots
      */
-    void delete_snapshots();
+    void delete_snapshots(Template& snapshots);
+
+    /**
+     * Returns size acquired on system DS by VM snapshots
+     */
+    static long long get_snapshots_system_size(Template *tmpl);
 
     // ------------------------------------------------------------------------
     // Cloning state related functions
@@ -1691,7 +1887,74 @@ public:
      */
     int check_shareable_disks(const std::string& vmm_mad, std::string& error);
 
+    // ------------------------------------------------------------------------
+    // Backup related functions
+    // ------------------------------------------------------------------------
+    void backup_disk_ids(std::vector<int>& disk_ids)
+    {
+        std::vector<int> configured_ids;
+
+        _backups.get_disk_ids(configured_ids);
+
+        disks.backup_disk_ids(_backups.do_volatile(), disk_ids);
+
+        if (configured_ids.empty())
+        {
+            return;
+        }
+
+        auto last = std::remove_if(disk_ids.begin(), disk_ids.end(),
+                [&configured_ids](int id)
+                {
+                    return std::find(configured_ids.begin(), configured_ids.end(), id) ==
+                           configured_ids.end();
+                });
+
+        disk_ids.erase(last, disk_ids.end());
+    }
+
+    void backup_disk_ids(bool do_volatile, std::vector<int>& disk_ids)
+    {
+        disks.backup_disk_ids(do_volatile, disk_ids);
+    }
+
+    /**
+     *  Check that all disks selected for backup support interactive backups
+     *    @param error Error message if a disk does not support interactive backup
+     *    @return 0 on success, -1 otherwise
+     */
+    int validate_interactive_backup(std::string& error);
+
+    long long backup_size(Template &ds_quota)
+    {
+        std::vector<int> disk_ids;
+
+        backup_disk_ids(disk_ids);
+
+        return disks.backup_size(ds_quota, disk_ids);
+    }
+
+    Backups& backups()
+    {
+        return _backups;
+    }
+
+    // ------------------------------------------------------------------------
+    // Scheduled actions functions
+    // ------------------------------------------------------------------------
+    ObjectCollection& sched_actions()
+    {
+        return _sched_actions;
+    }
+
+    const ObjectCollection& sched_actions() const
+    {
+        return _sched_actions;
+    }
+
 private:
+
+    static const int MAX_ERROR_MSG_LENGTH = 100;
 
     // -------------------------------------------------------------------------
     // Friends
@@ -1747,49 +2010,14 @@ private:
     std::string      deploy_id;
 
     /**
-     *  Memory in MB used by the VM
-     */
-    long int    memory;
-
-    /**
-     *  CPU usage (percent)
-     */
-    int         cpu;
-
-    /**
-     *  Network usage, transmitted bytes
-     */
-    long long   net_tx;
-
-    /**
-     *  Network usage, received bytes
-     */
-    long long   net_rx;
-
-    /**
-     *  Network usage, received bytes
-     */
-    long long   disk_actual;
-
-    /**
-     *  Network usage, received bytes
-     */
-    long long   disk_virtual;
-
-    /**
      *  History record, for the current host
      */
-    History *   history;
+    std::unique_ptr<History> history;
 
     /**
      *  History record, for the previous host
      */
-    History *   previous_history;
-
-    /**
-     *  Complete set of history records for the VM
-     */
-    std::vector<History *> history_records;
+    std::unique_ptr<History> previous_history;
 
     /**
      *  VirtualMachine disks
@@ -1819,6 +2047,16 @@ private:
      *  For the syslog it will use the predefined /var/log/ locations
      */
     Log * _log;
+
+    /**
+     *
+     */
+    Backups _backups;
+
+    /**
+     * Associated scheduled action for this VM
+     */
+    ObjectCollection _sched_actions;
 
     // *************************************************************************
     // DataBase implementation (Private)
@@ -1901,24 +2139,16 @@ private:
      *      0: none
      *      1: the last one
      *      2: all
+     *  @param sa include scheduled action information
      *  @return a reference to the generated string
      */
-    std::string& to_xml_extended(std::string& xml, int n_history) const;
+    std::string& to_xml_extended(std::string& xml, int n_history, bool sa) const;
 
     std::string& to_json(std::string& json) const;
-
-    std::string& to_token(std::string& text) const;
 
     // -------------------------------------------------------------------------
     // Attribute Parser
     // -------------------------------------------------------------------------
-
-    /**
-     *  Attributes not allowed in NIC_DEFAULT to avoid authorization bypass and
-     *  inconsistencies for NIC_DEFAULTS
-     */
-    static const char* NO_NIC_DEFAULTS[];
-    static const int   NUM_NO_NIC_DEFAULTS;
 
     /**
      * Known Virtual Router attributes, to be moved from the user template
@@ -1961,7 +2191,7 @@ private:
      *    @return 0 on succes
      */
     int set_os_file(VectorAttribute* os, const std::string& base_name,
-            Image::ImageType base_type, std::string& error_str);
+                    Image::ImageType base_type, std::string& error_str);
 
     /**
      *  Parse the "OS" attribute of the template by substituting
@@ -1973,9 +2203,10 @@ private:
 
     /**
      *  Parse the "CPU_MODEL" attribute of the template
+     *    @param error Returns the error reason, if any
      *    @return 0 on success
      */
-    int parse_cpu_model(Template * tmpl);
+    int parse_cpu_model(Template * tmpl, std::string& error);
 
     /**
      * Parse the "NIC_DEFAULT" attribute
@@ -2013,10 +2244,53 @@ private:
     int parse_graphics(std::string& error_str, Template * tmpl);
 
     /**
+     *  Parse the "VIDEO" attribute to verify the TYPE exists, and that the VRAM
+     *  and RESOLUTION values are a good format
+     */
+    int parse_video(std::string& error_str, Template * tmpl);
+
+    /**
+     *  Parse the "IOMMU" attribute to verify the MODE, MODEL and OPTIONS values
+     *  are a good format
+     */
+    int parse_iommu(std::string &error,  Template * tmpl);
+
+    /**
      * Searches the meaningful attributes and moves them from the user template
      * to the internal template
      */
     void parse_well_known_attributes();
+
+    /**
+     * Parse supported FEATURES attributes, normalizing boolean values. Checks
+     * GIC, and MIGRATE options
+     */
+    int parse_features(Template * tmpl, std::string& error_str);
+
+    /**
+     *  Parse a vector attribute with one or more required keys
+     *    @param name Name of the attribute to parse
+     *    @param required_keys List of required keys that must be present and non-empty
+     *    @param error Returns the error reason, if any
+     *    @return 0 on success
+     */
+    int parse_vector_attribute(const std::string& name,
+                               const std::vector<std::string>& required_keys,
+                               std::string& error);
+
+    /**
+     *  Parse the "TPM" attribute of the template
+     *    @param error_str Returns the error reason, if any
+     *    @return 0 on success
+     */
+    int parse_tpm(std::string& error_str);
+
+    /**
+     *  Parse the "MEMORY_ENCRYPTION" attribute of the template
+     *    @param error_str Returns the error reason, if any
+     *    @return 0 on success
+     */
+    int parse_memory_encryption(std::string& error_str);
 
     // -------------------------------------------------------------------------
     // Context related functions
@@ -2032,7 +2306,7 @@ private:
      *    @return 0 on success
      */
     int generate_network_context(VectorAttribute * context, std::string& error,
-            bool only_auto);
+                                 bool only_auto);
 
     /**
      *  Deletes the NETWORK related CONTEXT section for the given nic, i.e.
@@ -2056,6 +2330,35 @@ private:
      *    @return true if the net context was generated.
      */
     bool generate_pci_context(VectorAttribute * context);
+
+    /**
+     *  Deletes the PCI (non NIC) related CONTEXT section for the given nic, i.e.
+     *  PCI<id>_ADDRESS
+     *    @param pciid the id of the PCI
+     */
+    void clear_pci_context(VectorAttribute * pci);
+
+    /**
+     *  Deletes the PCI (non NIC) related CONTEXT section for the given nic, i.e.
+     *  PCI<id>_ADDRESS
+     *    @param pci device to add context for
+     */
+    void add_pci_context(VectorAttribute * pci);
+
+    /**
+     * Generate the DISK related CONTEXT setions, i.e. DISK_*. This function is
+     * used only for disks skipped during requirements process(i.e. FILESYSTEM)
+     *    @param context attribute of the VM
+     *    @param error string if any
+     */
+    void generate_disk_context(VectorAttribute* context, std::string& error_str);
+
+    /**
+     *  Deletes the DISK related CONTEXT section for the given disk, i.e.
+     *  DISK<id>_TAG
+     *    @param disk_id the id of the DISK
+     */
+    void clear_disk_context(int disk_id);
 
     /**
      *  Generate the ONE_GATE token & url
@@ -2110,63 +2413,6 @@ private:
      *  @return 0 if success
      */
     int get_vmgroup(std::string& error);
-
-    // ------------------------------------------------------------------------
-    // Public cloud templates related functions
-    // ------------------------------------------------------------------------
-    /**
-     * Gets the list of public clouds defined in this VM.
-     * @param clouds list to store the cloud hypervisors in the template
-     * @return the number of public cloud hypervisors
-     */
-    int get_public_clouds(std::set<std::string> &clouds) const
-    {
-        get_public_clouds("PUBLIC_CLOUD", clouds);
-
-        return clouds.size();
-    };
-
-    /**
-     * Same as above but specifies the attribute name to handle old versions
-     * @param name Attribute name
-     * @param clouds list to store the cloud hypervisors in the template
-     */
-    void get_public_clouds(const std::string& name,
-                           std::set<std::string> &clouds) const;
-
-    /**
-     *  Parse the public cloud attributes and subsititue variable definition
-     *  for the values in the template, i.e.:
-     *    INSTANCE_TYPE="m1-small"
-     *
-     *    PUBLIC_CLOUD=[ TYPE="ec2", INSTANCE="$INSTANCE_TYPE"...
-     *
-     *  @param error description if any
-     *  @return -1 in case of error
-     */
-    int parse_public_clouds(std::string& error)
-    {
-        int rc = parse_public_clouds("PUBLIC_CLOUD", error);
-
-        if (rc == 0)
-        {
-            rc = parse_public_clouds("EC2", error);
-        }
-
-        return rc;
-    };
-
-    /**
-     * Same as above but specifies the attribute name to handle old versions
-     */
-    int parse_public_clouds(const char *name, std::string& error);
-
-    /**
-     *  This method removes sched_action DONE/MESSAGE attributes
-     *    @param error_str with error description
-     *    @return -1 in case of error 0 otherwise
-     */
-    int parse_sched_action(std::string& error_str);
 
     /**
      *  Encrypt all secret attributes
@@ -2228,7 +2474,7 @@ protected:
      */
     int drop(SqlDB * db) override
     {
-        NebulaLog::log("ONE",Log::ERROR, "VM Drop not implemented!");
+        NebulaLog::log("ONE", Log::ERROR, "VM Drop not implemented!");
         return -1;
     }
 

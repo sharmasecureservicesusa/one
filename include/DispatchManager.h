@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -18,6 +18,7 @@
 #define DISPATCH_MANAGER_H_
 
 #include "Listener.h"
+#include "VMActions.h"
 
 //Forward definitions
 class TransferManager;
@@ -27,12 +28,14 @@ class ImageManager;
 class ClusterPool;
 class HostPool;
 class VirtualMachinePool;
+class VirtualNetworkPool;
 class VirtualRouterPool;
 class UserPool;
+class SecurityGroupPool;
 class VirtualMachine;
 class VirtualMachineTemplate;
 
-struct RequestAttributes;
+class RequestAttributes;
 
 
 class DispatchManager : public Listener
@@ -44,12 +47,10 @@ public:
     {
     }
 
-    ~DispatchManager() = default;
-
-     /**
-      * Initializes internal pointers to other managers. Must be called when
-      * all the other managers exist in Nebula::instance
-      */
+    /**
+     * Initializes internal pointers to other managers. Must be called when
+     * all the other managers exist in Nebula::instance
+     */
     void init_managers();
 
     /**
@@ -72,16 +73,6 @@ public:
      */
     int deploy(std::unique_ptr<VirtualMachine> vm,
                const RequestAttributes& request);
-
-    /**
-     *  Sets an imported VM to RUNNING state, a history record MUST be added,
-     *  and the VM MUST be locked.
-     *    @param vm pointer to a VirtualMachine with its mutex locked.
-     *    @param ra information about the API call request
-     *    @return 0 on success
-     */
-    int import(std::unique_ptr<VirtualMachine> vm,
-               const RequestAttributes& ra);
 
     /**
      *  Migrates a VM. The following actions must be performed before calling
@@ -121,7 +112,7 @@ public:
      *    in a wrong a state
      */
     int terminate(int vid, bool hard, const RequestAttributes& request,
-        std::string& error_str);
+                  std::string& error_str);
 
     /**
      *  Shuts down a VM, but it is saved in the system DS instead of destroyed.
@@ -132,7 +123,7 @@ public:
      *    in a wrong a state
      */
     int undeploy(int vid, bool hard, const RequestAttributes& ra,
-            std::string& error_str);
+                 std::string& error_str);
 
     /**
      *  Powers off a VM.
@@ -143,7 +134,7 @@ public:
      *    in a wrong a state
      */
     int poweroff(int vid, bool hard, const RequestAttributes& ra,
-            std::string& error_str);
+                 std::string& error_str);
 
     /**
      *  Holds a VM.
@@ -244,7 +235,7 @@ public:
      *    @return 0 on success
      */
     int retry(std::unique_ptr<VirtualMachine> vm, const RequestAttributes& ra,
-            std::string& error_str);
+              std::string& error_str);
 
     /**
      *  Reboots a VM preserving any resource and RUNNING state
@@ -255,7 +246,7 @@ public:
      *    in a wrong a state
      */
     int reboot(int vid, bool hard, const RequestAttributes& ra,
-            std::string& error_str);
+               std::string& error_str);
 
     /**
      *  Set the re-scheduling flag for the VM (must be in RUNNING state)
@@ -267,7 +258,7 @@ public:
      *    in a wrong a state
      */
     int resched(int vid, bool do_resched, const RequestAttributes& ra,
-            std::string& error_str);
+                std::string& error_str);
 
     /**
      *  Starts the attach disk action.
@@ -279,7 +270,7 @@ public:
      *    @return 0 on success, -1 otherwise
      */
     int attach(int vid, VirtualMachineTemplate * tmpl,
-            const RequestAttributes& ra, std::string& error_str);
+               const RequestAttributes& ra, std::string& error_str);
 
     /**
      * Starts the detach disk action.
@@ -291,7 +282,7 @@ public:
      *    @return 0 on success, -1 otherwise
      */
     int detach(int id, int disk_id, const RequestAttributes& ra,
-            std::string&  error_str);
+               std::string&  error_str);
 
     /**
      *  Starts the attach NIC action.
@@ -303,7 +294,7 @@ public:
      *    @return 0 on success, -1 otherwise
      */
     int attach_nic(int vid, VirtualMachineTemplate * tmpl,
-            const RequestAttributes& ra, std::string& error_str);
+                   const RequestAttributes& ra, std::string& error_str);
 
     /**
      * Starts the detach NIC action.
@@ -315,7 +306,38 @@ public:
      *    @return 0 on success, -1 otherwise
      */
     int detach_nic(int id, int nic_id, const RequestAttributes& ra,
-            std::string& error_str);
+                   std::string& error_str);
+
+    /**
+     *  Starts the update NIC action.
+     *    @param vid VirtualMachine identification
+     *    @param nic_id NIC identification
+     *    @param tmpl Template containing the new NIC attribute.
+     *    @param ra information about the API call request
+     *    @param error_str Error reason, if any
+     *
+     *    @return 0 on success, -1 otherwise
+     */
+    int update_nic(int vid,
+                   int nic_id,
+                   VirtualMachineTemplate * tmpl,
+                   bool append,
+                   const RequestAttributes& ra,
+                   std::string& error_str);
+
+    /**
+     *  Starts the recover NIC action.
+     *    @param vid VirtualMachine identification
+     *    @param nic_id NIC identification
+     *    @param network_id Network identification
+     *    @param error_str Error reason, if any
+     *
+     *    @return 0 on success, -1 otherwise
+     */
+    int recover_nic(int vid,
+                    int nic_id,
+                    int network_id,
+                    std::string& error_str);
 
     /**
      * Starts the snapshot create action
@@ -329,7 +351,7 @@ public:
      * @return 0 on success, -1 otherwise
      */
     int snapshot_create(int vid, std::string& name, int& snap_id,
-            const RequestAttributes& ra, std::string& error_str);
+                        const RequestAttributes& ra, std::string& error_str);
 
     /**
      * Starts the snapshot revert action
@@ -342,7 +364,7 @@ public:
      * @return 0 on success, -1 otherwise
      */
     int snapshot_revert(int vid, int snap_id, const RequestAttributes& ra,
-            std::string& error_str);
+                        std::string& error_str);
 
     /**
      * Starts the snapshot delete action
@@ -355,7 +377,7 @@ public:
      * @return 0 on success, -1 otherwise
      */
     int snapshot_delete(int vid, int snap_id, const RequestAttributes& ra,
-            std::string& error_str);
+                        std::string& error_str);
 
     /**
      * Starts the disk snapshot create action
@@ -363,6 +385,7 @@ public:
      * @param vid VirtualMachine identification
      * @param did DISK identification
      * @param name Description for the new snapshot
+     * @param fs_freeze Snapshot freeze mode (ignored when powered off)
      * @param snap_id Will contain the new snapshot ID
      * @param ra information about the API call request
      * @param error_str Error reason, if any
@@ -370,7 +393,8 @@ public:
      * @return 0 on success, -1 otherwise
      */
     int disk_snapshot_create(int vid, int did, const std::string& name,
-            int& snap_id, const RequestAttributes& ra, std::string& error_str);
+                             std::string fs_freeze, int& snap_id, const RequestAttributes& ra,
+                             std::string& error_str);
 
     /**
      * Reverts the disk state to a previous snapshot
@@ -384,7 +408,7 @@ public:
      * @return 0 on success, -1 otherwise
      */
     int disk_snapshot_revert(int vid, int did, int snap_id,
-            const RequestAttributes& ra, std::string& error_str);
+                             const RequestAttributes& ra, std::string& error_str);
 
     /**
      * Deletes a disk snapshot
@@ -398,7 +422,7 @@ public:
      * @return 0 on success, -1 otherwise
      */
     int disk_snapshot_delete(int vid, int did, int snap_id,
-            const RequestAttributes& ra, std::string& error_str);
+                             const RequestAttributes& ra, std::string& error_str);
 
     /**
      * Starts the disk resize create action
@@ -412,7 +436,7 @@ public:
      * @return 0 on success, -1 otherwise
      */
     int disk_resize(int vid, int did, long long new_size,
-            const RequestAttributes& ra, std::string& error_str);
+                    const RequestAttributes& ra, std::string& error_str);
 
     /**
      * Update virtual machine context
@@ -424,7 +448,142 @@ public:
      * @return 0 on success, -1 otherwise
      */
     int live_updateconf(std::unique_ptr<VirtualMachine> vm,
-            const RequestAttributes& ra, std::string& error_str);
+                        const RequestAttributes& ra, std::string& error_str);
+
+    /**
+     * Attach a new SG to a VM NIC
+     *
+     *  @param vid the VM id
+     *  @param nicid the id of the VM NIC
+     *  @param sgid the SG id
+     *  @param ra information about the API call request
+     *  @param error_str Error reason, if any
+     *
+     *  @return 0 on success, -1 otherwise
+     */
+    int attach_sg(int vid, int nicid, int sgid,
+                  const RequestAttributes& ra, std::string& error_str);
+
+    /**
+     * Detach a SG from VM NIC
+     *
+     *  @param vid the VM id
+     *  @param nicid the id of the VM NIC
+     *  @param sgid the SG id
+     *  @param ra information about the API call request
+     *  @param error_str Error reason, if any
+     *
+     *  @return 0 on success, -1 otherwise
+     */
+    int detach_sg(int vid, int nicid, int sgid,
+                  const RequestAttributes& ra, std::string& error_str);
+
+    /**
+     * Backup a VM
+     *
+     *  @param vid the VM id
+     *  @param bck_ds_is the ID of the datastore to save the backup
+     *  @param reset create a full backup (valid only for incremental backup mode)
+     *  @param ra information about the API call request
+     *  @param error_str Error reason, if any
+     *
+     *  @return 0 on success, -1 otherwise
+     */
+    int backup(int vid, int bck_ds_id, bool reset,
+               const RequestAttributes& ra, std::string& error_str);
+
+    /**
+     * Cancel ongoing backup operation
+     *
+     *  @param vid the VM id
+     *  @param ra information about the API call request
+     *  @param error_str Error reason, if any
+     *
+     *  @return 0 on success, -1 otherwise
+     */
+    int backup_cancel(int vid, const RequestAttributes& ra, std::string& error_str);
+
+    /**
+     * Restore VM from backup
+     *
+     *  @param vid the VM id
+     *  @param img_id the ID of the backup Image
+     *  @param inc_id the ID of the increment to restore
+     *  @param disk_id the ID of the disk (-1 for all)
+     *  @param ra information about the API call request
+     *  @param error_str Error reason, if any
+     *
+     *  @return 0 on success, -1 otherwise
+     */
+    int restore(int vid, int img_id, int inc_id, int disk_id,
+                const RequestAttributes& ra, std::string& error_str);
+
+    /**
+     * Resize cpu and memory
+     *
+     *  @param vid the VM id
+     *  @param cpu new CPU value
+     *  @param vcpu new VCPU value
+     *  @param memory new memory value
+     *  @param ra information about the API call request
+     *  @param error_str Error reason, if any
+     *
+     *  @return 0 on success, -1 otherwise
+     */
+    int resize(int vid, float cpu, int vcpu, long memory, bool enforce,
+               const RequestAttributes& ra, std::string& error_str);
+
+    /**
+     * Attach a new PCI device
+     *
+     *  @param vid the VM id
+     *  @param pci attribute with the PCI device info
+     *  @param ra information about the API call request
+     *  @param error_str Error reason, if any
+     *
+     *  @return 0 on success, -1 otherwise
+     */
+    int attach_pci(int vid, VectorAttribute * pci, const RequestAttributes& ra,
+                   std::string& err);
+    /**
+     * Detach an existing PCI device
+     *
+     *  @param vid the VM id
+     *  @param pci_id the PCI device ID
+     *  @param pci attribute with the PCI device info
+     *  @param ra information about the API call request
+     *  @param error_str Error reason, if any
+     *
+     *  @return 0 on success, -1 otherwise
+     */
+    int detach_pci(int vid, int pci_id, const RequestAttributes& ra,
+                   std::string&  err);
+
+    /**
+     * Execute a command in the VM
+     *
+     *  @param vid the VM id
+     *  @param cmd the command to execute
+     *  @param cmd_stdin the data to pass to the command
+     *  @param ra information about the API call request
+     *  @param error_str Error reason, if any
+     *
+     *  @return 0 on success, -1 otherwise
+     */
+    int exec(int vid, const std::string& cmd, const std::string& cmd_stdin,
+             const RequestAttributes& ra, std::string& error_str);
+
+    /**
+     * Cancel the command running in the VM
+     *
+     *  @param vid the VM id
+     *  @param ra information about the API call request
+     *  @param error_str Error reason, if any
+     *
+     *  @return 0 on success, -1 otherwise
+     */
+    int exec_cancel(int vid, const RequestAttributes& ra,
+                    std::string& error_str);
 
     //--------------------------------------------------------------------------
     // DM Actions associated with a VM state transition
@@ -441,6 +600,9 @@ public:
     void trigger_done(int vid);
 
     void trigger_resubmit(int vid);
+
+    static void close_cp_history(VirtualMachinePool *vmpool, VirtualMachine *vm,
+                                 VMActions::Action action, const RequestAttributes& ra);
 
 private:
     /**
@@ -462,6 +624,16 @@ private:
      *  Pointer to the Cluster Pool
      */
     ClusterPool *           clpool = nullptr;
+
+    /**
+     * Pointer to Security Group Pool
+     */
+    SecurityGroupPool *     sgpool = nullptr;
+
+    /**
+     * Pointer to VirtualNetworkPool
+     */
+    VirtualNetworkPool *    vnpool = nullptr;
 
     /**
      *  Pointer to the Virtual Router Pool

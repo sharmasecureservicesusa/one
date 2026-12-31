@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -26,22 +26,22 @@ else
     GEMS_LOCATION     = ONE_LOCATION + '/share/gems'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 $LOAD_PATH << RUBY_LIB_LOCATION + '/cli'
+
+# Default VNC viewer
+DEFAULT_VNC = 'vinagre'
 
 require 'command_parser'
 require 'one_helper/onevm_helper'
 require 'one_helper/onedatastore_helper'
 require 'opennebula/virtual_machine_ext'
+
+require 'base64'
 
 CommandParser::CmdParser.new(ARGV) do
     usage '`onevm` <command> [<args>] [<options>]'
@@ -90,6 +90,13 @@ CommandParser::CmdParser.new(ARGV) do
         :format => String,
         :description => 'Hypervisor discard mode: ignore or unmap.'\
                         ' (Only KVM driver)'
+    }
+
+    FS_FREEZE_OPTION = {
+        :name => 'fs_freeze',
+        :large => '--fs-freeze mode',
+        :format => String,
+        :description => 'FS freeze mode: NONE, AGENT, SUSPEND or AGENT_TRY'
     }
 
     ENFORCE = {
@@ -181,31 +188,100 @@ CommandParser::CmdParser.new(ARGV) do
         :description => 'lock all actions'
     }
 
-    LOGGER = {
-        :name   => 'logger',
-        :large  => '--logger logger',
+    NIC_ID = {
+        :name   => 'nic_id',
+        :large  => '--nic-id nic_id',
         :format => String,
-        :description => 'Set logger to STDOUT or FILE'
+        :description => 'NIC to use when SSH'
     }
 
-    KEEP = {
-        :name  => 'keep',
-        :large => '--keep-backup',
-        :description => 'Keep previous backup when creating a new one'
+    CMD = {
+        :name   => 'cmd',
+        :large  => '--cmd cmd',
+        :format => String,
+        :description => 'CMD to run when SSH'
     }
 
-    ONESHOT = {
-        :name  => 'oneshot',
-        :large => '--oneshot',
-        :description => 'Take an snapshot of the VM without saving backup info'
+    SSH_OPTS = {
+        :name   => 'ssh_opts',
+        :large  => '--ssh-options options',
+        :format => String,
+        :description => 'SSH options to use'
     }
 
-    MARKET = {
-        :name   => 'market',
-        :large  => '--market market_id',
+    VNC = {
+        :name => 'vnc',
+        :large => '--vnc vnc',
+        :format => String,
+        :description => 'VNC client to use'
+    }
+
+    PCI = {
+        :name => 'pci',
+        :large => '--pci short_address',
+        :format => String,
+        :description => 'Select PCI device by its short address'
+    }
+
+    PCI_DEVICE = {
+        :name => 'pci_device',
+        :large => '--pci_device device ID',
+        :format => String,
+        :description => 'Select PCI device by its device ID'
+    }
+
+    PCI_VENDOR = {
+        :name => 'pci_vendor',
+        :large => '--pci_vendor vendor ID',
+        :format => String,
+        :description => 'Select PCI device by its vendor ID'
+    }
+
+    PCI_CLASS = {
+        :name => 'pci_class',
+        :large => '--pci_class class ID',
+        :format => String,
+        :description => 'Select PCI device by its class ID'
+    }
+
+    PF = {
+        :name => 'pf',
+        :large => '--pf interface',
+        :format => String,
+        :description => 'Select a virtual function by its parent PF interface name'
+    }
+
+    RESET_BACKUP = {
+        :name => 'reset',
+        :large => '--reset',
+        :description => 'Creates a new backup image, from a new full backup (only for incremental)'
+    }
+
+    INCREMENT = {
+        :name => 'increment',
+        :large => '--increment increment_id',
         :format => Integer,
-        :description => 'Market to save oneshot'
+        :description => 'Use the given increment ID to restore the backup.'\
+            ' If not provided the last one will be used'
     }
+
+    DISK_ID = {
+        :name   => 'disk_id',
+        :large  => '--disk-id disk_id',
+        :format => Integer,
+        :description => 'Use only selected disk ID'
+    }
+
+    CMD_STDIN = {
+        :name => 'stdin',
+        :large => '--stdin stdin',
+        :format => String,
+        :description => 'Data to pass to the command executed on the VM'
+    }
+
+    OpenNebulaHelper::TEMPLATE_OPTIONS_VM.delete_if do |v|
+        ['as_gid', 'as_uid'].include?(v[:name])
+    end
 
     ########################################################################
     # Global Options
@@ -225,6 +301,10 @@ CommandParser::CmdParser.new(ARGV) do
 
     set :format, :userid, OpenNebulaHelper.rname_to_id_desc('USER') do |arg|
         OpenNebulaHelper.rname_to_id(arg, 'USER')
+    end
+
+    set :format, :imageid, OpenNebulaHelper.rname_to_id_desc('IMAGE') do |arg|
+        OpenNebulaHelper.rname_to_id(arg, 'IMAGE')
     end
 
     set :format,
@@ -247,7 +327,7 @@ CommandParser::CmdParser.new(ARGV) do
         helper.filterflag_to_i(arg)
     end
 
-    set :format, :diskid, 'Integer' do |arg|
+    set :format, :diskid, 'Disk id' do |arg|
         format_int(arg)
     end
 
@@ -255,12 +335,32 @@ CommandParser::CmdParser.new(ARGV) do
         OpenNebulaHelper.size_in_mb(arg)
     end
 
-    format :snapshot_id, 'Snapshot identifier' do |arg|
+    set :format, :snapshot_id, 'Snapshot name or id' do |arg|
         helper.retrieve_snapshot_id(@current_vm, arg)
     end
 
-    format :disk_snapshot_id, 'Disk_snapshot identifier' do |arg|
+    set :format, :disk_snapshot_id, 'Disk_snapshot name or id' do |arg|
         helper.retrieve_disk_snapshot_id(@current_vm, arg)
+    end
+
+    set :format, :nicid, 'NIC name or id' do |arg|
+        helper.retrieve_nic_id(@current_vm, arg)
+    end
+
+    set :format, :pciid, 'PCI id' do |arg|
+        format_int(arg)
+    end
+
+    set :format, :sched_id, 'Scheduled Action id' do |arg|
+        format_int(arg)
+    end
+
+    set :format, :sgid, 'Security Group id' do |arg|
+        format_int(arg)
+    end
+
+    set :format, :vmgroupid, OpenNebulaHelper.rname_to_id_desc('VMGROUP') do |arg|
+        OpenNebulaHelper.rname_to_id(arg, 'VMGROUP')
     end
 
     ########################################################################
@@ -295,15 +395,21 @@ CommandParser::CmdParser.new(ARGV) do
         number    = options[:multiple] || 1
         exit_code = nil
 
-        if args[0] && OpenNebulaHelper.create_template_options_used?(options)
-            STDERR.puts 'You can not use both template file and template'\
-                        ' creation options.'
+        conflicting_opts = []
+        if (args[0] || !(stdin = OpenNebulaHelper.read_stdin).empty?) &&
+            OpenNebulaHelper.create_template_options_used?(options, conflicting_opts)
+
+            STDERR.puts 'You cannot pass template on STDIN and use template creation options, ' <<
+                        "conflicting options: #{conflicting_opts.join(', ')}."
+
             exit(-1)
         end
 
         begin
             if args[0]
                 template = File.read(args[0])
+            elsif !stdin.empty?
+                template = stdin
             else
                 res = OpenNebulaHelper.create_template(options)
 
@@ -368,12 +474,7 @@ CommandParser::CmdParser.new(ARGV) do
     EOT
 
     command :hold, hold_desc, [:range, :vmid_list],
-            :options => [OneVMHelper::SCHEDULE,
-                         OneVMHelper::WEEKLY,
-                         OneVMHelper::MONTHLY,
-                         OneVMHelper::YEARLY,
-                         OneVMHelper::HOURLY,
-                         OneVMHelper::END_TIME] do
+            :options => OpenNebulaHelper::SCHEDULE_OPTIONS do
         if !options[:schedule].nil?
             helper.schedule_actions(args[0], options, @comm_name)
         else
@@ -390,12 +491,7 @@ CommandParser::CmdParser.new(ARGV) do
     EOT
 
     command :release, release_desc, [:range, :vmid_list],
-            :options => [OneVMHelper::SCHEDULE,
-                         OneVMHelper::WEEKLY,
-                         OneVMHelper::MONTHLY,
-                         OneVMHelper::YEARLY,
-                         OneVMHelper::HOURLY,
-                         OneVMHelper::END_TIME] do
+            :options => OpenNebulaHelper::SCHEDULE_OPTIONS do
         if !options[:schedule].nil?
             helper.schedule_actions(args[0], options, @comm_name)
         else
@@ -426,7 +522,13 @@ CommandParser::CmdParser.new(ARGV) do
             verbose = "disk #{disk_id} prepared to be saved in " \
                       "the image #{image_name}"
         else
-            snapshot_id = snapshot_id.to_i
+            err, snapshot_id = helper.retrieve_disk_snapshot_id(args[0],
+                                                                snapshot_id)
+
+            if err == -1
+                STDERR.puts snapshot_id
+                exit(-1)
+            end
 
             verbose = "disk #{disk_id} snapshot #{snapshot_id} prepared to " \
                       "be saved in the image #{image_name}"
@@ -452,20 +554,15 @@ CommandParser::CmdParser.new(ARGV) do
     EOT
 
     command :terminate, terminate_desc, [:range, :vmid_list],
-            :options => [OneVMHelper::SCHEDULE,
-                         OneVMHelper::WEEKLY,
-                         OneVMHelper::MONTHLY,
-                         OneVMHelper::YEARLY,
-                         OneVMHelper::HOURLY,
-                         OneVMHelper::END_TIME,
-                         OneVMHelper::HARD] do
+            :options => OpenNebulaHelper::SCHEDULE_OPTIONS +
+                        [OneVMHelper::HARD] do
         command_name = 'terminate'
         command_name << '-hard' if options[:hard]
 
         if !options[:schedule].nil?
             helper.schedule_actions(args[0], options, command_name)
         else
-            helper.perform_actions(args[0], options, 'terminated') do |vm|
+            helper.perform_actions(args[0], options, 'terminating') do |vm|
                 vm.terminate(options[:hard] == true)
             end
         end
@@ -480,13 +577,8 @@ CommandParser::CmdParser.new(ARGV) do
     EOT
 
     command :undeploy, undeploy_desc, [:range, :vmid_list],
-            :options => [OneVMHelper::SCHEDULE,
-                         OneVMHelper::WEEKLY,
-                         OneVMHelper::MONTHLY,
-                         OneVMHelper::YEARLY,
-                         OneVMHelper::HOURLY,
-                         OneVMHelper::END_TIME,
-                         OneVMHelper::HARD] do
+            :options => OpenNebulaHelper::SCHEDULE_OPTIONS +
+                        [OneVMHelper::HARD] do
         command_name = 'undeploy'
         command_name << '-hard' if options[:hard]
 
@@ -507,13 +599,8 @@ CommandParser::CmdParser.new(ARGV) do
     EOT
 
     command :poweroff, poweroff_desc, [:range, :vmid_list],
-            :options => [OneVMHelper::SCHEDULE,
-                         OneVMHelper::WEEKLY,
-                         OneVMHelper::MONTHLY,
-                         OneVMHelper::YEARLY,
-                         OneVMHelper::HOURLY,
-                         OneVMHelper::END_TIME,
-                         OneVMHelper::HARD] do
+            :options => OpenNebulaHelper::SCHEDULE_OPTIONS +
+                        [OneVMHelper::HARD] do
         command_name = 'poweroff'
         command_name << '-hard' if options[:hard]
 
@@ -536,13 +623,8 @@ CommandParser::CmdParser.new(ARGV) do
     EOT
 
     command :reboot, reboot_desc, [:range, :vmid_list],
-            :options => [OneVMHelper::SCHEDULE,
-                         OneVMHelper::WEEKLY,
-                         OneVMHelper::MONTHLY,
-                         OneVMHelper::YEARLY,
-                         OneVMHelper::HOURLY,
-                         OneVMHelper::END_TIME,
-                         OneVMHelper::HARD] do
+            :options => OpenNebulaHelper::SCHEDULE_OPTIONS +
+                        [OneVMHelper::HARD] do
         command_name = 'reboot'
         command_name << '-hard' if options[:hard]
 
@@ -560,6 +642,8 @@ CommandParser::CmdParser.new(ARGV) do
         deployment, in a standard installation the Scheduler is in charge
         of this decision
 
+        #{OpenNebulaHelper::TEMPLATE_INPUT}
+
         States: PENDING, HOLD, STOPPED, UNDEPLOYED
     EOT
 
@@ -568,7 +652,7 @@ CommandParser::CmdParser.new(ARGV) do
             [:range, :vmid_list],
             :hostid,
             [:datastoreid, nil],
-            :options => [ENFORCE, OneVMHelper::FILE] do
+            :options => [ENFORCE, OpenNebulaHelper::FILE] do
         host_id = args[1]
         verbose = "deploying in host #{host_id}"
 
@@ -579,6 +663,8 @@ CommandParser::CmdParser.new(ARGV) do
 
         if options[:file]
             extra_template = File.read(options[:file])
+        elsif !(stdin = OpenNebulaHelper.read_stdin).empty?
+            extra_template = stdin
         end
 
         helper.perform_actions(args[0], options, verbose) do |vm|
@@ -587,10 +673,10 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     migrate_desc = <<-EOT.unindent
-        Migrates the given running VM to another Host. If used with --live
-        parameter the miration is done without downtime.
+        Migrates the given VM to another Host. If used with --live
+        parameter the migration is done without downtime.
 
-        States: RUNNING
+        States: RUNNING, SUSPENDED, POWEROFF
     EOT
 
     command :migrate, migrate_desc, [:range, :vmid_list], :hostid,
@@ -620,12 +706,7 @@ CommandParser::CmdParser.new(ARGV) do
     EOT
 
     command :stop, stop_desc, [:range, :vmid_list],
-            :options => [OneVMHelper::SCHEDULE,
-                         OneVMHelper::WEEKLY,
-                         OneVMHelper::MONTHLY,
-                         OneVMHelper::YEARLY,
-                         OneVMHelper::HOURLY,
-                         OneVMHelper::END_TIME] do
+            :options => OpenNebulaHelper::SCHEDULE_OPTIONS do
         if !options[:schedule].nil?
             helper.schedule_actions(args[0], options, @comm_name)
         else
@@ -645,12 +726,7 @@ CommandParser::CmdParser.new(ARGV) do
     EOT
 
     command :suspend, suspend_desc, [:range, :vmid_list],
-            :options => [OneVMHelper::SCHEDULE,
-                         OneVMHelper::WEEKLY,
-                         OneVMHelper::MONTHLY,
-                         OneVMHelper::YEARLY,
-                         OneVMHelper::HOURLY,
-                         OneVMHelper::END_TIME] do
+            :options => OpenNebulaHelper::SCHEDULE_OPTIONS do
         if !options[:schedule].nil?
             helper.schedule_actions(args[0], options, @comm_name)
         else
@@ -661,18 +737,13 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     resume_desc = <<-EOT.unindent
-        Resumes the execution of the a saved VM
+        Resumes the execution of a saved VM
 
         States: STOPPED, SUSPENDED, UNDEPLOYED, POWEROFF, UNKNOWN
     EOT
 
     command :resume, resume_desc, [:range, :vmid_list],
-            :options => [OneVMHelper::SCHEDULE,
-                         OneVMHelper::WEEKLY,
-                         OneVMHelper::MONTHLY,
-                         OneVMHelper::YEARLY,
-                         OneVMHelper::HOURLY,
-                         OneVMHelper::END_TIME] do
+            :options => OpenNebulaHelper::SCHEDULE_OPTIONS do
         if !options[:schedule].nil?
             helper.schedule_actions(args[0], options, @comm_name)
         else
@@ -695,7 +766,7 @@ CommandParser::CmdParser.new(ARGV) do
         States for success/failure recovers: Any ACTIVE state.
         States for a retry recover: Any *FAILURE state
         States for delete: Any
-        States for delete-recreate: Any but STOP/UNDEPLOYED
+        States for recreate: Any but DONE
         States for delete-db: Any
     EOT
 
@@ -739,25 +810,21 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     disk_attach_desc = <<-EOT.unindent
-        Attaches a disk to a running VM. When using --file add only one
-        DISK instance.
+        Attaches a disk to a running VM.
+
+        #{OneVMHelper.template_input_help('DISK')}
 
         States: RUNNING, POWEROFF
     EOT
 
     command :"disk-attach", disk_attach_desc, :vmid,
-            :options => [OneVMHelper::FILE, OneVMHelper::IMAGE,
+            :options => [OpenNebulaHelper::FILE, OneVMHelper::IMAGE,
                          TARGET, CACHE, DISCARD, PREFIX] do
-        if options[:file].nil? && options[:image].nil?
-            STDERR.puts 'Provide a template file or an image:'
-            STDERR.puts '\t--file  <file>'
-            STDERR.puts '\t--image <image>'
-            exit(-1)
-        end
-
         if options[:file]
             template = File.read(options[:file])
-        else
+        elsif !(stdin = OpenNebulaHelper.read_stdin).empty?
+            template = stdin
+        elsif options[:image]
             image_id = options[:image]
             target   = options[:target]
             prefix   = options[:prefix]
@@ -779,9 +846,14 @@ CommandParser::CmdParser.new(ARGV) do
             end
 
             template << ' ]'
+        else
+            STDERR.puts 'Provide a template or an image:'
+            STDERR.puts '\t--file  <file>'
+            STDERR.puts '\t--image <image>'
+            exit(-1)
         end
 
-        helper.perform_action(args[0], options, 'Attach disk') do |vm|
+        helper.perform_action(args[0], options, 'Attaching disk') do |vm|
             vm.disk_attach(template)
         end
     end
@@ -795,70 +867,85 @@ CommandParser::CmdParser.new(ARGV) do
     command :"disk-detach", disk_detach_desc, :vmid, :diskid do
         diskid = args[1].to_i
 
-        helper.perform_action(args[0], options, 'Detach disk') do |vm|
+        helper.perform_action(args[0], options, 'Detaching disk') do |vm|
             vm.disk_detach(diskid)
         end
     end
 
     nic_attach_desc = <<-EOT.unindent
-        Attaches a NIC to a running VM. When using --file add only one
-        NIC instance.
+        Attaches a NIC to a VM.
 
-        To attach a nic alias, use --file or --alias option.
+        To attach a nic alias
+        #{OneVMHelper.template_input_help('NIC')}
+
+        To hotplug a PCI device and use it as a NIC interface in the VM select
+        it with --pci (short_address) or --pci_device (device ID),
+        --pci_class (class ID) and/or --pci_vendor (vendor ID).
+        Use --pf (interface name) to select a virtual function from a physical
+        function. Specify the virtual network with --network.
 
         States: RUNNING, POWEROFF
     EOT
 
     command :"nic-attach", nic_attach_desc, :vmid,
-            :options => [OneVMHelper::FILE,
-                         OneVMHelper::NETWORK,
-                         OneVMHelper::IP,
-                         OneVMHelper::ALIAS,
-                         OneVMHelper::NIC_NAME] do
-        if options[:file].nil? && options[:network].nil?
-            STDERR.puts 'Provide a template file or a network:'
+            :options => [
+                OpenNebulaHelper::FILE,
+                OneVMHelper::NETWORK,
+                OneVMHelper::IP,
+                OneVMHelper::ALIAS,
+                OneVMHelper::NIC_NAME,
+                PCI,
+                PCI_CLASS,
+                PCI_VENDOR,
+                PCI_DEVICE,
+                PF
+            ] do
+        if options[:file]
+            template = File.read(options[:file])
+        elsif !(stdin = OpenNebulaHelper.read_stdin).empty?
+            template = stdin
+        elsif options[:network]
+            network_id = options[:network]
+            ip         = options[:ip]
+            nic_alias  = options[:alias]
+            nic_name   = options[:nic_name]
+
+            is_pci = [:pci, :pci_device, :pci_vendor, :pci_class, :pf].any? do |o|
+                !options[o].nil?
+            end
+
+            if is_pci
+                pcia = options[:pci]
+                pcid = options[:pci_device]
+                pcic = options[:pci_class]
+                pciv = options[:pci_vendor]
+                pf   = options[:pf]
+
+                template  = 'PCI = [ TYPE = NIC'
+                template << ", NETWORK_ID    = #{network_id}"
+                template << ", SHORT_ADDRESS = \"#{pcia}\"" if pcia
+                template << ", DEVICE        = \"#{pcid}\"" if pcid
+                template << ", CLASS         = \"#{pcic}\"" if pcic
+                template << ", VENDOR        = \"#{pciv}\"" if pciv
+                template << ", PF_IFNAME     = \"#{pf}\""   if pf
+            elsif nic_alias
+                template  = "NIC_ALIAS = [ PARENT = #{nic_alias}"
+                template << ", NETWORK_ID = #{network_id}"
+            else
+                template = "NIC = [ NETWORK_ID = #{network_id}"
+            end
+
+            template << ", IP   = #{ip}" if ip
+            template << ", NAME = #{nic_name}" if nic_name
+            template << ']'
+        else
+            STDERR.puts 'Provide a network or a template:'
             STDERR.puts "\t--file    <file>"
             STDERR.puts "\t--network <network>"
             exit(-1)
         end
 
-        if options[:file]
-            template = File.read(options[:file])
-        else
-            network_id = options[:network]
-            ip = options[:ip]
-            nic_alias = options[:alias]
-            nic_name = options[:nic_name]
-
-            if ip
-                if !nic_alias && !nic_name
-                    template = "NIC = [ NETWORK_ID = #{network_id}, \
-                                IP = #{ip} ]"
-                elsif !nic_alias && nic_name
-                    template = "NIC = [ NETWORK_ID = #{network_id},
-                                        IP = #{ip},
-                                        NAME = #{nic_name} ]"
-                else
-                    template = "NIC_ALIAS = \
-                                [ NETWORK_ID = #{network_id},\
-                                  IP = #{ip},\
-                                  PARENT = #{nic_alias} ]"
-                end
-            else
-                if !nic_alias && !nic_name
-                    template = "NIC = [ NETWORK_ID = #{network_id} ]"
-                elsif !nic_alias && nic_name
-                    template = "NIC = [ NETWORK_ID = #{network_id},
-                                        NAME = #{nic_name} ]"
-                else
-                    template = "NIC_ALIAS = \
-                                [ NETWORK_ID = #{network_id},\
-                                  PARENT = #{nic_alias} ]"
-                end
-            end
-        end
-
-        helper.perform_action(args[0], options, 'Attach NIC') do |vm|
+        helper.perform_action(args[0], options, 'Attaching NIC') do |vm|
             vm.nic_attach(template)
         end
     end
@@ -872,8 +959,78 @@ CommandParser::CmdParser.new(ARGV) do
     command :"nic-detach", nic_detach_desc, :vmid, :nicid do
         nicid = args[1].to_i
 
-        helper.perform_action(args[0], options, 'Detach NIC') do |vm|
+        helper.perform_action(args[0], options, 'Detaching NIC') do |vm|
             vm.nic_detach(nicid)
+        end
+    end
+
+    nic_update_desc = <<-EOT.unindent
+        Updates the QoS attributes of a VM NIC. If the VM is running, also updates the NIC
+        on the host.
+
+        Only the following attributes can be updated:
+        INBOUND_AVG_BW, INBOUND_PEAK_BW, INBOUND_PEAK_KB,
+        OUTBOUND_AVG_BW, OUTBOUND_PEAK_BW, OUTBOUND_PEAK_KB.
+        Other NIC attributes are ignored.
+
+        States: Almost all, except BOOT*, MIGRATE and HOTPLUG-NIC
+    EOT
+
+    command :"nic-update", nic_update_desc, :vmid, :nicid,
+            [:file, nil], :options => OpenNebulaHelper::APPEND do
+        vm_id = args[0].to_i
+        nic_id = args[1].to_i
+        file = args[2]
+        helper.perform_action(vm_id, options, 'Updating VM NIC') do |obj|
+            if options[:append]
+                str = OpenNebulaHelper
+                      .append_template(vm_id, obj, file,
+                                       "TEMPLATE/NIC[NIC_ID=#{nic_id}]")
+            else
+                str = OpenNebulaHelper
+                      .update_template(vm_id, obj, file,
+                                       "TEMPLATE/NIC[NIC_ID=#{nic_id}]")
+            end
+
+            # Ensure the updated attributes are in NIC section
+            unless str.gsub(' ', '').match(/NIC=\[/)
+                str = "NIC=[\n#{str.split("\n").join(",\n")}]"
+            end
+
+            helper.set_client(options)
+            obj = helper.retrieve_resource(obj.id)
+
+            obj.nic_update(nic_id, str, options[:append])
+        end
+    end
+
+    sg_attach_desc = <<-EOT.unindent
+        Attaches a Security Group to a VM.
+
+        States: All, except BOOT, MIGRATE and HOTPLUG_NIC
+    EOT
+
+    command :"sg-attach", sg_attach_desc, :vmid, :nicid, :sgid do
+        nic_id = args[1].to_i
+        sg_id = args[2].to_i
+
+        helper.perform_action(args[0], options, 'Attaching SG') do |vm|
+            vm.sg_attach(nic_id, sg_id)
+        end
+    end
+
+    sg_detach_desc = <<-EOT.unindent
+        Detaches a Security Group from a VM.
+
+        States: All, except BOOT, MIGRATE and HOTPLUG_NIC
+    EOT
+
+    command :"sg-detach", sg_detach_desc, :vmid, :nicid, :sgid do
+        nic_id = args[1].to_i
+        sg_id = args[2].to_i
+
+        helper.perform_action(args[0], options, 'Detaching SG') do |vm|
+            vm.sg_detach(nic_id, sg_id)
         end
     end
 
@@ -905,7 +1062,7 @@ CommandParser::CmdParser.new(ARGV) do
 
     command :chmod, chmod_desc, [:range, :vmid_list], :octet do
         helper.perform_actions(args[0], options, 'Permissions changed') do |vm|
-            vm.chmod_octet(args[1])
+            vm.chmod_octet(OpenNebulaHelper.to_octet(args[1]))
         end
     end
 
@@ -953,19 +1110,14 @@ CommandParser::CmdParser.new(ARGV) do
     EOT
 
     command :"snapshot-create", snapshot_create_desc, [:range, :vmid_list],
-            [:name, nil], :options => [OneVMHelper::SCHEDULE,
-                                       OneVMHelper::WEEKLY,
-                                       OneVMHelper::MONTHLY,
-                                       OneVMHelper::YEARLY,
-                                       OneVMHelper::HOURLY,
-                                       OneVMHelper::END_TIME] do
+            [:name, nil], :options => OpenNebulaHelper::SCHEDULE_OPTIONS do
         if !options[:schedule].nil?
             # add name as an argument
             options[:args] = args[1]
 
             helper.schedule_actions(args[0], options, @comm_name)
         else
-            helper.perform_actions(args[0], options, 'snapshot created') do |o|
+            helper.perform_actions(args[0], options, 'creating snapshot') do |o|
                 o.snapshot_create(args[1])
             end
         end
@@ -977,19 +1129,14 @@ CommandParser::CmdParser.new(ARGV) do
     EOT
 
     command :"snapshot-revert", snapshot_revert_desc, :vmid, :snapshot_id,
-            :options => [OneVMHelper::SCHEDULE,
-                         OneVMHelper::WEEKLY,
-                         OneVMHelper::MONTHLY,
-                         OneVMHelper::YEARLY,
-                         OneVMHelper::HOURLY,
-                         OneVMHelper::END_TIME] do
+            :options => OpenNebulaHelper::SCHEDULE_OPTIONS do
         if !options[:schedule].nil?
             # add snap ID as an argument
             options[:args] = args[1]
 
             helper.schedule_actions([args[0]], options, @comm_name)
         else
-            helper.perform_action(args[0], options, 'snapshot reverted') do |o|
+            helper.perform_action(args[0], options, 'reverting snapshot') do |o|
                 o.snapshot_revert(args[1].to_i)
             end
         end
@@ -1001,22 +1148,35 @@ CommandParser::CmdParser.new(ARGV) do
     EOT
 
     command :"snapshot-delete", snapshot_delete_desc, :vmid, :snapshot_id,
-            :options => [OneVMHelper::SCHEDULE,
-                         OneVMHelper::WEEKLY,
-                         OneVMHelper::MONTHLY,
-                         OneVMHelper::YEARLY,
-                         OneVMHelper::HOURLY,
-                         OneVMHelper::END_TIME] do
+            :options => OpenNebulaHelper::SCHEDULE_OPTIONS do
         if !options[:schedule].nil?
             # add snap ID as an argument
             options[:args] = args[1]
 
             helper.schedule_actions([args[0]], options, @comm_name)
         else
-            helper.perform_action(args[0], options, 'snapshot deleted') do |o|
+            helper.perform_action(args[0], options, 'deleting snapshot') do |o|
                 o.snapshot_delete(args[1])
             end
         end
+    end
+
+    snapshot_list_desc = <<-EOT.unindent
+        Lists the snapshots of a VM
+    EOT
+
+    command :"snapshot-list", snapshot_list_desc, :vmid do
+        vm = helper.retrieve_resource(args[0])
+        vm.info
+
+        if vm.has_elements?('/VM/TEMPLATE/SNAPSHOT')
+            CLIHelper.print_header('SNAPSHOTS'.ljust(80), false)
+
+            helper.format_template_snapshots(vm)
+        else
+            puts 'No snapshots available'
+        end
+        0
     end
 
     disk_snapshot_create_desc = <<-EOT.unindent
@@ -1028,21 +1188,18 @@ CommandParser::CmdParser.new(ARGV) do
 
     command :"disk-snapshot-create", disk_snapshot_create_desc,
             :vmid, :diskid, :name,
-            :options => [OneVMHelper::SCHEDULE,
-                         OneVMHelper::WEEKLY,
-                         OneVMHelper::MONTHLY,
-                         OneVMHelper::YEARLY,
-                         OneVMHelper::HOURLY,
-                         OneVMHelper::END_TIME] do
+            :options => [FS_FREEZE_OPTION] + OpenNebulaHelper::SCHEDULE_OPTIONS do
+        fs_freeze = options[:fs_freeze] || 'NONE'
+
         if !options[:schedule].nil?
             # add disk ID and name as arguments
-            options[:args] = "#{args[1]},#{args[2]}"
+            options[:args] = "#{args[1]},#{args[2]},#{fs_freeze}"
 
             helper.schedule_actions([args[0]], options, @comm_name)
         else
             helper.perform_action(args[0], options,
-                                  'disk snapshot created') do |o|
-                o.disk_snapshot_create(args[1].to_i, args[2])
+                                  'creating disk snapshot') do |o|
+                o.disk_snapshot_create(args[1].to_i, args[2], fs_freeze)
             end
         end
     end
@@ -1055,12 +1212,7 @@ CommandParser::CmdParser.new(ARGV) do
 
     command :"disk-snapshot-revert", disk_snapshot_revert_desc,
             :vmid, :diskid, :disk_snapshot_id,
-            :options => [OneVMHelper::SCHEDULE,
-                         OneVMHelper::WEEKLY,
-                         OneVMHelper::MONTHLY,
-                         OneVMHelper::YEARLY,
-                         OneVMHelper::HOURLY,
-                         OneVMHelper::END_TIME] do
+            :options => OpenNebulaHelper::SCHEDULE_OPTIONS do
         if !options[:schedule].nil?
             # add disk ID and snap ID as arguments
             options[:args] = "#{args[1]},#{args[2]}"
@@ -1068,7 +1220,7 @@ CommandParser::CmdParser.new(ARGV) do
             helper.schedule_actions([args[0]], options, @comm_name)
         else
             helper.perform_action(args[0], options,
-                                  'disk snapshot reverted') do |o|
+                                  'reverting disk snapshot') do |o|
                 o.disk_snapshot_revert(args[1].to_i, args[2].to_i)
             end
         end
@@ -1082,12 +1234,7 @@ CommandParser::CmdParser.new(ARGV) do
 
     command :"disk-snapshot-delete", disk_snapshot_delete_desc,
             :vmid, :diskid, :disk_snapshot_id,
-            :options => [OneVMHelper::SCHEDULE,
-                         OneVMHelper::WEEKLY,
-                         OneVMHelper::MONTHLY,
-                         OneVMHelper::YEARLY,
-                         OneVMHelper::HOURLY,
-                         OneVMHelper::END_TIME] do
+            :options => OpenNebulaHelper::SCHEDULE_OPTIONS do
         if !options[:schedule].nil?
             # add disk ID and snap ID as arguments
             options[:args] = "#{args[1]},#{args[2]}"
@@ -1095,7 +1242,7 @@ CommandParser::CmdParser.new(ARGV) do
             helper.schedule_actions([args[0]], options, @comm_name)
         else
             helper.perform_action(args[0], options,
-                                  'disk snapshot deleted') do |o|
+                                  'deleting disk snapshot') do |o|
                 o.disk_snapshot_delete(args[1].to_i, args[2].to_i)
             end
         end
@@ -1131,7 +1278,7 @@ CommandParser::CmdParser.new(ARGV) do
 
     command :"disk-resize", disk_resize_desc,
             :vmid, :diskid, :size do
-        helper.perform_action(args[0], options, 'disk resized') do |o|
+        helper.perform_action(args[0], options, 'resizing disk') do |o|
             o.info
             size = o["/VM/TEMPLATE/DISK[DISK_ID='#{args[1]}']/SIZE"].to_i
 
@@ -1147,7 +1294,7 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     list_desc = <<-EOT.unindent
-        Lists VMs in the pool
+        Lists VMs in the pool. #{OneVMHelper.list_layout_help}
     EOT
 
     command :list, list_desc, [:filterflag, nil],
@@ -1160,16 +1307,22 @@ CommandParser::CmdParser.new(ARGV) do
             pool = OpenNebula::VirtualMachinePool.new(OneVMHelper.get_client)
 
             rc = pool.info_search(
-                :extended => options[:extended], :query => options[:search]
+                :who      => args[0] || OpenNebula::Pool::INFO_ALL,
+                :extended => options[:extended],
+                :query    => options[:search]
             )
 
             if !rc.nil?
-                puts rc.message
+                STDERR.puts rc.message
                 exit(-1)
             end
 
             if options[:xml]
                 puts pool.to_xml
+            elsif options[:json]
+                puts JSON.pretty_generate(pool.to_hash)
+            elsif options[:yaml]
+                puts pool.to_hash.to_yaml
             else
                 table.show(pool.to_hash, options)
             end
@@ -1189,6 +1342,35 @@ CommandParser::CmdParser.new(ARGV) do
         helper.show_resource(args[0], options)
     end
 
+    disk_snapshot_list_desc = <<-EOT.unindent
+        Lists the snapshots of a disk
+    EOT
+
+    command :"disk-snapshot-list", disk_snapshot_list_desc, :vmid, :diskid do
+        vm = helper.retrieve_resource(args[0])
+        vm.info
+
+        if vm.has_elements?('/VM/SNAPSHOTS')
+            filtered = []
+            vm_hash = vm.to_hash
+            vm_snapshots = [vm_hash['VM']['SNAPSHOTS']].flatten
+
+            vm_snapshots.each do |snap|
+                if snap['DISK_ID'] == args[1]
+                    filtered << snap
+                end
+            end
+
+            vm_hash['VM']['SNAPSHOTS'] = filtered
+
+            CLIHelper.print_header('VM DISK SNAPSHOTS'.ljust(80), false)
+            helper.format_snapshots(vm_hash)
+        else
+            puts 'No snapshots available in this disk'
+        end
+        0
+    end
+
     top_desc = <<-EOT.unindent
         Lists Images continuously
     EOT
@@ -1199,16 +1381,17 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     resize_desc = <<-EOT.unindent
-        Resizes the capacity of a Virtual Machine (offline, the VM cannot be
-        RUNNING)
+        Resizes the capacity of a Virtual Machine
 
+        #{OpenNebulaHelper::TEMPLATE_INPUT}
     EOT
 
     command :resize, resize_desc, :vmid,
-            :options => OpenNebulaHelper::CAPACITY_OPTIONS_VM +
-                        [ENFORCE, OneVMHelper::FILE] do
+            :options => OpenNebulaHelper::CAPACITY_OPTIONS_VM + [ENFORCE, OpenNebulaHelper::FILE] do
         if options[:file]
             template = File.read(options[:file])
+        elsif !(stdin = OpenNebulaHelper.read_stdin).empty?
+            template = stdin
         else
             template = ''
 
@@ -1255,36 +1438,69 @@ CommandParser::CmdParser.new(ARGV) do
         end
     end
 
+    backupmode_set_desc = <<-EOT.unindent
+        Updates the backup mode of a VM. Can be #{OpenNebulaHelper::BACKUP_MODES.join('|')}
+    EOT
+
+    command :backupmode, backupmode_set_desc, :vmid, :mode do
+        backup_mode = args[1]
+
+        if !helper.backup_mode_valid?(backup_mode)
+            err_msg = "Invalid backup mode: #{backup_mode}\n"
+            err_msg << "Valid backup modes are: #{OpenNebulaHelper::BACKUP_MODES.join(',')}"
+
+            STDERR.puts err_msg
+            exit(-1)
+        end
+
+        helper.perform_action(args[0], options, 'Updating backup mode') do |vm|
+            vm.updateconf("BACKUP_CONFIG = [\"MODE\"=\"#{backup_mode}\"]", true)
+        end
+    end
+
     updateconf_desc = <<-EOT.unindent
         Updates the configuration of a VM. Valid states are: running, pending,
         failure, poweroff, undeploy, hold or cloning.
-        In running state only changes in CONTEXT take effect immediately,
-        other values may need a VM restart.
+        In running state only changes in CONTEXT and BACKUP_CONFIG take effect
+        immediately, other values may need a VM restart.
 
-        This command accepts a template file or opens an editor, the full list of
-        configuration attributes are:
+        This command accepts a template or opens an editor.
+        #{OpenNebulaHelper::TEMPLATE_INPUT}
 
-        OS        = ["ARCH", "MACHINE", "KERNEL", "INITRD", "BOOTLOADER", "BOOT", "UUID"]
-        FEATURES  = ["ACPI", "PAE", "APIC", "LOCALTIME", "HYPERV", "GUEST_AGENT", "IOTHREADS"]
+        The full list of configuration attributes are:
+
+        OS        = ["ARCH", "MACHINE", "KERNEL", "INITRD", "BOOTLOADER", "BOOT",
+                     "KERNEL_CMD", "ROOT", "SD_DISK_BUS", "UUID", "FIRMWARE",
+                     "FIRMWARE_FORMAT", "FIRMWARE_SECURE"]
+        FEATURES  = ["ACPI", "PAE", "APIC", "LOCALTIME", "HYPERV", "GUEST_AGENT",
+                     "VIRTIO_SCSI_QUEUES", "VIRTIO_BLK_QUEUES", "IOTHREADS", "PCIHOLE64",
+                     "GIC", "RAS", "MIGRATE_AUTO_CONVERGE", "MIGRATE_COMPRESSED"]
         INPUT     = ["TYPE", "BUS"]
-        GRAPHICS  = ["TYPE", "LISTEN", "PASSWD", "KEYMAP" ]
-        RAW       = ["DATA", "DATA_VMX", "TYPE"]
-        CPU_MODEL = ["MODEL"]
-        CONTEXT (any value, **variable substitution will be made**)
+        GRAPHICS  = ["TYPE", "LISTEN", "PASSWD", "RANDOM_PASSWD", "KEYMAP", "COMMAND"]
+        VIDEO     = ["TYPE", "IOMMU", "ATS", "VRAM", "RESOLUTION"]
+        RAW       = ["DATA", "TYPE", "VALIDATE"]
+        CPU_MODEL = ["MODEL", "FEATURES", "FEATURES_DISABLED"]
+        BACKUP_CONFIG = ["FS_FREEZE", "KEEP_LAST", "BACKUP_VOLATILE", "MODE",
+                         "INCREMENT_MODE", "DISK_IDS", "INTERACTIVE"]
+        CONTEXT (any value, ETH* if NETWORK is not YES or CONTEXT_ALLOW_ETH_UPDATES set in oned.conf, **variable substitution will be made**)
     EOT
 
-    command :updateconf, updateconf_desc, :vmid, [:file, nil] do
+    command :updateconf, updateconf_desc, :vmid, [:file, nil],
+            :options => OpenNebulaHelper::APPEND do
         template = ''
 
         begin
-            template = File.read(args[1]) if args[1]
+            if args[1]
+                template = File.read(args[1])
+            elsif !(stdin = OpenNebulaHelper.read_stdin).empty?
+                template = stdin
+            end
         rescue StandardError => e
             STDERR.puts "Error reading template: #{e.message}."
             exit(-1)
         end
 
-        helper.perform_action(args[0], options,
-                              'Updating VM configuration') do |vm|
+        helper.perform_action(args[0], options, 'Updating VM configuration') do |vm|
             if template.empty?
                 rc = vm.info
 
@@ -1293,26 +1509,34 @@ CommandParser::CmdParser.new(ARGV) do
                     exit(-1)
                 end
 
+                backup   = vm.template_like_str('BACKUPS', true,
+                                                'BACKUP_CONFIG')
                 template = vm.template_like_str('TEMPLATE', true,
                                                 'OS | FEATURES | INPUT | '\
-                                                'GRAPHICS | RAW | CONTEXT | '\
-                                                'CPU_MODEL')
+                                                'GRAPHICS | VIDEO | RAW | '\
+                                                'CONTEXT | CPU_MODEL')
+
+                template << "\n" << backup
+
                 template = OpenNebulaHelper.editor_input(template)
             end
 
-            vm.updateconf(template)
+            vm.updateconf(template, options[:append])
         end
     end
 
     lock_desc = <<-EOT.unindent
-        Locks a VM with differents levels for lock any actions with this VM, show and
-        monitoring never will be locked.
+        Locks a VM to prevent certain actions defined by different levels.
+        The show and monitoring action will never be locked.
         Valid states are: All.
+        [Use]: locks Admin, Manage and Use actions.
+        [Manage]: locks Manage and Use actions.
+        [Admin]: locks only Admin actions.
     EOT
 
-    command :lock, lock_desc, :vmid,
+    command :lock, lock_desc, [:range, :vmid_list],
             :options => [USE, MANAGE, ADMIN, ALL] do
-        helper.perform_action(args[0], options, 'VM locked') do |vm|
+        helper.perform_actions(args[0], options, 'VM locked') do |vm|
             if !options[:use].nil?
                 level = 1
             elsif !options[:manage].nil?
@@ -1329,13 +1553,50 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     unlock_desc = <<-EOT.unindent
-        Unlocks a VM for unlock any actions with this VM.
+        Unlocks a Virtual Machine.
         Valid states are: All.
     EOT
 
-    command :unlock, unlock_desc, :vmid do
-        helper.perform_action(args[0], options, 'VM unlocked') do |vm|
+    command :unlock, unlock_desc, [:range, :vmid_list] do
+        helper.perform_actions(args[0], options, 'VM unlocked') do |vm|
             vm.unlock
+        end
+    end
+
+    exec_desc = <<-EOT.unindent
+        Execute a command inside a Virtual Machine.
+
+        States: RUNNING.
+    EOT
+
+    command :exec, exec_desc, [:range, :vmid_list], :cmd,
+            :options => [CMD_STDIN] do
+        helper.perform_actions(args[0], options, 'Executing a command') do |vm|
+            vm.exec(args[1], Base64.strict_encode64(options[:stdin] || ''))
+        end
+    end
+
+    exec_retry_desc = <<-EOT.unindent
+        Retries to execute the last command executed inside a Virtual Machine.
+
+        States: RUNNING.
+    EOT
+
+    command :"exec-retry", exec_retry_desc, [:range, :vmid_list] do
+        helper.perform_actions(args[0], options, 'Retrying last command') do |vm|
+            vm.exec_retry
+        end
+    end
+
+    exec_cancel_desc = <<-EOT.unindent
+        Cancel the command being executed inside a Virtual Machine.
+
+        States: RUNNING.
+    EOT
+
+    command :"exec-cancel", exec_cancel_desc, [:range, :vmid_list] do
+        helper.perform_actions(args[0], options, 'Canceling last command') do |vm|
+            vm.exec_cancel
         end
     end
 
@@ -1344,11 +1605,11 @@ CommandParser::CmdParser.new(ARGV) do
     create_chart_desc = <<-EOT.unindent
         Adds a charter to the VM, these are some consecutive scheduled actions
 
-        You can configure the actions in /etc/one/cli/onevm.yaml
+        You can configure the actions in #{OneVMHelper.conf_file}
     EOT
 
-    command :'create-chart', create_chart_desc, [:range, :vmid_list] do
-        charters = helper.get_charters
+    command :'create-chart', create_chart_desc, :vmid do
+        charters = helper.charters
 
         if charters.nil?
             STDERR.puts 'No charters found on configuration file'
@@ -1356,18 +1617,24 @@ CommandParser::CmdParser.new(ARGV) do
         end
 
         acc_t = 0
-        acc_w = 0
 
-        charters.each do |action, time|
-            sched = "+#{time[:time].to_i + acc_t}"
+        helper.perform_action(args[0], {}, 'Charter added') do |vm|
+            vm.info
 
-            helper.schedule_actions(args[0],
-                                    { :schedule => sched },
-                                    action.to_s,
-                                    time[:warning][:time] + acc_w)
+            diff_stime = Time.now.to_i - vm['/VM/STIME'].to_i
 
-            acc_t += time[:time].to_i
-            acc_w += time[:warning][:time].to_i
+            charters.each do |action, time|
+                sched = "+#{time[:time].to_i + acc_t + diff_stime}"
+
+                rc = helper.schedule_actions([args[0]].flatten,
+                                             { :schedule => sched },
+                                             action.to_s,
+                                             "+#{time[:warning][:time].to_i + acc_t}")
+
+                exit(-1) if rc < 0
+
+                acc_t += time[:time].to_i
+            end
         end
 
         0
@@ -1379,22 +1646,7 @@ CommandParser::CmdParser.new(ARGV) do
 
     command :'delete-chart', delete_chart_desc, :vmid, :sched_id do
         helper.perform_action(args[0], {}, 'Charter deleted') do |vm|
-            rc = vm.info
-
-            if OpenNebula.is_error?(rc)
-                STDERR.puts "Error #{rc.message}"
-                exit(-1)
-            end
-
-            xpath = "USER_TEMPLATE/SCHED_ACTION[ID=#{args[1]}]"
-
-            unless vm.retrieve_elements(xpath)
-                STDERR.puts "Sched action #{args[1]} not found"
-                exit(-1)
-            end
-
-            vm.delete_element(xpath)
-            rc = vm.update(vm.user_template_str)
+            rc = vm.sched_action_delete(args[1])
 
             if OpenNebula.is_error?(rc)
                 STDERR.puts "Error deleting: #{rc.message}"
@@ -1414,112 +1666,289 @@ CommandParser::CmdParser.new(ARGV) do
             :vmid,
             :sched_id,
             [:file, nil] do
-        helper.update_schedule_action(args[0], args[1], args[2])
+        helper.update_schedule_action(args[0], args[1], args[2], options)
+
+        0
+    end
+
+    sched_delete_desc = <<-EOT.unindent
+        Deletes a Scheduled Action from the VM
+    EOT
+
+    command :'sched-delete', sched_delete_desc, :vmid, :sched_id do
+        helper.perform_action(args[0], {}, 'Scheduled Action deleted') do |vm|
+            rc = vm.sched_action_delete(args[1])
+
+            if OpenNebula.is_error?(rc)
+                STDERR.puts "Error deleting: #{rc.message}"
+                exit(-1)
+            end
+        end
+
+        0
+    end
+
+    sched_update_desc = <<-EOT.unindent
+        Updates a Scheduled Action from a VM
+    EOT
+
+    command :'sched-update',
+            sched_update_desc,
+            :vmid,
+            :sched_id,
+            [:file, nil] do
+        helper.update_schedule_action(args[0], args[1], args[2], options)
 
         0
     end
 
     backup_vm_desc = <<-EOT.unindent
-        Creates a VM backup and stores it in the marketplace
+        Creates a VM backup on the given datastore
+
+        States: RUNNING, POWEROFF
     EOT
 
     command :backup,
             backup_vm_desc,
             :vmid,
-            :options => [LOGGER, KEEP, ONESHOT, MARKET] do
-        require 'logger'
+            :options => [RESET_BACKUP,
+                         OneDatastoreHelper::DATASTORE] +
+                        OpenNebulaHelper::SCHEDULE_OPTIONS do
+        options[:datastore] = -1 if options[:datastore].nil?
 
-        if options.key?(:oneshot) && !options.key?(:market)
-            STDERR.puts 'ERROR: no market given'
-            exit(-1)
-        end
+        reset = options[:reset] == true
 
-        helper.perform_action(args[0], options, 'Backup') do |vm|
-            vm.extend(OpenNebula::VirtualMachineExt)
+        if !options[:schedule].nil?
+            options[:args] = "#{options[:datastore]},#{reset ? 1 : 0}"
 
-            # If logger is specified use it, if not use STDOUT
-            options[:logger].nil? ? log_to = STDOUT : log_to = options[:logger]
+            helper.schedule_actions([args[0]], options, @comm_name)
+        else
 
-            # Read user options
-            keep   = options.key?(:keep)
-            logger = Logger.new(log_to)
-            format = '%Y-%m-%d %H:%M:%S'
-
-            logger.formatter = proc do |severity, datetime, _p, msg|
-                "#{datetime.strftime(format)} #{severity.ljust(5)} : #{msg}\n"
-            end
-
-            if options.key?(:oneshot)
-                binfo        = {}
-                binfo[:name] = "VM #{vm.id} BACKUP - " \
-                               "#{Time.now.strftime('%Y%m%d_%k%M')}"
-                binfo[:freq]   = 1
-                binfo[:last]   = Time.now.to_i - 100
-                binfo[:market] = options[:market]
-            end
-
-            begin
-                rc = vm.backup(keep, logger, binfo)
+            helper.perform_action(args[0], options, 'Backup') do |vm|
+                rc = vm.backup(options[:datastore], reset)
 
                 if OpenNebula.is_error?(rc)
-                    STDERR.puts rc.message
+                    STDERR.puts "Error creating VM backup: #{rc.message}"
                     exit(-1)
-                else
-                    0
                 end
-            rescue StandardError => e
-                STDERR.puts e
-                exit(-1)
             end
         end
     end
 
-    restore_vm_desc = <<-EOT.unindent
-        Restores a VM from a previous backup
+    backup_cancel_desc = <<-EOT.unindent
+        Cancels an active VM backup operation
+
+        States: RUNNING, POWEROFF
     EOT
 
-    command :restore,
-            restore_vm_desc,
-            :vmid,
-            :options => [OneDatastoreHelper::DATASTORE, LOGGER] do
-        require 'logger'
+    command :'backup-cancel',
+            backup_cancel_desc,
+            :vmid do
+        helper.perform_action(args[0], options, 'Canceling backup') do |vm|
+            rc = vm.backup_cancel
 
-        unless options[:datastore]
-            STDERR.puts 'ERROR: no datastore given'
-            exit(-1)
-        end
-
-        helper.perform_action(args[0], options, 'Restore') do |vm|
-            vm.extend(OpenNebula::VirtualMachineExt)
-
-            # If logger is specified use it, if not use STDOUT
-            options[:logger].nil? ? log_to = STDOUT : log_to = options[:logger]
-            logger = Logger.new(log_to)
-            format = '%Y-%m-%d %H:%M:%S'
-
-            logger.formatter = proc do |severity, datetime, _p, msg|
-                "#{datetime.strftime(format)} #{severity.ljust(5)} : #{msg}\n"
-            end
-
-            begin
-                rc = vm.restore(options[:datastore], logger)
-
-                if OpenNebula.is_error?(rc)
-                    STDERR.puts rc.message
-                    exit(-1)
-                else
-                    puts "ID: #{rc}"
-                    0
-                end
-            rescue StandardError => e
-                STDERR.puts e
+            if OpenNebula.is_error?(rc)
+                STDERR.puts "Error canceling VM backup: #{rc.message}"
                 exit(-1)
             end
         end
     end
 
-    # Deprecated commands
+    pci_attach_desc = <<-EOT.unindent
+        Attaches a PCI to a VM.
 
-    deprecated_command(:shutdown, 'terminate')
-    deprecated_command(:delete, 'recover')
+        You can specify the PCI device with --pci (short_address) or
+        --pci_device (device ID), --pci_class (class ID) and/or --pci_vendor (vendor ID).
+
+        States: POWEROFF, UNDEPLOYED
+    EOT
+
+    command :"pci-attach", pci_attach_desc, :vmid,
+            :options => [
+                OpenNebulaHelper::FILE,
+                PCI,
+                PCI_CLASS,
+                PCI_VENDOR,
+                PCI_DEVICE
+            ] do
+        pci_attrs = [:pci, :pci_device, :pci_vendor, :pci_class].any? do |o|
+            !options[o].nil?
+        end
+
+        if options[:file]
+            template = File.read(options[:file])
+        elsif !(stdin = OpenNebulaHelper.read_stdin).empty?
+            template = stdin
+        elsif pci_attrs
+            pcia = options[:pci]
+            pcid = options[:pci_device]
+            pcic = options[:pci_class]
+            pciv = options[:pci_vendor]
+
+            pcis = []
+            pcis << "SHORT_ADDRESS = \"#{pcia}\"" if pcia
+            pcis << "DEVICE        = \"#{pcid}\"" if pcid
+            pcis << "CLASS         = \"#{pcic}\"" if pcic
+            pcis << "VENDOR        = \"#{pciv}\"" if pciv
+
+            template = "PCI = [ #{pcis.join(',')} ]"
+        else
+            STDERR.puts 'Provide a PCI description file with --file or the relevant pci options:'
+            exit(-1)
+        end
+
+        helper.perform_action(args[0], options, 'Attaching PCI device') do |vm|
+            vm.pci_attach(template)
+        end
+    end
+
+    pci_detach_desc = <<-EOT.unindent
+        Detaches a PCI device from a VM
+
+        States: POWEROFF, UNDEPLOYED
+    EOT
+
+    command :"pci-detach", pci_detach_desc, :vmid, :pciid do
+        pciid = args[1].to_i
+
+        helper.perform_action(args[0], options, 'Detaching PCI') do |vm|
+            vm.pci_detach(pciid)
+        end
+    end
+
+    ssh_desc = <<-EOT.unindent
+        SSH into VM
+
+        Options example:
+
+        '-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'
+    EOT
+
+    command :ssh,
+            ssh_desc,
+            :vmid,
+            [:login, nil],
+            :options => [NIC_ID, CMD, SSH_OPTS] do
+        helper.ssh(args, options)
+    end
+
+    port_desc = <<-EOT.unindent
+        Get port forwarding from a NIC, e.g:
+
+        1.2.3.4@4000 -> 1, means that to connect to VM port 1, you need to
+        connect to IP 1.2.3.4 in port 4000
+    EOT
+
+    command :'port-forward',
+            port_desc,
+            :vmid,
+            [:port, nil],
+            :options => NIC_ID do
+        helper.perform_action(args[0], options, 'Port Forward') do |vm|
+            rc = vm.info
+
+            if OpenNebula.is_error?(rc)
+                STDERR.puts rc.message
+                exit(-1)
+            end
+
+            nic = helper.ssh_nic(vm, options[:nic_id])
+
+            if nic.nil?
+                STDERR.puts 'No NIC found'
+                exit(-1)
+            end
+
+            if nic['EXTERNAL_PORT_RANGE'].nil?
+                STDERR.puts 'No PORT_RANGE found'
+                exit(-1)
+            end
+
+            ip = vm.to_hash['VM']['HISTORY_RECORDS']['HISTORY'][-1]['HOSTNAME']
+
+            e_range   = nic['EXTERNAL_PORT_RANGE'].split(':')
+            e_start_p = Integer(e_range[0])
+            e_end_p   = Integer(e_range[1])
+
+            i_range   = nic['INTERNAL_PORT_RANGE'].split('-')
+            i_start_p = Integer(i_range[0])
+            i_end_p   = Integer(i_range[1].split('/')[0])
+
+            if args[1].nil?
+                start_r = Array(e_start_p..e_end_p)
+                end_r   = Array(i_start_p..i_end_p)
+
+                start_r.zip(end_r) do |p1, p2|
+                    puts "#{ip}@#{p1} -> #{p2}"
+                end
+            else
+                puts "#{ip}@#{e_start_p + Integer(args[1]) - 1} -> #{args[1]}"
+            end
+        end
+    end
+
+    connect_desc = <<-EOT.unindent
+        Opens a VNC session to the VM
+    EOT
+
+    command :vnc, connect_desc, :vmid, :options => [VNC] do
+        helper.perform_action(args[0], options, 'VNC') do |vm|
+            rc = vm.info
+
+            if OpenNebula.is_error?(rc)
+                STDERR.puts rc.message
+                exit(1)
+            end
+
+            host = vm['HISTORY_RECORDS/HISTORY[last()]/HOSTNAME']
+            port = vm['TEMPLATE/GRAPHICS/PORT']
+
+            vncviewer = options['vnc'] || DEFAULT_VNC
+
+            cmd = [vncviewer, "#{host}::#{port}"]
+
+            exec(*cmd)
+        end
+    end
+
+    restore_desc = <<-EOT.unindent
+        Restore the Virtual Machine from the backup Image. The VM must be in poweroff state.
+    EOT
+
+    command :restore, restore_desc, :vmid, :imageid, :options => [DISK_ID, INCREMENT] do
+        helper.perform_action(args[0], options, 'Restoring VM from backup') do |vm|
+            disk_id = options[:disk_id]
+            disk_id ||= -1 # All disks by default
+
+            inc_id = options[:increment]
+            inc_id ||= -1 # Last increment by default
+
+            rc = vm.restore(args[1], inc_id, disk_id)
+
+            if OpenNebula.is_error?(rc)
+                STDERR.puts "Error restoring: #{rc.message}"
+                exit(-1)
+            end
+        end
+    end
+
+    vmgroup_add_desc = <<-EOT.unindent
+        Adds the VM to a VM group and role.
+    EOT
+
+    command :"vmgroup-add", vmgroup_add_desc, :vmid, :vmgroupid, :role do
+        helper.perform_action(args[0], options, 'VM added to group') do |vm|
+            vm.vmgroup_add(args[1].to_i, args[2])
+        end
+    end
+
+    vmgroup_del_desc = <<-EOT.unindent
+        Removes the VM from its VM group.
+    EOT
+
+    command :"vmgroup-del", vmgroup_del_desc, :vmid do
+        helper.perform_action(args[0], options, 'VM removed from group') do |vm|
+            vm.vmgroup_del
+        end
+    end
 end

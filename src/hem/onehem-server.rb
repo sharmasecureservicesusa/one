@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -24,7 +24,7 @@ if !ONE_LOCATION
     ETC_LOCATION  = '/etc/one'
     LIB_LOCATION  = '/usr/lib/one'
     HOOK_LOCATION = '/var/lib/one/remotes/hooks'
-    REMOTE_HOOK_LOCATION = '/var/tmp/one/hooks'
+    REMOTE_HOOK_LOCATION = '/var/lib/one-remotes/hooks'
     RUBY_LIB_LOCATION = '/usr/lib/one/ruby'
     GEMS_LOCATION     = '/usr/share/one/gems'
 else
@@ -33,23 +33,50 @@ else
     ETC_LOCATION  = ONE_LOCATION + '/etc'
     LIB_LOCATION  = ONE_LOCATION + '/lib'
     HOOK_LOCATION = ONE_LOCATION + '/var/remotest/hooks'
-    REMOTE_HOOK_LOCATION = '/var/tmp/one/hooks'
+    REMOTE_HOOK_LOCATION = '/var/lib/one-remotes/hooks'
     RUBY_LIB_LOCATION = ONE_LOCATION + '/lib/ruby'
     GEMS_LOCATION     = ONE_LOCATION + '/share/gems'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 
 require 'ffi-rzmq'
+# Prevent crashes during Ruby shutdown caused by GC finalizer ordering:
+#
+#   1) SIGSEGV: FFI::DynamicLibrary's C-level destructor calls dlclose() on
+#      libzmq, unmapping its code while ZMQ I/O threads still execute it.
+#      On Ruby 3.4+, FFI objects are frozen (Ractor-safety), so
+#      ObjectSpace.undefine_finalizer raises FrozenError — cannot suppress.
+#      Fix: pin libzmq via Fiddle.dlopen with close disabled, adding a dlopen
+#      refcount that is never decremented (leaked; OS reclaims on exit).
+#
+#   2) Deadlock: ZMQ::Context finalizer calls zmq_ctx_term which blocks if
+#      sockets are still open (GC order is undefined).
+#      Fix: suppress the ZMQ::Context finalizer (not frozen, works on all Rubies).
+at_exit do
+    # Suppress ZMQ::Context finalizer to prevent zmq_ctx_term deadlock.
+    ObjectSpace.each_object(ZMQ::Context) do |c|
+        ObjectSpace.undefine_finalizer(c) rescue nil
+    end
+
+    # Pin libzmq in memory to prevent SIGSEGV from dlclose.
+    begin
+        require 'fiddle'
+        zmq_handle = Fiddle.dlopen('libzmq.so.5')
+        zmq_handle.disable_close
+    rescue StandardError
+        # Fallback for systems without Fiddle or different soname;
+        # works on Ruby < 3.4 where FFI objects are not frozen.
+        ObjectSpace.each_object(FFI::DynamicLibrary) do |lib|
+            ObjectSpace.undefine_finalizer(lib) rescue nil
+        end
+    end
+end
+
 require 'nokogiri'
 require 'yaml'
 require 'logger'
@@ -96,6 +123,10 @@ module HEMHook
             when 'STATE'
                 object   = event.xpath('//HOOK_OBJECT')[0].text.upcase
 
+                # Fix inconsistency in Virtual Network object name
+                # and root xml node
+                object = 'VNET' if object == 'NET'
+
                 template = event.xpath("//#{object}")[0].to_s
                 template = Base64.strict_encode64(template)
             end
@@ -117,7 +148,7 @@ module HEMHook
             end
         end
 
-        parguments
+        parguments.strip
     end
 
     def remote_host(event)
@@ -178,7 +209,7 @@ module HEMHook
 
     def as_stdin?
         astdin = self['TEMPLATE/ARGUMENTS_STDIN']
-        astdin &&= (astdin.casecmp('yes') || astdin.casecmp('true'))
+        astdin &&= astdin.casecmp('yes') || astdin.casecmp('true')
 
         return false if astdin.nil?
 
@@ -496,9 +527,11 @@ class HookExecutionManager
         if call != 'one.hook.allocate'
             hook = @hooks.get_hook_by_id(id)
 
-            @hooks.delete(id)
-            is_static = STATIC_FILTERS.include? hook.key
-            unsubscribe(hook.filter(hook.key)) unless is_static
+            if hook
+                @hooks.delete(id)
+                is_static = STATIC_FILTERS.include? hook.key
+                unsubscribe(hook.filter(hook.key)) unless is_static
+            end
         end
 
         return if call == 'one.hook.delete'
@@ -544,9 +577,8 @@ class HookExecutionManager
                 type, key = key.split(' ')
 
                 if type.downcase.to_sym == :state
-                    # rubocop:disable Style/RegexpLiteral
+                    # rubocop:disable-next Style/RegexpLiteral
                     key.gsub!(/(?:.(?!\/))+$/, '')
-                    # rubocop:enable Style/RegexpLiteral
                 end
 
                 content   = Base64.decode64(content)

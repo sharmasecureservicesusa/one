@@ -1,55 +1,57 @@
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
-/*                                                                            */
-/* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
-/* not use this file except in compliance with the License. You may obtain    */
-/* a copy of the License at                                                   */
-/*                                                                            */
-/* http://www.apache.org/licenses/LICENSE-2.0                                 */
-/*                                                                            */
-/* Unless required by applicable law or agreed to in writing, software        */
-/* distributed under the License is distributed on an "AS IS" BASIS,          */
-/* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.   */
-/* See the License for the specific language governing permissions and        */
-/* limitations under the License.                                             */
-/* -------------------------------------------------------------------------- */
+/* ------------------------------------------------------------------------- *
+ * Copyright 2002-2026, OpenNebula Project, OpenNebula Systems               *
+ *                                                                           *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may   *
+ * not use this file except in compliance with the License. You may obtain   *
+ * a copy of the License at                                                  *
+ *                                                                           *
+ * http://www.apache.org/licenses/LICENSE-2.0                                *
+ *                                                                           *
+ * Unless required by applicable law or agreed to in writing, software       *
+ * distributed under the License is distributed on an "AS IS" BASIS,         *
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  *
+ * See the License for the specific language governing permissions and       *
+ * limitations under the License.                                            *
+ * ------------------------------------------------------------------------- */
+const { writeFileSync } = require('fs')
 
-const { createReadStream, generateFile } = require('opennebula-generatepotfile')
-const clientConstants = require('./src/client/constants/translates')
+const messages = require('./src/modules/constants/translates')
 
-const clientCode = './src/client'
-const exportFile = `${clientCode}/assets/languages/messages.pot`
+const outputFile = './src/client/assets/languages/messages.pot'
+const sourceFile = './src/modules/constants/translates.js'
 
-/**
-  if the constants have an object indicator. where are the definitions you must place it
+const messagesByText = Object.entries(messages).reduce(
+  (catalog, [key, message]) => {
+    if (typeof message !== 'string') {
+      throw new TypeError(`Translation T.${key} must be a string`)
+    }
 
-  example:
-  - indicator: T.Cluster
-  - definition: {T: {Cluster: "Cluster"}} (e)
-*/
+    const keys = catalog.get(message) ?? []
+    keys.push(key)
+    catalog.set(message, keys)
 
-const definitions = { T: { ...clientConstants } }
+    return catalog
+  },
+  new Map()
+)
 
-// function Tr()
-const optsFunc = {
-  regex: /Tr(\("|\('|\()[a-zA-Z0-9_. ]*("\)|'\)|\))/g,
-  removeStart: /Tr(\()/g,
-  removeEnd: /(\))/g,
-  regexTextCaptureIndex: 0,
-  definitions,
-  split: '.'
-}
+const header = [
+  'msgid ""',
+  'msgstr ""',
+  '"Content-Type: text/plain; charset=UTF-8\\n"',
+  '"Content-Transfer-Encoding: 8bit\\n"',
+  '',
+].join('\n')
 
-// React component <Translate word="word"/>
-const optsComponent = {
-  regex: /<Translate word=('|"|{|{'|{")[a-zA-Z0-9_. ]*('|"|}|'}|"}) \/>/g,
-  removeStart: /<Translate word=('|"|{|{'|{")/g,
-  removeEnd: /('|"|}|'}|"}) \/>/g,
-  regexTextCaptureIndex: 0,
-  definitions,
-  split: '.'
-}
+const entries = [...messagesByText]
+  .map(
+    ([message, keys]) =>
+      `#. ${keys.map((key) => `T.${key}`).join(', ')}\n` +
+      `#: ${sourceFile}\n` +
+      `msgid ${JSON.stringify(message)}\n` +
+      'msgstr ""\n'
+  )
+  .join('\n')
 
-createReadStream(clientCode, optsFunc)
-createReadStream(clientCode, optsComponent)
-
-generateFile(exportFile)
+writeFileSync(outputFile, `${header}${entries}`)
+console.log(`created ${outputFile} (${messagesByText.size} messages)`)

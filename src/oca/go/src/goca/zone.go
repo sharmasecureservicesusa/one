@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -17,6 +17,7 @@
 package goca
 
 import (
+	"context"
 	"encoding/xml"
 	"errors"
 
@@ -42,9 +43,14 @@ func (c *Controller) Zone(id int) *ZoneController {
 
 // ByName returns a zone id from name
 func (c *ZonesController) ByName(name string) (int, error) {
+	return c.ByNameContext(context.Background(), name)
+}
+
+// ByNameContext returns a zone id from name
+func (c *ZonesController) ByNameContext(ctx context.Context, name string) (int, error) {
 	var id int
 
-	zonePool, err := c.Info()
+	zonePool, err := c.InfoContext(ctx)
 	if err != nil {
 		return -1, err
 	}
@@ -70,7 +76,13 @@ func (c *ZonesController) ByName(name string) (int, error) {
 // Info returns a zone pool. A connection to OpenNebula is
 // performed.
 func (zc *ZonesController) Info() (*zone.Pool, error) {
-	response, err := zc.c.Client.Call("one.zonepool.info")
+	return zc.InfoContext(context.Background())
+}
+
+// InfoContext returns a zone pool. A connection to OpenNebula is
+// performed.
+func (zc *ZonesController) InfoContext(ctx context.Context) (*zone.Pool, error) {
+	response, err := zc.c.Client.ZonePoolInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +98,12 @@ func (zc *ZonesController) Info() (*zone.Pool, error) {
 
 // Info retrieves information for the zone.
 func (zc *ZoneController) Info(decrypt bool) (*zone.Zone, error) {
-	response, err := zc.c.Client.Call("one.zone.info", zc.ID, decrypt)
+	return zc.InfoContext(context.Background(), decrypt)
+}
+
+// InfoContext retrieves information for the zone.
+func (zc *ZoneController) InfoContext(ctx context.Context, decrypt bool) (*zone.Zone, error) {
+	response, err := zc.c.Client.ZoneInfo(ctx, zc.ID, decrypt)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +120,16 @@ func (zc *ZoneController) Info(decrypt bool) (*zone.Zone, error) {
 //     attribute=value or XML.
 // * clusterID: The id of the cluster. If -1, the default one will be used
 func (zc *ZonesController) Create(tpl string, clusterID int) (int, error) {
-	response, err := zc.c.Client.Call("one.zone.allocate", tpl, clusterID)
+	return zc.CreateContext(context.Background(), tpl, clusterID)
+}
+
+// CreateContext allocates a new zone. It returns the new zc.ID.
+//   - ctx: context for cancelation
+//   - tpl:	A string containing the template of the ZONE. Syntax can be the usual
+//     attribute=value or XML.
+//   - clusterID: The id of the cluster. todo: unused, remove
+func (zc *ZonesController) CreateContext(ctx context.Context, tpl string, clusterID int) (int, error) {
+	response, err := zc.c.Client.ZoneAllocate(ctx, tpl)
 	if err != nil {
 		return -1, err
 	}
@@ -113,7 +139,12 @@ func (zc *ZonesController) Create(tpl string, clusterID int) (int, error) {
 
 // Delete deletes the given zone from the pool.
 func (zc *ZoneController) Delete() error {
-	_, err := zc.c.Client.Call("one.zone.delete", zc.ID)
+	return zc.DeleteContext(context.Background())
+}
+
+// DeleteContext deletes the given zone from the pool.
+func (zc *ZoneController) DeleteContext(ctx context.Context) error {
+	_, err := zc.c.Client.ZoneDelete(ctx, zc.ID)
 	return err
 }
 
@@ -122,20 +153,99 @@ func (zc *ZoneController) Delete() error {
 // * uType: Update type: Replace: Replace the whole template.
 //   Merge: Merge new template with the existing one.
 func (zc *ZoneController) Update(tpl string, uType parameters.UpdateType) error {
-	_, err := zc.c.Client.Call("one.zone.update", zc.ID, tpl, uType)
+	return zc.UpdateContext(context.Background(), tpl, uType)
+}
+
+// UpdateContext adds zone content.
+//   - ctx: context for cancelation
+//   - tpl: The new zone contents. Syntax can be the usual attribute=value or XML.
+//   - uType: Update type: Replace: Replace the whole template.
+//     Merge: Merge new template with the existing one.
+func (zc *ZoneController) UpdateContext(ctx context.Context, tpl string, uType parameters.UpdateType) error {
+	_, err := zc.c.Client.ZoneUpdate(ctx, zc.ID, tpl, int(uType))
 	return err
 }
 
 // Rename renames a zone.
 // * newName: The new name.
 func (zc *ZoneController) Rename(newName string) error {
-	_, err := zc.c.Client.Call("one.zone.rename", zc.ID, newName)
+	return zc.RenameContext(context.Background(), newName)
+}
+
+// RenameContext renames a zone.
+// * ctx: context for cancelation
+// * newName: The new name.
+func (zc *ZoneController) RenameContext(ctx context.Context, newName string) error {
+	_, err := zc.c.Client.ZoneRename(ctx, zc.ID, newName)
 	return err
 }
 
+// Enable enables or disables zone
+// * enable: true enable, false disable
+func (zc *ZoneController) Enable(enable bool) error {
+	return zc.EnableContext(context.Background(), enable)
+}
+
+// EnableContext enables or disables zone
+// * ctx: context for cancelation
+// * enable: true enable, false disable
+func (zc *ZoneController) EnableContext(ctx context.Context, enable bool) error {
+	_, err := zc.c.Client.ZoneEnable(ctx, zc.ID, enable)
+	return err
+}
+
+// AddServer adds server to zone
+// * tmpl: string tmpl with server definition
+func (zc *ZoneController) AddServer(tmpl string) error {
+	return zc.AddServerContext(context.Background(), tmpl)
+}
+
+// AddServerContext adds server to zone
+// * ctx: context for cancelation
+// * tmpl: string tmpl with server definition
+func (zc *ZoneController) AddServerContext(ctx context.Context, tmpl string) error {
+	_, err := zc.c.Client.ZoneAddServer(ctx, zc.ID, tmpl)
+	return err
+}
+
+// DelServer deletes server from zone
+// * server_id: server ID
+func (zc *ZoneController) DelServer(server_id int) error {
+	return zc.DelServerContext(context.Background(), server_id)
+}
+
+// DelServerContext enable or disable zone
+// * ctx: context for cancelation
+// * server_id: server ID
+func (zc *ZoneController) DelServerContext(ctx context.Context, server_id int) error {
+	_, err := zc.c.Client.ZoneDelServer(ctx, zc.ID, server_id)
+	return err
+}
+
+// ResetServer resets follower log index
+// * server_id: server ID
+func (zc *ZoneController) ResetServer(server_id int) error {
+	return zc.ResetServerContext(context.Background(), server_id)
+}
+
+// ResetServerContext resets follower log index
+// * ctx: context for cancelation
+// * server_id: server ID
+func (zc *ZoneController) ResetServerContext(ctx context.Context, server_id int) error {
+	_, err := zc.c.Client.ZoneResetServer(ctx, zc.ID, server_id)
+	return err
+}
+
+
+
 // ServerRaftStatus give the raft status of the server behind the current RPC endpoint. To get endpoints make an info call.
 func (zc *ZonesController) ServerRaftStatus() (*zone.ServerRaftStatus, error) {
-	response, err := zc.c.Client.Call("one.zone.raftstatus")
+	return zc.ServerRaftStatusContext(context.Background())
+}
+
+// ServerRaftStatusContext give the raft status of the server behind the current RPC endpoint. To get endpoints make an info call.
+func (zc *ZonesController) ServerRaftStatusContext(ctx context.Context) (*zone.ServerRaftStatus, error) {
+	response, err := zc.c.Client.ZoneRaftStatus(ctx)
 	if err != nil {
 		return nil, err
 	}

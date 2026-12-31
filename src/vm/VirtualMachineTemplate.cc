@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -15,6 +15,10 @@
 /* -------------------------------------------------------------------------- */
 
 #include "VirtualMachineTemplate.h"
+#include "NebulaLog.h"
+
+#include <algorithm>
+#include <iterator>
 
 using namespace std;
 
@@ -24,61 +28,76 @@ using namespace std;
 std::map<std::string, std::set<std::string> > VirtualMachineTemplate::restricted;
 std::map<std::string, std::set<std::string> > VirtualMachineTemplate::encrypted;
 
-/* -------------------------------------------------------------------------- */
-/* -------------------------------------------------------------------------- */
-
-int VirtualMachineTemplate::replace_disk_image(int target_id, const string&
-    target_name, const string& target_uname, const string& new_name,
-    const string& new_uname)
+bool VirtualMachineTemplate::is_auto_nic_attr(string name, bool vrouter)
 {
-    int num_disks;
-    int tmp_id;
+    one_util::toupper(name);
 
-    string tmp_name;
-    string tmp_uname;
-
-    vector<VectorAttribute  *> disks;
-    VectorAttribute *    disk = 0;
-
-    num_disks = get("DISK", disks);
-
-    for(int i=0; i<num_disks; i++)
+    if (name == "FLOATING_IP" || name == "FLOATING_ONLY" || name == "VROUTER_MANAGEMENT")
     {
-        disk = disks[i];
-
-        if (disk->vector_value("IMAGE_ID", tmp_id) == 0) //DISK has IMAGE_ID
-        {
-            if (tmp_id == target_id)
-            {
-                break;
-            }
-        }
-        else //IMAGE and IMAGE_UNAME
-        {
-            tmp_name  = disk->vector_value("IMAGE");
-            tmp_uname = disk->vector_value("IMAGE_UNAME");
-
-            bool uname = tmp_uname.empty() || tmp_uname == target_uname;
-
-            if ( tmp_name == target_name && uname )
-            {
-                break;
-            }
-        }
-
-        disk = 0;
+        return !vrouter;
     }
 
-    if ( disk == 0 )
+    return name.starts_with("VROUTER_") || name == "IP6_GLOBAL" ||
+           name == "IP6_ULA" || name == "IP6_LINK";
+}
+
+/* -------------------------------------------------------------------------- */
+
+void VirtualMachineTemplate::remove_auto_nic_attrs(Template& tmpl, bool vrouter)
+{
+    tmpl.erase("VROUTER_ID");
+
+    for (const auto* name : {"NIC", "NIC_ALIAS", "NIC_DEFAULT", "PCI"})
     {
+        vector<VectorAttribute*> attributes;
+        tmpl.get(name, attributes);
+
+        for (auto* attribute : attributes)
+        {
+            const auto& values = attribute->value();
+
+            for (auto it = values.begin(); it != values.end(); )
+            {
+                const auto& key = (it++)->first;
+
+                if (is_auto_nic_attr(key, vrouter))
+                {
+                    attribute->remove(key);
+                }
+            }
+        }
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+
+int VirtualMachineTemplate::validate_cpu_features(const VectorAttribute * cpu_model,
+                                                   string& error)
+{
+    if (cpu_model == nullptr)
+    {
+        return 0;
+    }
+
+    vector<string> required;
+    vector<string> disabled;
+    vector<string> common;
+
+    one_util::split(cpu_model->vector_value("FEATURES"), ',', required);
+    one_util::split(cpu_model->vector_value("FEATURES_DISABLED"), ',', disabled);
+
+    sort(required.begin(), required.end());
+    sort(disabled.begin(), disabled.end());
+
+    set_intersection(required.begin(), required.end(),
+                     disabled.begin(), disabled.end(), back_inserter(common));
+
+    if (!common.empty())
+    {
+        error = "CPU feature '" + common.front() +
+                "' cannot be both required and disabled.";
         return -1;
     }
-
-    disk->remove("IMAGE_ID");
-
-    disk->replace("IMAGE", new_name);
-
-    disk->replace("IMAGE_UNAME", new_uname);
 
     return 0;
 }
@@ -90,6 +109,7 @@ string& VirtualMachineTemplate::to_xml_short(string& xml) const
 {
     ostringstream oss;
     string labels;
+    string msg, schd_msg;
 
     string schd_rank, schd_ds_rank;
     string schd_req, schd_ds_req;
@@ -104,15 +124,27 @@ string& VirtualMachineTemplate::to_xml_short(string& xml) const
     }
     else
     {
-         oss << "<USER_TEMPLATE>";
+        oss << "<USER_TEMPLATE>";
 
         /* ------------------------------------------------------------------ */
         /* Attributes required by Sunstone                                    */
         /*  - LABELS                                                          */
+        /*  - ERROR                                                         */
+        /*  - SCHED_MESSAGE                                                   */
         /* ------------------------------------------------------------------ */
-        if (get("LABELS", labels))
+        if (get("LABELS", labels) && !labels.empty())
         {
             oss << "<LABELS>" << one_util::escape_xml(labels) << "</LABELS>";
+        }
+
+        if (get("ERROR", msg) && !msg.empty())
+        {
+            oss << "<ERROR>" << one_util::escape_xml(msg) << "</ERROR>";
+        }
+
+        if (get("SCHED_MESSAGE", schd_msg) && !schd_msg.empty())
+        {
+            oss << "<SCHED_MESSAGE>" << one_util::escape_xml(schd_msg) << "</SCHED_MESSAGE>";
         }
 
         /* ------------------------------------------------------------------ */
@@ -123,7 +155,6 @@ string& VirtualMachineTemplate::to_xml_short(string& xml) const
         /*  - SCHED_DS_REQUIREMENTS                                           */
         /*                                                                    */
         /*  - SCHED_ACTION                                                    */
-        /*  - PUBLIC_CLOUD                                                    */
         /* ------------------------------------------------------------------ */
         if (get("SCHED_RANK", schd_rank))
         {
@@ -155,14 +186,6 @@ string& VirtualMachineTemplate::to_xml_short(string& xml) const
                 << "</USER_PRIORITY>";
         }
 
-        if ( get("PUBLIC_CLOUD", attrs) > 0 )
-        {
-            for (auto vattr : attrs)
-            {
-                vattr->to_xml(oss);
-            }
-        }
-
         attrs.clear();
 
         if ( get("SCHED_ACTION", attrs) > 0 )
@@ -184,47 +207,96 @@ string& VirtualMachineTemplate::to_xml_short(string& xml) const
 // -----------------------------------------------------------------------------
 // -----------------------------------------------------------------------------
 
-std::map<std::string,std::vector<std::string>> VirtualMachineTemplate::UPDATECONF_ATTRS = {
-    { "OS",
-        { "ARCH",
-          "MACHINE",
-          "KERNEL",
-          "INITRD",
-          "BOOTLOADER",
-          "BOOT",
-          "KERNEL_CMD",
-          "ROOT",
-          "SD_DISK_BUS",
-          "UUID"}
+std::map<std::string, std::vector<std::string>> VirtualMachineTemplate::UPDATECONF_ATTRS =
+{
+    {
+        "OS",
+        {
+            "ARCH",
+            "MACHINE",
+            "KERNEL",
+            "INITRD",
+            "BOOTLOADER",
+            "BOOT",
+            "KERNEL_CMD",
+            "ROOT",
+            "SD_DISK_BUS",
+            "UUID",
+            "FIRMWARE",
+            "FIRMWARE_FORMAT",
+            "FIRMWARE_SECURE",
+        }
     },
-    { "FEATURES",
-        { "PAE",
-          "ACPI",
-          "APIC",
-          "LOCALTIME",
-          "HYPERV",
-          "GUEST_AGENT",
-          "VIRTIO_SCSI_QUEUES",
-          "IOTHREADS"}
+    {
+        "FEATURES",
+        {
+            "PAE",
+            "ACPI",
+            "APIC",
+            "LOCALTIME",
+            "HYPERV",
+            "GUEST_AGENT",
+            "VIRTIO_SCSI_QUEUES",
+            "VIRTIO_BLK_QUEUES",
+            "IOTHREADS",
+            "PCIHOLE64",
+            "GIC",
+            "RAS",
+            "MIGRATE_AUTO_CONVERGE",
+            "MIGRATE_COMPRESSED"
+        }
     },
-    { "INPUT",
-        { "TYPE",
-          "BUS"}
+    {
+        "INPUT",
+        {
+            "TYPE",
+            "BUS"
+        }
     },
-    {"GRAPHICS",
-        { "TYPE",
-          "LISTEN",
-          "PASSWD",
-          "KEYMAP",
-          "COMMAND"}
+    {
+        "GRAPHICS",
+        {
+            "TYPE",
+            "LISTEN",
+            "PASSWD",
+            "RANDOM_PASSWD",
+            "KEYMAP",
+            "COMMAND"
+        }
     },
-    {"RAW",
-        { "TYPE",
-          "DATA",
-          "DATA_VMX"}
+    {
+        "VIDEO",
+        {
+            "IOMMU",
+            "ATS",
+            "TYPE",
+            "VRAM",
+            "RESOLUTION"
+        }
     },
-    {"CPU_MODEL",
-        { "MODEL" }
+    {
+        "RAW",
+        {
+            "TYPE",
+            "DATA",
+            "VALIDATE"
+        }
+    },
+    {
+        "CPU_MODEL",
+        { "MODEL", "FEATURES", "FEATURES_DISABLED" }
+    },
+    {
+        "BACKUP_CONFIG",
+        {
+            "FS_FREEZE",
+            "KEEP_LAST",
+            "BACKUP_VOLATILE",
+            "INCREMENT_MODE",
+            "MODE",
+            "DISK_IDS",
+            "INTERACTIVE"
+        }
     }
 };
 
@@ -233,10 +305,8 @@ std::map<std::string,std::vector<std::string>> VirtualMachineTemplate::UPDATECON
  * returns a copy the values of a vector value
  */
 static void copy_vector_values(const Template *old_tmpl, Template *new_tmpl,
-        const char * name)
+                               const char * name)
 {
-    string value;
-
     const VectorAttribute * old_attr = old_tmpl->get(name);
 
     if ( old_attr == 0 )
@@ -250,9 +320,16 @@ static void copy_vector_values(const Template *old_tmpl, Template *new_tmpl,
 
     for (const auto& vname : vnames)
     {
-        std::string vval = old_attr->vector_value(vname);
+        string vval;
 
-        if (!vval.empty())
+        if (old_attr->vector_value(vname, vval) != 0)
+        {
+            continue;
+        }
+
+        bool keep_empty = name == string("BACKUP_CONFIG") && vname == "DISK_IDS";
+
+        if (!vval.empty() || keep_empty)
         {
             new_vattr->replace(vname, vval);
         }
@@ -282,9 +359,13 @@ unique_ptr<VirtualMachineTemplate> VirtualMachineTemplate::get_updateconf_templa
 
     copy_vector_values(this, conf_tmpl.get(), "GRAPHICS");
 
+    copy_vector_values(this, conf_tmpl.get(), "VIDEO");
+
     copy_vector_values(this, conf_tmpl.get(), "RAW");
 
     copy_vector_values(this, conf_tmpl.get(), "CPU_MODEL");
+
+    copy_vector_values(this, conf_tmpl.get(), "BACKUP_CONFIG");
 
     const VectorAttribute * context = get("CONTEXT");
 
@@ -296,3 +377,46 @@ unique_ptr<VirtualMachineTemplate> VirtualMachineTemplate::get_updateconf_templa
     return conf_tmpl;
 }
 
+// -----------------------------------------------------------------------------
+
+void VirtualMachineTemplate::update_quota_attributes()
+{
+    string memory, cpu;
+
+    get("MEMORY", memory);
+    get("CPU", cpu);
+
+    add("RUNNING_MEMORY", memory);
+    add("RUNNING_CPU", cpu);
+    add("RUNNING_VMS", 1);
+    add("VMS", 1);
+
+    vector<VectorAttribute *> array_pci;
+    int pci = 0, pci_nic = 0;
+
+    get("PCI", array_pci);
+
+    for (auto pci_dev : array_pci)
+    {
+        if (pci_dev->vector_value("TYPE") == "NIC")
+        {
+            ++pci_nic;
+        }
+        else
+        {
+            ++pci;
+        }
+    }
+
+    if (pci != 0)
+    {
+        add("PCI_DEV", pci);
+        add("RUNNING_PCI_DEV", pci);
+    }
+
+    if (pci_nic != 0)
+    {
+        add("PCI_NIC", pci_nic);
+        add("RUNNING_PCI_NIC", pci_nic);
+    }
+}

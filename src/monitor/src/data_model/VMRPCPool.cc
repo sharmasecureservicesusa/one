@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -34,7 +34,7 @@ int VMRPCPool::update_monitoring(const VirtualMachineMonitorInfo& monitoring)
     if (sql_xml == 0)
     {
         NebulaLog::log("VMP", Log::WARNING,
-                "Could not transform VM monitoring to XML");
+                       "Could not transform VM monitoring to XML");
 
         return -1;
     }
@@ -42,7 +42,7 @@ int VMRPCPool::update_monitoring(const VirtualMachineMonitorInfo& monitoring)
     if (ObjectXML::validate_xml(sql_xml) != 0)
     {
         NebulaLog::log("VMP", Log::WARNING,
-                "Could not transform VM monitoring to XML" + string(sql_xml));
+                       "Could not transform VM monitoring to XML" + string(sql_xml));
 
         db->free_str(sql_xml);
         return -1;
@@ -66,6 +66,11 @@ int VMRPCPool::update_monitoring(const VirtualMachineMonitorInfo& monitoring)
 
 bool VMRPCPool::get_monitoring(int vmid, VirtualMachineMonitorInfo& vm)
 {
+    if (monitor_expiration <= 0)
+    {
+        return false;
+    }
+
     ostringstream cmd;
     string monitor_str;
 
@@ -96,37 +101,9 @@ bool VMRPCPool::get_monitoring(int vmid, VirtualMachineMonitorInfo& vm)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int VMRPCPool::get_vmid(const string& deploy_id)
-{
-    int rc;
-    int vmid = -1;
-    ostringstream oss;
-
-    single_cb<int> cb;
-
-    cb.set_callback(&vmid);
-
-    oss << "SELECT vmid FROM " << one_db::vm_import_table
-        << " WHERE deploy_id = '" << db->escape_str(deploy_id) << "'";
-
-    rc = db->exec_rd(oss, &cb);
-
-    cb.unset_callback();
-
-    if (rc != 0 )
-    {
-        return -1;
-    }
-
-    return vmid;
-}
-
-/* -------------------------------------------------------------------------- */
-/* -------------------------------------------------------------------------- */
-
 int VMRPCPool::clean_expired_monitoring()
 {
-    if (monitor_expiration == 0)
+    if (monitor_expiration <= 0)
     {
         return 0;
     }

@@ -1,99 +1,143 @@
-const React = require('react')
+/* ------------------------------------------------------------------------- *
+ * Copyright 2002-2026, OpenNebula Project, OpenNebula Systems               *
+ *                                                                           *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may   *
+ * not use this file except in compliance with the License. You may obtain   *
+ * a copy of the License at                                                  *
+ *                                                                           *
+ * http://www.apache.org/licenses/LICENSE-2.0                                *
+ *                                                                           *
+ * Unless required by applicable law or agreed to in writing, software       *
+ * distributed under the License is distributed on an "AS IS" BASIS,         *
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  *
+ * See the License for the specific language governing permissions and       *
+ * limitations under the License.                                            *
+ * ------------------------------------------------------------------------- */
+const { URL } = require('node:url')
 const { Router } = require('express')
-const { env } = require('process')
-const { renderToString } = require('react-dom/server')
-const root = require('window-or-global')
-const path = require('path')
-const { createStore, compose, applyMiddleware } = require('redux')
-const thunk = require('redux-thunk').default
-const { ServerStyleSheets } = require('@material-ui/core/styles')
-const { ChunkExtractor } = require('@loadable/server')
-const rootReducer = require('client/reducers')
-const { getConfig } = require('server/utils/yml')
-const {
-  availableLanguages, defaultWebpackMode, defaultApps, defaultFileStats
-} = require('server/utils/constants/defaults')
-const { APP_URL, STATIC_FILES_URL } = require('client/constants')
-const { capitalize } = require('client/utils')
 
-// settings
-const appConfig = getConfig()
-const langs = appConfig.langs || availableLanguages
-const scriptLanguages = []
-const languages = Object.keys(langs)
-languages.map(language =>
-  scriptLanguages.push({
-    key: language,
-    value: `${langs[language]}`
-  })
-)
+// server
+const { getSunstoneConfig, getFireedgeConfig } = require('server/utils/yml')
+const { tryRemoteAuth } = require('server/routes/entrypoints/remoteAuth')
+const { getRemotesConfig } = require('server/utils/remoteModules')
+const { getForecastConfig } = require('server/utils/config')
+const { writeInLogger } = require('server/utils/logger')
+const { getEncodedFavicon } = require('server/utils/logo')
+const {
+  defaultApps,
+  defaultApiTimeout,
+} = require('server/utils/constants/defaults')
+
+const APP_NAMES = Object.keys(defaultApps)
+const APP_URL = '/fireedge'
+const STATIC_FILES_URL = `${APP_URL}/client/assets`
+
+const upperCaseFirst = (input) =>
+  input?.charAt(0)?.toUpperCase() + input.substring(1)
+
+const ensuredScriptValue = (value) =>
+  JSON.stringify(value).replace(/</g, '\\u003c')
+
+const globalApiTimeout = (config) =>
+  /^\d+(?:_\d+)*$/.test(config?.api_timeout)
+    ? config.api_timeout
+    : defaultApiTimeout
 
 const router = Router()
 
-router.get('*', (req, res) => {
-  let app = 'dev'
-  let title = 'FireEdge'
-  const context = {}
-  let store = ''
-  let component = ''
-  let css = ''
-  let storeRender = ''
-
-  // production
-  if (env && (!env.NODE_ENV || (env.NODE_ENV && env.NODE_ENV !== defaultWebpackMode))) {
-    const App = require('../../../client/dev/_app.js').default
-    const sheets = new ServerStyleSheets()
-    const composeEnhancer = (root && root.__REDUX_DEVTOOLS_EXTENSION_COMPOSE__) || compose
-    const apps = Object.keys(defaultApps)
-    const parseUrl = req.url.split(/\//gi).filter(sub => sub && sub.length > 0)
-
-    parseUrl.forEach(element => {
-      if (element && apps.includes(element)) {
-        app = element
-        title = element
-      }
-    })
-
-    // loadable
-    const statsFile = path.resolve(__dirname, 'client', app + defaultFileStats)
-    const extractor = new ChunkExtractor({ statsFile })
-
-    // SSR redux store
-    store = createStore(rootReducer(), composeEnhancer(applyMiddleware(thunk)))
-    storeRender = `<script id="preloadState">window.__PRELOADED_STATE__ = ${
-      JSON.stringify(store.getState()).replace(/</g, '\\u003c')
-    }</script>`
-
-    component = renderToString(
-      extractor.collectChunks(
-        sheets.collect(
-          <App location={req.url} context={context} store={store} />
-        )
-      )
-    )
-
-    css = `<style id="jss-server-side">${sheets.toString()}</style>`
+router.get('*', async (req, res) => {
+  try {
+    await tryRemoteAuth(req, res)
+  } catch (e) {
+    writeInLogger(e)
   }
+  const APP_CONFIG = {
+    [defaultApps.sunstone.name]: {
+      ...getSunstoneConfig({ includeProtectedConfig: false }),
+    },
+  }
+
+  const encodedFavIcon = await getEncodedFavicon()
+
+  const appConfig = getFireedgeConfig()
+  const remotesConfig = getRemotesConfig()
+  const forecastConfig = getForecastConfig()
+
+  const remoteJWT = {
+    remoteRedirect: appConfig?.auth_redirect ?? '',
+    ...(['remote', 'x509'].includes(appConfig?.auth) && { remote: true }),
+  }
+
+  const appName = new URL(req.url, 'http://localhost').pathname
+    .split(/\//gi)
+    .filter((sub) => sub?.length > 0)
+    .find((resource) => APP_NAMES.includes(resource))
+
+  const PRELOAD_STATE = {}
+
+  if (appConfig?.default_zone?.id != null) {
+    const zone = Number(appConfig.default_zone.id)
+
+    PRELOAD_STATE.general = {
+      zone,
+      defaultZone: zone,
+    }
+  }
+
+  const faviconLink =
+    encodedFavIcon && encodedFavIcon?.b64 !== null
+      ? `<link rel="icon" href="${encodedFavIcon.b64}">`
+      : `
+      <link rel="icon" type="image/png" href="${STATIC_FILES_URL}/images/favicon/${appName}/favicon.ico">
+      <link rel="apple-touch-icon" sizes="180x180" href="${STATIC_FILES_URL}/images/favicon/${appName}/apple-touch-icon.png">
+      <link rel="icon" type="image/png" sizes="32x32" href="${STATIC_FILES_URL}/images/favicon/${appName}/favicon-32x32.png">
+      <link rel="icon" type="image/png" sizes="16x16" href="${STATIC_FILES_URL}/images/favicon/${appName}/favicon-16x16.png">
+    `
+
+  const remoteModules = `
+    <script id="preload-remotes-config">
+      window.__REMOTES_MODULE_CONFIG__ = ${JSON.stringify(remotesConfig)}
+    </script>`
+
+  const forecastConf = `
+    <script id="preload-forecast-config">
+      window.__FORECAST_CONFIG__ = ${JSON.stringify(forecastConfig)}
+    </script>`
+
+  const config = `
+    <script id="preload-server-side">
+      window.__PRELOADED_CONFIG__ = ${ensuredScriptValue(APP_CONFIG[appName])}
+      window.__REMOTE_AUTH__ = ${JSON.stringify(remoteJWT)}
+    </script>`
+
+  const requestTimeOut = `
+    <script id="preload-axios-config">
+      window.__GLOBAL_API_TIMEOUT__ = ${globalApiTimeout(appConfig)}
+    </script>`
+
+  const storeRender = `
+    <script id="preloadState">
+      window.__PRELOADED_STATE__ = ${ensuredScriptValue(PRELOAD_STATE)}
+    </script>`
 
   const html = `
     <!DOCTYPE html>
     <html lang="en">
     <head>
-      <title>${capitalize(title)} by OpenNebula</title>
-      <link rel="icon" type="image/png" href="${STATIC_FILES_URL}/favicon/${app}/favicon.ico">
-      <link rel="apple-touch-icon" sizes="180x180" href="${STATIC_FILES_URL}/favicon/${app}/apple-touch-icon.png">
-      <link rel="icon" type="image/png" sizes="32x32" href="${STATIC_FILES_URL}/favicon/${app}/favicon-32x32.png">
-      <link rel="icon" type="image/png" sizes="16x16" href="${STATIC_FILES_URL}/favicon/${app}/favicon-16x16.png">
+      <title>${upperCaseFirst(appName ?? 'FireEdge')} by OpenNebula</title>
+      ${faviconLink}
       <meta name="theme-color" content="#ffffff">
       <meta name="viewport" content="minimum-scale=1, initial-scale=1, width=device-width">
       <meta http-equiv="X-UA-Compatible" content="ie=edge">
-      ${css}
     </head>
     <body>
-      <div id="root">${component}</div>
+      <div id="root"/>
       ${storeRender}
-      <script>${`langs = ${JSON.stringify(scriptLanguages)}`}</script>
-      <script src='${APP_URL}/client/bundle.${app}.js'></script>
+      ${config}
+      ${requestTimeOut}
+      ${remoteModules}
+      ${forecastConf}
+      <script src='${APP_URL}/client/bundle.${appName}.js'></script>
     </body>
     </html>
   `

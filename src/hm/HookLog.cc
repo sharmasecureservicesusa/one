@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -57,11 +57,7 @@ int HookLog::_dump_log(int hkid, int exec_id, std::string &xml_log)
 
     cmd << "SELECT body FROM "<< one_db::hook_log_table;
 
-    if ( hkid == -1 )
-    {
-        cmd << " ORDER BY hkid DESC";
-    }
-    else
+    if ( hkid != -1 )
     {
         cmd << " WHERE hkid = " << hkid;
     }
@@ -70,6 +66,8 @@ int HookLog::_dump_log(int hkid, int exec_id, std::string &xml_log)
     {
         cmd << " AND exeid = " << exec_id;
     }
+
+    cmd << " ORDER BY hkid DESC, exeid";
 
     xml_log.append("<HOOKLOG>");
 
@@ -142,7 +140,7 @@ int HookLog::drop(SqlDB *db, const int hook_id)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int HookLog::add(int hkid, int hkrc, std::string &xml_result)
+int HookLog::add(int hkid, int hkrc, const std::string &xml_result)
 {
     std::ostringstream oss;
 
@@ -151,8 +149,6 @@ int HookLog::add(int hkid, int hkrc, std::string &xml_result)
     vector<int> query_output;
 
     char * sql_xml;
-
-    std::string xml_body;
 
     cb.set_callback(&query_output);
 
@@ -181,7 +177,7 @@ int HookLog::add(int hkid, int hkrc, std::string &xml_result)
         << xml_result
         << "</HOOK_EXECUTION_RECORD>";
 
-    sql_xml = db->escape_str(oss.str().c_str());
+    sql_xml = db->escape_str(oss.str());
 
     if ( sql_xml == 0 )
     {

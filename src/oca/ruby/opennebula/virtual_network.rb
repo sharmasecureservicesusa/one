@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -40,7 +40,25 @@ module OpenNebula
             :reserve    => "vn.reserve",
             :free_ar    => "vn.free_ar",
             :lock       => "vn.lock",
-            :unlock     => "vn.unlock"
+            :unlock     => "vn.unlock",
+            :recover    => "vn.recover",
+            :mirror_create  => 'vn.mirror_create',
+            :mirror_update  => 'vn.mirror_update',
+            :mirror_addport => 'vn.mirror_addport',
+            :mirror_delport => 'vn.mirror_delport',
+            :mirror_delete  => 'vn.mirror_delete',
+        }
+
+        VN_STATES=%w{INIT READY LOCK_CREATE LOCK_DELETE DONE ERROR UPDATE_FAILURE}
+
+        SHORT_VN_STATES={
+            "INIT"          => "init",
+            "READY"         => "rdy",
+            "LOCK_CREATE"   => "lock",
+            "LOCK_DELETE"   => "lock",
+            "DONE"          => "done",
+            "ERROR"         => "err",
+            "UPDATE_FAILURE"=> "fail"
         }
 
         # Creates a VirtualNetwork description with just its identifier
@@ -126,26 +144,6 @@ module OpenNebula
             return rc
         end
 
-        # Simulates old addleases call
-        # @deprecated use {#add_ar}
-        def addleases(ip, mac=nil)
-            self.info
-
-            ar_id = self.retrieve_elements("AR_POOL/AR[IP='#{ip}' and SIZE='1']/AR_ID")
-
-            if !ar_id.nil?
-                return Error.new("IP Address Range found with IP #{ip}")
-            end
-
-            template = 'AR = [ '
-            template << 'TYPE = "IP4"'
-            template << ', IP = "' << ip << '"' if ip
-            template << ', MAC = "' << mac << '"' if mac
-            template << ', SIZE = 1 ]'
-
-            add_ar(template)
-        end
-
         # Removes an Address Range from the VirtualNetwork
         def rm_ar(ar_id, force = false)
             return Error.new('ID not defined') if !@pe_id
@@ -154,22 +152,6 @@ module OpenNebula
             rc = nil if !OpenNebula.is_error?(rc)
 
             return rc
-        end
-
-        # Simulates old rmleases call
-        # @deprecated use #{rm_ar}
-        def rmleases(ip)
-            self.info
-
-            ar_id = self.retrieve_elements("AR_POOL/AR[IP='#{ip}' and SIZE='1']/AR_ID")
-
-            if !ar_id
-                Error.new("No single IP Address Range found with IP #{ip}")
-            elsif ar_id.size > 1
-                Error.new("More than one Address Range found with IP #{ip} use rmar")
-            else
-                rm_ar(ar_id[0])
-            end
         end
 
         # Updates Address Ranges from the VirtualNetwork
@@ -311,6 +293,68 @@ module OpenNebula
             return call(VN_METHODS[:rename], @pe_id, name)
         end
 
+        # Recovers an stuck Virtual Network
+        #
+        # @param result [Integer] Recover with failure (0), success (1),
+        # delete (2), retry (3)
+        # @return [nil, OpenNebula::Error] nil in case of success, Error
+        #   otherwise
+        def recover(result)
+            return call(VN_METHODS[:recover], @pe_id, result)
+        end
+
+        # Creates a traffic mirror and returns its VNet-scoped ID.
+        def mirror_create(mirror_template)
+            return Error.new('ID not defined') unless @pe_id
+
+            @client.call(VN_METHODS[:mirror_create], @pe_id, mirror_template)
+        end
+
+        # Updates mirror configuration. PORTS must be changed separately.
+        def mirror_update(mirror_id, mirror_template, append = false)
+            return Error.new('ID not defined') unless @pe_id
+
+            mirror_id_i = Integer(mirror_id.to_s, 10)
+
+            @client.call(VN_METHODS[:mirror_update], @pe_id, mirror_id_i,
+                         mirror_template, append ? 1 : 0)
+        rescue ArgumentError, TypeError
+            Error.new("Invalid mirror ID: #{mirror_id}")
+        end
+
+        # Adds VM_ID:NIC_ID entries to a mirror.
+        def mirror_addport(mirror_id, ports)
+            return Error.new('ID not defined') unless @pe_id
+
+            mirror_id_i = Integer(mirror_id.to_s, 10)
+
+            @client.call(VN_METHODS[:mirror_addport], @pe_id, mirror_id_i, ports)
+        rescue ArgumentError, TypeError
+            Error.new("Invalid mirror ID: #{mirror_id}")
+        end
+
+        # Removes VM_ID:NIC_ID entries from a mirror.
+        def mirror_delport(mirror_id, ports)
+            return Error.new('ID not defined') unless @pe_id
+
+            mirror_id_i = Integer(mirror_id.to_s, 10)
+
+            @client.call(VN_METHODS[:mirror_delport], @pe_id, mirror_id_i, ports)
+        rescue ArgumentError, TypeError
+            Error.new("Invalid mirror ID: #{mirror_id}")
+        end
+
+        # Deletes a mirror.
+        def mirror_delete(mirror_id)
+            return Error.new('ID not defined') unless @pe_id
+
+            mirror_id_i = Integer(mirror_id.to_s, 10)
+
+            @client.call(VN_METHODS[:mirror_delete], @pe_id, mirror_id_i)
+        rescue ArgumentError, TypeError
+            Error.new("Invalid mirror ID: #{mirror_id}")
+        end
+
         #######################################################################
         # Helpers to get VirtualNetwork information
         #######################################################################
@@ -338,6 +382,49 @@ module OpenNebula
             end
 
             return array
+        end
+
+        # Returns the state of the Virtual Network (numeric value)
+        def state
+            self['STATE'].to_i
+        end
+
+        # Returns the state of the Virtual Network (string value)
+        def state_str
+            VN_STATES[state]
+        end
+
+        # Returns the state of the Virtual Network (string value)
+        def short_state_str
+            SHORT_VN_STATES[state_str]
+        end
+
+        # Returns three arrays with the numeric VM IDs for VMs updated,
+        # outdated (include updating) and error
+        def vm_ids
+            updated = Array.new
+
+            self.each('UPDATED_VMS/ID') do |id|
+                updated << id.text.to_i
+            end
+
+            outdated = Array.new
+
+            self.each('OUTDATED_VMS/ID') do |id|
+                outdated << id.text.to_i
+            end
+
+            self.each('UPDATING_VMS/ID') do |id|
+                outdated << id.text.to_i
+            end
+
+            error = Array.new
+
+            self.each('ERROR_VMS/ID') do |id|
+                error << id.text.to_i
+            end
+
+            [updated, outdated, error]
         end
 
     private

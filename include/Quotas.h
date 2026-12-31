@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -30,7 +30,8 @@ public:
     /**
      *  Different quota types
      */
-    enum QuotaType {
+    enum QuotaType
+    {
         DATASTORE,      /**< Checks Datastore usage */
         VM,             /**< Checks VM usage (MEMORY, CPU and VMS) */
         NETWORK,        /**< Checks Network usage (leases) */
@@ -50,64 +51,73 @@ public:
 
     /**
      *  Delete usage from quota counters.
-     *    @param tmpl template for the image, with usage
+     *    @param tmpl Template with the quota usage
      */
-     void ds_del(Template * tmpl)
-     {
+    void ds_del(Template * tmpl)
+    {
         datastore_quota.del(tmpl);
-     }
+    }
 
-     /**
-      * Gets a Datastore quota identified by its ID.
-      *
-      *    @param id of the quota
-      *    @param va The quota, if it is found
-      *
-      *    @return 0 on success, -1 if not found
-      */
-     int ds_get(const std::string& id, VectorAttribute **va)
-     {
-         return datastore_quota.get_quota(id, va);
-     }
+    /**
+     * Gets a Datastore quota identified by its ID.
+     *
+     *    @param id of the quota
+     *    @param va The quota, if it is found
+     *
+     *    @return 0 on success, -1 if not found
+     */
+    int ds_get(const std::string& id, VectorAttribute **va)
+    {
+        return datastore_quota.get_quota(id, va);
+    }
 
-     /**
-      * Gets a VM quota identified by its ID.
-      *
-      *    @param id of the quota
-      *    @param va The quota, if it is found
-      *
-      *    @return 0 on success, -1 if not found
-      */
-     int vm_get(const std::string& id, VectorAttribute **va)
-     {
-         return vm_quota.get_quota(id, va);
-     }
+    /**
+     * Add VM quota usage, without checking limits
+     *    @param tmpl Template with the quota usage
+     */
+    void vm_add(Template * tmpl)
+    {
+        vm_quota.add(tmpl);
+    }
 
-     /**
-      * Gets a Network quota identified by its ID.
-      *
-      *    @param id of the quota
-      *    @param va The quota, if it is found
-      *
-      *    @return 0 on success, -1 if not found
-      */
-     int network_get(const std::string& id, VectorAttribute **va)
-     {
-         return network_quota.get_quota(id, va);
-     }
+    /**
+     * Gets a VM quota identified by its ID.
+     *
+     *    @param id of the quota
+     *    @param va The quota, if it is found
+     *
+     *    @return 0 on success, -1 if not found
+     */
+    int vm_get(const std::string& id, VectorAttribute **va)
+    {
+        return vm_quota.get_quota(id, va);
+    }
 
-     /**
-      * Gets an Image quota identified by its ID.
-      *
-      *    @param id of the quota
-      *    @param va The quota, if it is found
-      *
-      *    @return 0 on success, -1 if not found
-      */
-     int image_get(const std::string& id, VectorAttribute **va)
-     {
-         return image_quota.get_quota(id, va);
-     }
+    /**
+     * Gets a Network quota identified by its ID.
+     *
+     *    @param id of the quota
+     *    @param va The quota, if it is found
+     *
+     *    @return 0 on success, -1 if not found
+     */
+    int network_get(const std::string& id, VectorAttribute **va)
+    {
+        return network_quota.get_quota(id, va);
+    }
+
+    /**
+     * Gets an Image quota identified by its ID.
+     *
+     *    @param id of the quota
+     *    @param va The quota, if it is found
+     *
+     *    @return 0 on success, -1 if not found
+     */
+    int image_get(const std::string& id, VectorAttribute **va)
+    {
+        return image_quota.get_quota(id, va);
+    }
 
     /**
      *  Check quota, it updates  usage counters if quotas are not exceeded.
@@ -117,7 +127,7 @@ public:
      *    @param error_str string describing the error
      *    @return true if resource can be allocated, false otherwise
      */
-     bool quota_check(QuotaType type,
+    bool quota_check(QuotaType type,
                      Template *tmpl,
                      Quotas& default_quotas,
                      std::string& error_str);
@@ -131,10 +141,10 @@ public:
      *    @param error_str string describing the error
      *    @return true if resource can be updated, false otherwise
      */
-     bool quota_update(QuotaType type,
-                       Template *tmpl,
-                       Quotas& default_quotas,
-                       std::string& error_str);
+    bool quota_update(QuotaType type,
+                      Template *tmpl,
+                      Quotas& default_quotas,
+                      std::string& error_str);
 
     /**
      *  Delete usage from the given quota counters.
@@ -158,6 +168,15 @@ public:
     int from_xml(ObjectXML * object_xml);
 
     /**
+     *  Add VM quota usage, without checking the limits
+     *    @param uid of the user
+     *    @param gid of the group
+     *    @param tmpl template with quota usage
+     *    @note Use carefully as this method may exceed quota limits
+     */
+    static void vm_add(int uid, int gid, Template * tmpl);
+
+    /**
      *  Delete VM related usage (network, image and compute) from quota counters.
      *  for the given user and group
      *    @param uid of the user
@@ -177,9 +196,9 @@ public:
      *    @param tmpl template for the vm with usage
      *    @param error string
      */
-    static void vm_check(int uid, int gid, Template * tmpl, std::string& error)
+    static bool vm_check(int uid, int gid, Template * tmpl, std::string& error)
     {
-        quota_check(VIRTUALMACHINE, uid, gid, tmpl, error);
+        return quota_check(VIRTUALMACHINE, uid, gid, tmpl, error);
     }
 
     /**
@@ -199,6 +218,26 @@ public:
      *  for the given user and group
      *    @param uid of the user
      *    @param gid of the group
+     *    @param ds_id datastore ID
+     *    @param size size of the image
+     *    @param images number of images
+     */
+    static void ds_del(int uid, int gid, int ds_id, long long size, int images = 1)
+    {
+        Template img_usage;
+
+        img_usage.add("DATASTORE", ds_id);
+        img_usage.add("SIZE", size);
+        img_usage.add("IMAGES", images);
+
+        Quotas::ds_del(uid, gid, &img_usage);
+    }
+
+    /**
+     *  Delete Datastore related usage from quota counters.
+     *  for the given user and group
+     *    @param uid of the user
+     *    @param gid of the group
      *    @param tmpl template for the image, with usage
      */
     static void ds_del(int uid, int gid, std::vector<Template *> tmpls)
@@ -211,12 +250,12 @@ public:
         }
     }
 
-     /**
-      *  Delete a set of Datastore usage attributes from quota counters. Each
-      *  quota datastore is associate to a given image. NOTE: The templates
-      *  *ARE FREED* by this function
-      *    @param ds_quotas a map with image_id and a tmpl with usage attributes
-      */
+    /**
+     *  Delete a set of Datastore usage attributes from quota counters. Each
+     *  quota datastore is associate to a given image. NOTE: The templates
+     *  *ARE FREED* by this function
+     *    @param ds_quotas a map with image_id and a tmpl with usage attributes
+     */
     static void ds_del_recreate(int uid, int gid, std::vector<Template *>& ds_quotas);
 
     /**
@@ -224,7 +263,7 @@ public:
      *    @param type the quota to work with
      *    @param uid of the user
      *    @param gid of the group
-     *    @param tmpl template for the image, with usage
+     *    @param tmpl template with quota usage
      */
     static void quota_del(QuotaType type, int uid, int gid, Template * tmpl);
 
@@ -235,8 +274,8 @@ public:
      *    @param gid of the group
      *    @param tmpl template for the image, with usage
      */
-    static void quota_check(QuotaType type, int uid, int gid, Template * tmpl,
-        std::string& error);
+    static bool quota_check(QuotaType type, int uid, int gid, Template * tmpl,
+                            std::string& error);
 
 protected:
     /**
@@ -248,16 +287,16 @@ protected:
            const char * _img_xpath,
            const char * _vm_xpath,
            bool         is_deafult):
-                datastore_quota(is_deafult),
-                network_quota(is_deafult),
-                image_quota(is_deafult),
-                vm_quota(is_deafult),
-                ds_xpath(_ds_xpath),
-                net_xpath(_net_xpath),
-                img_xpath(_img_xpath),
-                vm_xpath(_vm_xpath){};
+        datastore_quota(is_deafult),
+        network_quota(is_deafult),
+        image_quota(is_deafult),
+        vm_quota(is_deafult),
+        ds_xpath(_ds_xpath),
+        net_xpath(_net_xpath),
+        img_xpath(_img_xpath),
+        vm_xpath(_vm_xpath) {};
 
-    virtual ~Quotas(){};
+    virtual ~Quotas() {};
 
 private:
     //--------------------------------------------------------------------------
@@ -267,22 +306,22 @@ private:
     /**
      * Datastore Quotas
      */
-     QuotaDatastore datastore_quota;
+    QuotaDatastore datastore_quota;
 
     /**
      * Network Quotas
      */
-     QuotaNetwork network_quota;
+    QuotaNetwork network_quota;
 
     /**
      * Image Quotas
      */
-     QuotaImage image_quota;
+    QuotaImage image_quota;
 
     /**
      * Virtual Machine Quotas
      */
-     QuotaVirtualMachine vm_quota;
+    QuotaVirtualMachine vm_quota;
 
     //--------------------------------------------------------------------------
     // XPaths

@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------*/
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems             */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems             */
 /*                                                                         */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may */
 /* not use this file except in compliance with the License. You may obtain */
@@ -100,7 +100,7 @@ ostream& operator<<(ostream& o, const HostShareNode& n)
 // -----------------------------------------------------------------------------
 
 HostShareNode::Core::Core(unsigned int _i, const std::string& _c,
-        unsigned int _vt, bool _d):id(_i), vms_thread(_vt), dedicated(_d)
+                          unsigned int _vt, bool _d):id(_i), vms_thread(_vt), dedicated(_d)
 {
     std::stringstream cpu_s(_c);
 
@@ -232,13 +232,12 @@ VectorAttribute * HostShareNode::Core::to_attribute()
 
 // -----------------------------------------------------------------------------
 
-VectorAttribute * HostShareNode::HugePage::to_attribute()
+VectorAttribute * HostShareNode::HugePage::to_attribute() const
 {
     VectorAttribute * vpage = new VectorAttribute("HUGEPAGE");
 
     vpage->replace("SIZE", size_kb);
     vpage->replace("PAGES", nr);
-    vpage->replace("FREE", free);
     vpage->replace("USAGE", usage);
 
     return vpage;
@@ -342,15 +341,13 @@ int HostShareNode::from_xml_node(const xmlNodePtr &node, unsigned int _vt)
         unsigned long size_kb, usage_kb;
 
         unsigned int  nr;
-        unsigned int  free;
 
         (*vp_it)->vector_value("SIZE", size_kb);
-        (*vp_it)->vector_value("PAGES",nr);
-        (*vp_it)->vector_value("FREE", free);
+        (*vp_it)->vector_value("PAGES", nr);
 
         (*vp_it)->vector_value("USAGE", usage_kb);
 
-        set_hugepage(size_kb, nr, free, usage_kb, false);
+        set_hugepage(size_kb, nr, usage_kb, false);
     }
 
     std::string distance_s;
@@ -359,8 +356,6 @@ int HostShareNode::from_xml_node(const xmlNodePtr &node, unsigned int _vt)
     if (memory != 0)
     {
         memory->vector_value("TOTAL", total_mem);
-        memory->vector_value("FREE", free_mem);
-        memory->vector_value("USED", used_mem);
 
         memory->vector_value("USAGE", mem_usage);
 
@@ -376,9 +371,15 @@ int HostShareNode::from_xml_node(const xmlNodePtr &node, unsigned int _vt)
 // -----------------------------------------------------------------------------
 
 int HostShareNode::allocate_dedicated_cpus(int id, unsigned int tcpus,
-        std::string &c_s)
+                                           std::string &c_s)
 {
     std::ostringstream oss;
+
+    if ( tcpus == 0 )
+    {
+        c_s = "";
+        return 0;
+    }
 
     for (auto vc_it = cores.begin(); vc_it != cores.end(); ++vc_it)
     {
@@ -442,8 +443,14 @@ int HostShareNode::allocate_dedicated_cpus(int id, unsigned int tcpus,
 // within each core.
 // -----------------------------------------------------------------------------
 int HostShareNode::allocate_ht_cpus(int id, unsigned int tcpus, unsigned int tc,
-        std::string &c_s)
+                                    std::string &c_s)
 {
+    if ( tcpus == 0 )
+    {
+        c_s = "";
+        return 0;
+    }
+
     std::ostringstream oss;
 
     for (auto vc_it = cores.begin(); vc_it != cores.end() && tcpus > 0; ++vc_it)
@@ -453,7 +460,7 @@ int HostShareNode::allocate_ht_cpus(int id, unsigned int tcpus, unsigned int tc,
         unsigned int c_to_alloc = ( core.free_cpus/tc ) * tc;
 
         for ( auto cpu = core.cpus.begin(); cpu != core.cpus.end() &&
-                c_to_alloc > 0 ; ++cpu )
+              c_to_alloc > 0 ; ++cpu )
         {
             if ( cpu->second.size() >= core.vms_thread )
             {
@@ -501,7 +508,6 @@ int HostShareNode::allocate_ht_cpus(int id, unsigned int tcpus, unsigned int tc,
 void HostShareNode::del_cpu(const std::string &cpu_ids, unsigned int vmid)
 {
     std::vector<unsigned int> ids;
-    std::set<unsigned int> core_ids;
 
     one_util::split(cpu_ids, ',', ids);
 
@@ -580,8 +586,6 @@ void HostShareNode::set_memory()
     VectorAttribute * mem = new VectorAttribute("MEMORY");
 
     mem->replace("TOTAL", total_mem);
-    mem->replace("USED", used_mem);
-    mem->replace("FREE", free_mem);
 
     mem->replace("USAGE", mem_usage);
 
@@ -605,7 +609,7 @@ void HostShareNode::set_memory()
 // -----------------------------------------------------------------------------
 
 void HostShareNode::set_core(unsigned int id, std::string& cpus,
-        unsigned int vms_thread, bool dedicated, bool update)
+                             unsigned int vms_thread, bool dedicated, bool update)
 {
     if ( cores.find(id) != cores.end() )
     {
@@ -625,16 +629,15 @@ void HostShareNode::set_core(unsigned int id, std::string& cpus,
 // -----------------------------------------------------------------------------
 
 void HostShareNode::set_hugepage(unsigned long size, unsigned int nr,
-        unsigned int fr, unsigned long usage, bool update)
+                                 unsigned long usage, bool update)
 {
     auto pt = pages.find(size);
 
     if ( pt != pages.end() )
     {
-        if ( nr != pt->second.nr || fr != pt->second.free )
+        if ( nr != pt->second.nr )
         {
-            pt->second.nr   = nr;
-            pt->second.free = fr;
+            pt->second.nr = nr;
 
             update_hugepages();
         }
@@ -642,7 +645,7 @@ void HostShareNode::set_hugepage(unsigned long size, unsigned int nr,
         return;
     }
 
-    HugePage h = {size, nr, fr, usage, 0};
+    HugePage h = {size, nr, usage, 0};
 
     pages.insert(make_pair(h.size_kb, h));
 
@@ -656,7 +659,7 @@ void HostShareNode::set_hugepage(unsigned long size, unsigned int nr,
 // -----------------------------------------------------------------------------
 
 void HostShareNode::free_capacity(unsigned int &fcpus, long long &memory,
-        unsigned int tc)
+                                  unsigned int tc)
 {
     fcpus  = 0;
     memory = total_mem - mem_usage;
@@ -668,7 +671,7 @@ void HostShareNode::free_capacity(unsigned int &fcpus, long long &memory,
 }
 
 void HostShareNode::free_dedicated_capacity(unsigned int &fcpus,
-        long long &memory)
+                                            long long &memory)
 {
     fcpus  = 0;
     memory = total_mem - mem_usage;
@@ -681,6 +684,34 @@ void HostShareNode::free_dedicated_capacity(unsigned int &fcpus,
         {
             fcpus = fcpus + 1;
         }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
+
+void HostShareNode::ls_cpus(bool inc_reserved, std::string &cpu_s)
+{
+    std::ostringstream oss;
+
+    for (const auto& core : cores)
+    {
+        for (const auto& cpu : core.second.cpus)
+        {
+            if ( !inc_reserved && core.second.reserved_cpus.count(cpu.first) == 1)
+            {
+                continue;
+            }
+
+            oss << cpu.first << ",";
+        }
+    }
+
+    cpu_s = oss.str();
+
+    if (!cpu_s.empty())
+    {
+        cpu_s.pop_back(); //remove last ','
     }
 }
 
@@ -751,18 +782,22 @@ int HostShareNUMA::from_xml_node(const vector<xmlNodePtr> &ns, unsigned int vt)
         nodes.insert(make_pair(n->node_id, n));
     }
 
-    if ( nodes.empty() )
+    // Get threads per core from the first core with CPU information, assuming
+    // a homogeneous architecture. NUMA nodes may report only memory/hugepages.
+    threads_core = 1;
+
+    for (const auto& node : nodes)
     {
-        return 0;
+        for (const auto& core : node.second->cores)
+        {
+            if (!core.second.cpus.empty())
+            {
+                threads_core = core.second.cpus.size();
+
+                return 0;
+            }
+        }
     }
-
-    // Get threads per core from the first NUMA node, assumes an homogenous
-    // architecture
-    auto numa_node = nodes.begin()->second;
-    auto core      = numa_node->cores.begin();
-    auto cpus      = core->second.cpus;
-
-    threads_core = cpus.size();
 
     return 0;
 }
@@ -801,9 +836,7 @@ void HostShareNUMA::set_monitorization(Template &ht, unsigned int _vt)
 
     for (auto it = pages.begin(); it != pages.end(); ++it)
     {
-        unsigned int pages = 0;
-        unsigned int free = 0;
-
+        unsigned int nr = 0;
         unsigned long size = 0;
 
         if ( (*it)->vector_value("NODE_ID", node_id) == -1 )
@@ -812,12 +845,11 @@ void HostShareNUMA::set_monitorization(Template &ht, unsigned int _vt)
         }
 
         (*it)->vector_value("SIZE", size);
-        (*it)->vector_value("FREE", free);
-        (*it)->vector_value("PAGES",pages);
+        (*it)->vector_value("PAGES", nr);
 
         HostShareNode& node = get_node(node_id);
 
-        node.set_hugepage(size, pages, free, 0, true);
+        node.set_hugepage(size, nr, 0, true);
     }
 
     std::vector<VectorAttribute *> memory;
@@ -836,8 +868,6 @@ void HostShareNUMA::set_monitorization(Template &ht, unsigned int _vt)
         HostShareNode& node = get_node(node_id);
 
         (*it)->vector_value("TOTAL", node.total_mem);
-        (*it)->vector_value("FREE", node.free_mem);
-        (*it)->vector_value("USED", node.used_mem);
 
         (*it)->vector_value("DISTANCE", distance_s);
 
@@ -855,7 +885,7 @@ void HostShareNUMA::set_monitorization(Template &ht, unsigned int _vt)
 
 // -----------------------------------------------------------------------------
 
-HostShareNode& HostShareNUMA::get_node(unsigned int idx)
+HostShareNode& HostShareNUMA::get_node(int idx)
 {
     auto it = nodes.find(idx);
 
@@ -915,11 +945,11 @@ static bool sort_node_mem(VectorAttribute *i, VectorAttribute *j)
 // -----------------------------------------------------------------------------
 
 bool HostShareNUMA::schedule_nodes(NUMANodeRequest &nr, unsigned int threads,
-        bool dedicated, unsigned long hpsz_kb, std::set<unsigned int> &pci,
-        bool do_alloc)
+                                   bool dedicated, unsigned long hpsz_kb,
+                                   int pci_idx, bool do_alloc)
 {
-    std::vector<std::tuple<float,int> > cpu_fits;
-    std::set<unsigned int> mem_fits;
+    std::vector<std::tuple<float, int> > cpu_fits;
+    std::set<int> mem_fits;
 
     for (auto it = nodes.begin(); it != nodes.end(); ++it)
     {
@@ -965,7 +995,7 @@ bool HostShareNUMA::schedule_nodes(NUMANodeRequest &nr, unsigned int threads,
         {
             float fcpu_after = 1 - ((float) nr.total_cpus / (threads * n_fcpu));
 
-            if ( pci.count(it->second->node_id) != 0 )
+            if ( pci_idx == it->second->node_id )
             {
                 fcpu_after += 1;
             }
@@ -1001,11 +1031,11 @@ bool HostShareNUMA::schedule_nodes(NUMANodeRequest &nr, unsigned int threads,
     {
         for (auto it = cpu_fits.rbegin(); it != cpu_fits.rend() ; ++it)
         {
-            unsigned int snode = std::get<1>(*it);
+            int snode = std::get<1>(*it);
 
             HostShareNode &n = get_node(snode);
 
-            unsigned int mem_snode = n.distance[hop];
+            int mem_snode = n.distance[hop];
 
             if ( mem_fits.find(mem_snode) != mem_fits.end() )
             {
@@ -1036,36 +1066,266 @@ bool HostShareNUMA::schedule_nodes(NUMANodeRequest &nr, unsigned int threads,
 }
 
 /* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int HostShareNUMA::make_hugepage_topology(HostShareCapacity &sr,
+                                          unsigned long hpsz_kb, bool do_alloc)
+{
+    long long n_hp = sr.mem / hpsz_kb; //sr.mem = SUM(sr.nodes.memory)
+    long long node_fhp = 0;
+
+    int node_id = -1;
+
+    HostShareNode * node = nullptr;
+    HostShareNode::HugePage * hpage = nullptr;
+
+    for (auto it = nodes.begin(); it != nodes.end(); ++it)
+    {
+        long long free_mem = it->second->total_mem - it->second->mem_usage;
+
+        if ( free_mem <= 0  || free_mem < sr.mem )
+        {
+            continue; //Node has no enough memory
+        }
+
+        auto pt = it->second->pages.find(hpsz_kb);
+
+        if (pt == it->second->pages.end())
+        {
+            continue; //Node has no huge pages of requested size
+        }
+
+        long long n_fhp = pt->second.nr - pt->second.usage;
+
+        if (n_fhp <= 0 || n_fhp < n_hp)
+        {
+            continue; //Node has not enough free huge pages (n_fhp)
+        }
+
+        //Prefer node with higher number of n_fhp
+        if (n_fhp > node_fhp)
+        {
+            node_id  = it->first;
+            node_fhp = n_fhp;
+
+            node  = it->second;
+            hpage = &(pt->second);
+        }
+    }
+
+    if (node_id == -1 || node == nullptr || hpage == nullptr)
+    {
+        return -1;
+    }
+
+    if (!do_alloc)
+    {
+        return 0;
+    }
+
+    // -------------------------------------------------------------------------
+    // Save CPUs and memory allocation to the VM NUMA node
+    // -------------------------------------------------------------------------
+    std::string cpu_ids;
+
+    node->ls_cpus(false, cpu_ids);
+
+    node->mem_usage += sr.mem;
+
+    hpage->usage += n_hp;
+
+    node->update_hugepages();
+
+    node->update_memory();
+
+    for (auto &vm_node : sr.nodes)
+    {
+        unsigned int node_cpus   = 0;
+        long long    node_memory = 0;
+
+        vm_node->vector_value("TOTAL_CPUS", node_cpus);
+        vm_node->vector_value("MEMORY", node_memory);
+
+        vm_node->replace("NODE_ID", node_id);
+
+        if (node_memory == 0)
+        {
+            vm_node->replace("MEMORY_NODE_ID", "");
+        }
+        else
+        {
+            vm_node->replace("MEMORY_NODE_ID", node_id);
+        }
+
+        if (node_cpus == 0)
+        {
+            vm_node->replace("CPUS", "");
+        }
+        else
+        {
+            vm_node->replace("CPUS", cpu_ids);
+        }
+    }
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+
+int HostShareNUMA::make_affined_topology(HostShareCapacity &sr, int node_id,
+                                         unsigned long hpsz_kb, bool do_alloc)
+{
+    auto it = nodes.find(node_id);
+
+    if ( it == nodes.end() ) // Check that node exists
+    {
+        return -1;
+    }
+
+    HostShareNode * node = it->second;
+
+    // -------------------------------------------------------------------------
+    // Check that the node has enough free memory
+    // -------------------------------------------------------------------------
+    long long free_mem = node->total_mem - node->mem_usage;
+
+    if ( free_mem <= 0 || free_mem < sr.mem )
+    {
+        return -1;
+    }
+
+    // -------------------------------------------------------------------------
+    // Check that the node has enough free huge pages
+    // -------------------------------------------------------------------------
+    long long n_hp = 0;
+
+    HostShareNode::HugePage * hpage = nullptr;
+
+    if (hpsz_kb != 0)
+    {
+        auto jt = node->pages.find(hpsz_kb);
+
+        if ( jt == node->pages.end())
+        {
+            return -1; // Node has no huge pages of requested size
+        }
+
+        hpage = &(jt->second);
+
+        n_hp  = sr.mem / hpsz_kb; //sr.mem = SUM(sr.nodes.memory)
+        long long n_fhp = hpage->nr - hpage->usage;
+
+        if (n_fhp <= 0 || n_fhp < n_hp)
+        {
+            return -1; //Node has not enough free huge pages (n_fhp)
+        }
+    }
+
+    if (!do_alloc)
+    {
+        return 0;
+    }
+
+    // -------------------------------------------------------------------------
+    // Save CPUs and memory allocation to the VM NUMA node
+    // -------------------------------------------------------------------------
+    std::string cpu_ids;
+
+    node->ls_cpus(false, cpu_ids);
+
+    node->mem_usage += sr.mem;
+
+    if (hpsz_kb != 0 && hpage != nullptr)
+    {
+        hpage->usage += n_hp;
+
+        node->update_hugepages();
+    }
+
+    node->update_memory();
+
+    for (auto &vm_node : sr.nodes)
+    {
+        unsigned int node_cpus   = 0;
+        long long    node_memory = 0;
+
+        vm_node->vector_value("TOTAL_CPUS", node_cpus);
+        vm_node->vector_value("MEMORY", node_memory);
+
+        vm_node->replace("NODE_ID", node_id);
+
+        if (node_memory == 0)
+        {
+            vm_node->replace("MEMORY_NODE_ID", "");
+        }
+        else
+        {
+            vm_node->replace("MEMORY_NODE_ID", node_id);
+        }
+
+        if (node_cpus == 0)
+        {
+            vm_node->replace("CPUS", "");
+        }
+        else
+        {
+            vm_node->replace("CPUS", cpu_ids);
+        }
+    }
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
 
 int HostShareNUMA::make_topology(HostShareCapacity &sr, int vm_id, bool do_alloc)
 {
-    unsigned int t_max; //Max threads per core for this topology
-    std::set<int> t_valid; //Viable threads per core combinations for all nodes
-
     // -------------------------------------------------------------------------
-    // User preferences will be used if possible if not they fix an upperbound
-    // for the topology parameter.
+    // Regular VMS (not pinned and no NUMA affinity)
     // -------------------------------------------------------------------------
-    int v_t = 0;
-    int c_t = 0;
-    int s_t = 0;
-
-    unsigned long hpsz_kb = 0;
-
     if ( sr.topology == 0 || sr.nodes.empty() )
     {
         return 0;
     }
 
-    sr.topology->vector_value("THREADS", v_t);
-    sr.topology->vector_value("CORES", c_t);
-    sr.topology->vector_value("SOCKETS", s_t);
+    // -------------------------------------------------------------------------
+    // NUMA node affinity
+    // -------------------------------------------------------------------------
+    int affinity = -1;
+    unsigned long hpsz_kb = 0;
+
+    std::string policy      = sr.topology->vector_value("PIN_POLICY");
+    HostShare::PinPolicy pp = HostShare::str_to_pin_policy(policy);
+
+    sr.topology->vector_value("NODE_AFFINITY", affinity);
 
     sr.topology->vector_value("HUGEPAGE_SIZE", hpsz_kb);
     hpsz_kb = hpsz_kb * 1024;
 
-    std::string policy      = sr.topology->vector_value("PIN_POLICY");
-    HostShare::PinPolicy pp = HostShare::str_to_pin_policy(policy);
+    if (affinity != -1)
+    {
+        return make_affined_topology(sr, affinity, hpsz_kb, do_alloc);
+    }
+
+    if (hpsz_kb != 0 && pp == HostShare::PP_NONE)
+    {
+        return make_hugepage_topology(sr, hpsz_kb, do_alloc);
+    }
+
+    // -------------------------------------------------------------------------
+    // User preferences will be used if possible. If not they fix an upperbound
+    // for the topology parameter.
+    // -------------------------------------------------------------------------
+    std::set<int> t_valid; //Viable threads per core combinations for all nodes
+
+    int v_t = 0;
+    int c_t = 0;
+    int s_t = 0;
+
+    sr.topology->vector_value("THREADS", v_t);
+    sr.topology->vector_value("CORES", c_t);
+    sr.topology->vector_value("SOCKETS", s_t);
 
     bool dedicated = pp == HostShare::PP_CORE;
 
@@ -1083,9 +1343,12 @@ int HostShareNUMA::make_topology(HostShareCapacity &sr, int vm_id, bool do_alloc
         a_node->vector_value("TOTAL_CPUS", total_cpus);
         a_node->vector_value("MEMORY", memory);
 
-        NUMANodeRequest nr = {a_node, total_cpus, memory, -1, "", -1};
+        if ( total_cpus > 0 && memory > 0)
+        {
+            NUMANodeRequest nr = {a_node, total_cpus, memory, -1, "", -1};
 
-        vm_nodes.push_back(nr);
+            vm_nodes.push_back(nr);
+        }
     }
 
     //--------------------------------------------------------------------------
@@ -1100,13 +1363,11 @@ int HostShareNUMA::make_topology(HostShareCapacity &sr, int vm_id, bool do_alloc
     //--------------------------------------------------------------------------
     if ( dedicated )
     {
-        t_max = 1;
-
         t_valid.insert(1);
     }
     else
     {
-        t_max = v_t;
+        unsigned int t_max = v_t; //Max threads per core for this topology
 
         if ( t_max > threads_core || t_max == 0 )
         {
@@ -1177,22 +1438,32 @@ int HostShareNUMA::make_topology(HostShareCapacity &sr, int vm_id, bool do_alloc
     //
     // NOTE: We want to pin CPUS in the same core in the VM to CPUS in the same
     // core in the host as well.
+    //
+    // pci_alloc (true) if the PCI devices are pre-allocated to each NUMA node
+    // (i.e. set to the node PICe expander bus). Virtual NUMA node 0 should be
+    // mapped to physical NUMA node 0 in this case.
     //--------------------------------------------------------------------------
     unsigned int na = 0;
     std::set<unsigned int> pci_nodes;
+    bool pci_alloc = sr.nodes.size() > 0;
 
-    for (auto it = sr.pci.begin(); it != sr.pci.end(); ++it)
+    if ( pci_alloc )
     {
-        int pnode = -1;
-
-        if ((*it)->vector_value("NUMA_NODE", pnode) == 0 && pnode != -1)
+        //Store NUMA nodes with pre-assigned PCI devices to force allocation
+        for (auto it = sr.pci.begin(); it != sr.pci.end(); ++it)
         {
-            pci_nodes.insert(pnode);
+            int pnode = -1;
+
+            if ((*it)->vector_value("NUMA_NODE", pnode) == 0 && pnode != -1)
+            {
+                pci_nodes.insert(pnode);
+            }
         }
     }
 
     for (auto tc_it = t_valid.rbegin(); tc_it != t_valid.rend(); ++tc_it, na = 0)
     {
+        // Clear tmp allocation counters
         for(auto it = nodes.begin(); it != nodes.end(); ++it)
         {
             HostShareNode * thn = it->second;
@@ -1206,15 +1477,27 @@ int HostShareNUMA::make_topology(HostShareCapacity &sr, int vm_id, bool do_alloc
             }
         }
 
-        for (auto vn_it = vm_nodes.begin(); vn_it != vm_nodes.end(); ++vn_it)
+        int idx = 0;
+
+        // Check allocation of virtual NUMA nodes
+        for (auto& vn_it : vm_nodes)
         {
-            if (!schedule_nodes(*vn_it, *tc_it, dedicated, hpsz_kb, pci_nodes,
-                        do_alloc))
+            // If PCI devices are preassigned try to use same idx NUMA node
+            int use_node = -1;
+
+            if ( pci_nodes.count(idx) != 0 )
+            {
+                use_node = idx;
+            }
+
+            if (!schedule_nodes(vn_it, *tc_it, dedicated, hpsz_kb, use_node,
+                                do_alloc))
             {
                 break; //Node cannot be allocated with *tc_it threads/core
             }
 
             na++;
+            idx++;
         }
 
         if (na == vm_nodes.size())
@@ -1229,7 +1512,7 @@ int HostShareNUMA::make_topology(HostShareCapacity &sr, int vm_id, bool do_alloc
         return -1;
     }
 
-    if ( do_alloc == false )
+    if (!do_alloc)
     {
         return 0;
     }
@@ -1249,12 +1532,12 @@ int HostShareNUMA::make_topology(HostShareCapacity &sr, int vm_id, bool do_alloc
         if ( dedicated )
         {
             it->second->allocate_dedicated_cpus(vm_id, (*vn_it).total_cpus,
-                    (*vn_it).cpu_ids);
+                                                (*vn_it).cpu_ids);
         }
         else
         {
             it->second->allocate_ht_cpus(vm_id, (*vn_it).total_cpus, v_t,
-                    (*vn_it).cpu_ids);
+                                         (*vn_it).cpu_ids);
         }
 
         it = nodes.find((*vn_it).mem_node_id);
@@ -1285,8 +1568,24 @@ int HostShareNUMA::make_topology(HostShareCapacity &sr, int vm_id, bool do_alloc
         VectorAttribute * a_node = (*vn_it).attr;
 
         a_node->replace("NODE_ID", (*vn_it).node_id);
-        a_node->replace("CPUS", (*vn_it).cpu_ids);
-        a_node->replace("MEMORY_NODE_ID", (*vn_it).mem_node_id);
+
+        if ((*vn_it).total_cpus == 0)
+        {
+            a_node->replace("CPUS","");
+        }
+        else
+        {
+            a_node->replace("CPUS", (*vn_it).cpu_ids);
+        }
+
+        if ((*vn_it).memory == 0)
+        {
+            a_node->replace("MEMORY_NODE_ID","");
+        }
+        else
+        {
+            a_node->replace("MEMORY_NODE_ID", (*vn_it).mem_node_id);
+        }
     }
 
     //--------------------------------------------------------------------------
@@ -1315,8 +1614,8 @@ void HostShareNUMA::del(HostShareCapacity &sr)
 
     for (auto it = sr.nodes.begin() ; it != sr.nodes.end(); ++it)
     {
-        unsigned int node_id;
-        unsigned int mem_node_id;
+        int node_id;
+        int mem_node_id;
 
         std::string cpu_ids;
         long long   memory;

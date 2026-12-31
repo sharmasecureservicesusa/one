@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -33,7 +33,7 @@ SecurityGroup::SecurityGroup(
         const string&   _gname,
         int             _umask,
         unique_ptr<Template> sgroup_template):
-    PoolObjectSQL(-1, SECGROUP, "", _uid,_gid,_uname,_gname,one_db::sg_table),
+    PoolObjectSQL(-1, SECGROUP, "", _uid, _gid, _uname, _gname, one_db::sg_table),
     updated("UPDATED_VMS"),
     outdated("OUTDATED_VMS"),
     updating("UPDATING_VMS"),
@@ -59,11 +59,12 @@ int SecurityGroup::insert(SqlDB *db, string& error_str)
 {
     vector<VectorAttribute*> rules;
 
-    erase_template_attribute("NAME",name);
+    erase_template_attribute("NAME", name);
 
     if (name.empty())
     {
-        goto error_name;
+        error_str = "No NAME in template for Security Group.";
+        return -1;
     }
 
     get_template_attribute("RULE", rules);
@@ -72,7 +73,7 @@ int SecurityGroup::insert(SqlDB *db, string& error_str)
     {
         if (!is_valid(rule, error_str))
         {
-            goto error_valid;
+            return -1;
         }
     }
 
@@ -80,19 +81,10 @@ int SecurityGroup::insert(SqlDB *db, string& error_str)
 
     if ( insert_replace(db, false, error_str) != 0 )
     {
-        goto error_db;
+        return -1;
     }
 
     return 0;
-
-error_name:
-    error_str = "No NAME in template for Security Group.";
-    goto error_common;
-
-error_valid:
-error_db:
-error_common:
-    return -1;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -207,7 +199,7 @@ string& SecurityGroup::to_xml(string& xml) const
     string          error_xml;
 
     oss <<
-    "<SECURITY_GROUP>"    <<
+        "<SECURITY_GROUP>"    <<
         "<ID>"      << oid      << "</ID>"     <<
         "<UID>"     << uid      << "</UID>"    <<
         "<GID>"     << gid      << "</GID>"    <<
@@ -220,7 +212,7 @@ string& SecurityGroup::to_xml(string& xml) const
         updating.to_xml(updating_xml)      <<
         error.to_xml(error_xml)      <<
         obj_template->to_xml(template_xml)     <<
-    "</SECURITY_GROUP>";
+        "</SECURITY_GROUP>";
 
     xml = oss.str();
 
@@ -242,8 +234,8 @@ int SecurityGroup::from_xml(const string& xml)
     rc += xpath(oid,    "/SECURITY_GROUP/ID",   -1);
     rc += xpath(uid,    "/SECURITY_GROUP/UID",  -1);
     rc += xpath(gid,    "/SECURITY_GROUP/GID",  -1);
-    rc += xpath(uname,  "/SECURITY_GROUP/UNAME","not_found");
-    rc += xpath(gname,  "/SECURITY_GROUP/GNAME","not_found");
+    rc += xpath(uname,  "/SECURITY_GROUP/UNAME", "not_found");
+    rc += xpath(gname,  "/SECURITY_GROUP/GNAME", "not_found");
     rc += xpath(name,   "/SECURITY_GROUP/NAME", "not_found");
 
     // Permissions
@@ -261,7 +253,6 @@ int SecurityGroup::from_xml(const string& xml)
     rc += obj_template->from_xml_node(content[0]);
 
     ObjectXML::free_nodes(content);
-    content.clear();
 
     rc += updated.from_xml(this, "/SECURITY_GROUP/");
     rc += outdated.from_xml(this, "/SECURITY_GROUP/");
@@ -288,7 +279,7 @@ void SecurityGroup::get_rules(vector<VectorAttribute*>& result) const
     for ( auto rule : rules )
     {
         VectorAttribute* new_rule = new VectorAttribute(
-                                    "SECURITY_GROUP_RULE", rule->value());
+                "SECURITY_GROUP_RULE", rule->value());
 
         new_rule->replace("SECURITY_GROUP_ID", this->get_oid());
         new_rule->replace("SECURITY_GROUP_NAME", this->get_name());
@@ -303,30 +294,24 @@ void SecurityGroup::get_rules(vector<VectorAttribute*>& result) const
 
 bool SecurityGroup::is_valid(const VectorAttribute * rule, string& error) const
 {
-    string value, ip, proto;
-
-    unsigned int ivalue;
-
-    int id;
-
     // -------------------------------------------------------------------------
     // Check PROTOCOL and extensions
     //    - RANGE for TCP and UDP
     //    - ICMP_TYPE for ICMP
     // -------------------------------------------------------------------------
-    proto = rule->vector_value("PROTOCOL");
+    auto proto = rule->vector_value("PROTOCOL");
 
     one_util::toupper(proto);
 
     if ( proto != "TCP" && proto != "UDP" && proto != "ICMP" && proto != "ICMPV6"
-        && proto != "IPSEC" && proto != "ALL")
+         && proto != "IPSEC" && proto != "VRRP" && proto != "ALL")
     {
         error = "Wrong PROTOCOL in rule. Valid options: TCP, UDP, ICMP, ICMPV6,"
-            " IPSEC, ALL.";
+                " IPSEC, VRRP, ALL.";
         return false;
     }
 
-    value = rule->vector_value("RANGE");
+    auto value = rule->vector_value("RANGE");
 
     if (!value.empty() && proto != "TCP" && proto != "UDP")
     {
@@ -336,11 +321,64 @@ bool SecurityGroup::is_valid(const VectorAttribute * rule, string& error) const
 
     if (!value.empty())
     {
-        const char *range_pattern = "^(([[:digit:]]+|[[:digit:]]+:[[:digit:]]+),)*([[:digit:]]+|[[:digit:]]+:[[:digit:]]+)$";
-        if (one_util::regex_match(range_pattern, value.c_str()) != 0)
+        constexpr auto ports_list_pattern =
+                "^(([[:digit:]]+|[[:digit:]]+:[[:digit:]]+),)*([[:digit:]]+|[[:digit:]]+:[[:digit:]]+)$";
+
+        if (one_util::regex_match(ports_list_pattern, value.c_str()) != 0)
         {
             error = "Invalid RANGE specification.";
             return false;
+        }
+
+        std::size_t port_counter = 0;
+
+        const auto port_rules = one_util::split(value, ',');
+
+        for (const auto& port_rule : port_rules)
+        {
+            constexpr auto range_pattern = "([[:digit:]]+:[[:digit:]]+)";
+
+            if (one_util::regex_match(range_pattern, port_rule.c_str()) == 0)
+            {
+                const auto port_values = one_util::split(port_rule, ':');
+                if (port_values.size() != 2)
+                {
+                    error = "Invalid RANGE specification.";
+                    return false;
+                }
+
+                const auto end_value = one_util::string_to_unsigned<std::uint32_t>(port_values[1]);
+
+                if (end_value > 65535)
+                {
+                    error = "RANGE out of bounds 0-65536.";
+                    return false;
+                }
+
+                if (end_value < one_util::string_to_unsigned<std::uint32_t>(port_values[0]))
+                {
+                    error = "RANGE BEGIN value is greater than RANGE END value";
+                    return false;
+                }
+
+                port_counter += 2;
+            }
+            else
+            {
+                if (one_util::string_to_unsigned<std::uint32_t>(port_rule) > 65535)
+                {
+                    error = "RANGE out of bounds 0-65536.";
+                    return false;
+                }
+
+                ++port_counter;
+            }
+
+            if (port_counter > 15)
+            {
+                error = "Not more than 15 ports can be specified in a RULE";
+                return false;
+            }
         }
     }
 
@@ -354,6 +392,7 @@ bool SecurityGroup::is_valid(const VectorAttribute * rule, string& error) const
             return false;
         }
 
+        unsigned int ivalue = 0;
         if (rule->vector_value("ICMP_TYPE", ivalue) != 0)
         {
             error = "Wrong ICMP_TYPE, it must be integer";
@@ -371,6 +410,7 @@ bool SecurityGroup::is_valid(const VectorAttribute * rule, string& error) const
             return false;
         }
 
+        unsigned int ivalue = 0;
         if (rule->vector_value("ICMPV6_TYPE", ivalue) != 0)
         {
             error = "Wrong ICMPV6_TYPE, it must be integer";
@@ -396,12 +436,13 @@ bool SecurityGroup::is_valid(const VectorAttribute * rule, string& error) const
     // Check IP, SIZE and NETWORK_ID
     // -------------------------------------------------------------------------
 
-    ip = rule->vector_value("IP");
+    const auto ip = rule->vector_value("IP");
 
     if (!ip.empty()) //Target as IP & SIZE
     {
         struct in6_addr ip_addr;
 
+        unsigned int ivalue = 0;
         if (rule->vector_value("SIZE", ivalue) != 0)
         {
             error = "Wrong or empty SIZE.";
@@ -410,7 +451,7 @@ bool SecurityGroup::is_valid(const VectorAttribute * rule, string& error) const
 
         if (inet_pton(AF_INET6, ip.c_str(), static_cast<void*>(&ip_addr)) != 1)
         {
-            if (inet_pton(AF_INET,ip.c_str(),static_cast<void*>(&ip_addr)) != 1)
+            if (inet_pton(AF_INET, ip.c_str(), static_cast<void*>(&ip_addr)) != 1)
             {
                 error = "Wrong format for IP value.";
                 return false;
@@ -419,6 +460,7 @@ bool SecurityGroup::is_valid(const VectorAttribute * rule, string& error) const
     }
     else //Target is ANY or NETWORK_ID
     {
+        int id = 0;
         if (rule->vector_value("NETWORK_ID", value) == 0 &&
             rule->vector_value("NETWORK_ID", id) != 0)
         {
@@ -442,9 +484,10 @@ void SecurityGroup::remove_duplicates(vector<VectorAttribute*>& rules)
 
     // Sort to get duplicates next to each other
     sort(rules.begin(), rules.end(),
-        [](const VectorAttribute* va1, const VectorAttribute* va2) {
-            return va1->vector_value("HASH") < va2->vector_value("HASH");
-        });
+         [](const VectorAttribute* va1, const VectorAttribute* va2)
+    {
+        return va1->vector_value("HASH") < va2->vector_value("HASH");
+    });
 
     string prev_value;
 
@@ -463,14 +506,14 @@ void SecurityGroup::remove_duplicates(vector<VectorAttribute*>& rules)
             rule->remove("HASH");
         }
 
-        prev_value = move(value);
+        prev_value = std::move(value);
     }
 }
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int SecurityGroup::post_update_template(string& error)
+int SecurityGroup::post_update_template(string& error, Template *_old_tmpl)
 {
     vector<VectorAttribute*> rules;
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -26,20 +26,16 @@ else
     GEMS_LOCATION     = ONE_LOCATION + '/share/gems'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 $LOAD_PATH << RUBY_LIB_LOCATION + '/cli'
 
 require 'json'
 require 'tempfile'
+require 'uri'
 
 require 'command_parser'
 require 'opennebula/oneflow_client'
@@ -49,6 +45,25 @@ USER_AGENT = 'CLI'
 
 # Base Path representing the resource to be used in the requests
 RESOURCE_PATH = '/service'
+
+RESOURCE_DOCUMENT_TYPE = '100'
+
+def check_document_type(response)
+    if CloudClient.is_error?(response)
+        return if response.code == '500' # could be wrong document_type; skip this id
+
+        exit_with_code response.code.to_i, response.to_s
+    else
+        document_type = JSON.parse(response.body)['DOCUMENT']['TYPE']
+        if document_type == RESOURCE_DOCUMENT_TYPE
+            yield
+        end
+    end
+end
+
+def path_escape(path_segment)
+    URI::DEFAULT_PARSER.escape(path_segment, /[^A-Za-z0-9\-._~]/)
+end
 
 CommandParser::CmdParser.new(ARGV) do
     usage '`oneflow` <command> [<args>] [<options>]'
@@ -68,8 +83,16 @@ CommandParser::CmdParser.new(ARGV) do
     DELETE = {
         :name => 'delete',
         :large => '--delete',
-        :description => 'Force flow necover delete'
+        :description => 'Force flow recover delete'
     }
+
+    APPEND = {
+        :name  => 'append',
+        :large => '--append',
+        :description => 'Append template to the current one'
+    }
+
+    FORMAT = [OpenNebulaHelper::JSON, OpenNebulaHelper::YAML]
 
     # create helper object
     helper = OneFlowHelper.new
@@ -94,6 +117,14 @@ CommandParser::CmdParser.new(ARGV) do
         Service.list_to_id(arg, 'SERVICE')
     end
 
+    set :format, :sched_id, 'Scheduled action ID' do |arg|
+        if arg.match?(/\A\d+\z/)
+            [0, arg]
+        else
+            [-1, 'Scheduled action ID must be an integer number']
+        end
+    end
+
     set :format,
         :vm_action,
         'Actions supported: #{Role::SCHEDULE_ACTIONS.join(', ')}' do |arg|
@@ -111,7 +142,8 @@ CommandParser::CmdParser.new(ARGV) do
         List the available services
     EOT
 
-    command :list, list_desc, :options => OpenNebulaHelper::FORMAT do
+    command :list, list_desc,
+            :options => FORMAT + CLIHelper::OPTIONS + [OpenNebulaHelper::DESCRIBE] do
         helper.list_service_pool(helper.client(options), options)
     end
 
@@ -135,10 +167,7 @@ CommandParser::CmdParser.new(ARGV) do
         Show detailed information of a given service
     EOT
 
-    command :show,
-            show_desc,
-            :service_id,
-            :options => OpenNebulaHelper::FORMAT do
+    command :show, show_desc, :service_id, :options => FORMAT do
         helper.format_resource(helper.client(options), args[0], options)
     end
 
@@ -146,13 +175,16 @@ CommandParser::CmdParser.new(ARGV) do
 
     delete_desc = <<-EOT.unindent
         Delete a given service
+        To force service removal please use 'oneflow recover --delete <service_id>' command
     EOT
 
     command :delete, delete_desc, [:range, :service_id_list] do
         client = helper.client(options)
-
         Service.perform_actions(args[0]) do |service_id|
-            client.delete("#{RESOURCE_PATH}/#{service_id}")
+            response = client.get("#{RESOURCE_PATH}/#{service_id}")
+            check_document_type response do
+                client.delete("#{RESOURCE_PATH}/#{service_id}")
+            end
         end
     end
 
@@ -179,7 +211,10 @@ CommandParser::CmdParser.new(ARGV) do
 
             json = Service.build_json_action('recover', params)
 
-            client.post("#{RESOURCE_PATH}/#{service_id}/action", json)
+            response = client.get("#{RESOURCE_PATH}/#{service_id}")
+            check_document_type response do
+                client.post("#{RESOURCE_PATH}/#{service_id}/action", json)
+            end
         end
     end
 
@@ -269,7 +304,7 @@ CommandParser::CmdParser.new(ARGV) do
 
         Service.perform_actions(args[0]) do |service_id|
             params = {}
-            params['octet'] = args[1]
+            params['octet'] = OpenNebulaHelper.to_octet(args[1])
 
             json = Service.build_json_action('chmod', params)
 
@@ -316,8 +351,9 @@ CommandParser::CmdParser.new(ARGV) do
 
             json   = Service.build_json_action(args[2], params)
             client = helper.client(options)
+            role   = path_escape(args[1])
 
-            client.post("#{RESOURCE_PATH}/#{service_id}/role/#{args[1]}/action",
+            client.post("#{RESOURCE_PATH}/#{service_id}/role/#{role}/action",
                         json)
         end
     end
@@ -349,12 +385,53 @@ CommandParser::CmdParser.new(ARGV) do
 
     ###
 
+    sched_delete_desc = <<-EOT.unindent
+        Delete a scheduled action from all the Virtual Machines of a given role.
+    EOT
+
+    command :'sched-delete',
+            sched_delete_desc,
+            :service_id,
+            :role_name,
+            :sched_id do
+        Service.perform_action(args[0]) do |service_id|
+            role = path_escape(args[1])
+
+            helper.client(options).delete(
+                "#{RESOURCE_PATH}/#{service_id}/role/#{role}/sched_action/#{args[2]}"
+            )
+        end
+    end
+
+    ###
+
+    sched_delete_desc = <<-EOT.unindent
+        Delete a scheduled action from all the Virtual Machines of a given service.
+    EOT
+
+    command [:service, :'sched-delete'],
+            sched_delete_desc,
+            :service_id,
+            :sched_id do
+        Service.perform_action(args[0]) do |service_id|
+            helper.client(options).delete(
+                "#{RESOURCE_PATH}/#{service_id}/sched_action/#{args[1]}"
+            )
+        end
+    end
+
+    ###
+
     update_desc = <<-EOT.unindent
         Update the template contents. If a path is not provided the editor will
         be launched to modify the current content.
     EOT
 
-    command :update, update_desc, :service_id, [:file, nil] do
+    command :update,
+            update_desc,
+            :service_id,
+            [:file, nil],
+            :options => APPEND do
         service_id = args[0]
         client     = helper.client(options)
 
@@ -372,8 +449,10 @@ CommandParser::CmdParser.new(ARGV) do
                 tmp  = Tempfile.new(service_id.to_s)
                 path = tmp.path
 
-                tmp.write(JSON.pretty_generate(template))
-                tmp.flush
+                unless options[:append]
+                    tmp.write(JSON.pretty_generate(template))
+                    tmp.flush
+                end
 
                 if ENV['EDITOR']
                     editor_path = ENV['EDITOR']
@@ -392,7 +471,17 @@ CommandParser::CmdParser.new(ARGV) do
             end
         end
 
-        response = client.put("#{RESOURCE_PATH}/#{service_id}", File.read(path))
+        if options[:append]
+            req             = {}
+            req['append']   = true
+            req['template'] = File.read(path)
+
+            response = client.put("#{RESOURCE_PATH}/#{service_id}",
+                                  req.to_json)
+        else
+            response = client.put("#{RESOURCE_PATH}/#{service_id}",
+                                  File.read(path))
+        end
 
         if CloudClient.is_error?(response)
             [response.code.to_i, response.to_s]
@@ -413,6 +502,101 @@ CommandParser::CmdParser.new(ARGV) do
 
         if CloudClient.is_error?(response)
             exit_with_code response.code.to_i, response.to_s
+        else
+            0
+        end
+    end
+
+    ###
+
+    add_role_desc = <<-EOT.unindent
+        Add new role to running service
+    EOT
+
+    command :'add-role', add_role_desc, :service_id, [:file, nil] do
+        service_id = args[0]
+        client     = helper.client(options)
+
+        if args[1]
+            path = args[1]
+        else
+            tmp  = Tempfile.new(service_id.to_s)
+            path = tmp.path
+
+            if ENV['EDITOR']
+                editor_path = ENV['EDITOR']
+            else
+                editor_path = OpenNebulaHelper::EDITOR_PATH
+            end
+
+            system("#{editor_path} #{path}")
+
+            unless $CHILD_STATUS.exitstatus.zero?
+                STDERR.puts 'Editor not defined'
+                exit(-1)
+            end
+
+            tmp.close
+        end
+
+        params        = {}
+        params[:role] = File.read(path)
+        params[:add]  = true
+        json          = Service.build_json_action('add_role', params)
+
+        response = client.post("#{RESOURCE_PATH}/#{service_id}/role_action",
+                               json)
+
+        if CloudClient.is_error?(response)
+            [response.code.to_i, response.to_s]
+        else
+            0
+        end
+    end
+
+    ###
+
+    remove_role_desc = <<-EOT.unindent
+        Remove role from running service
+    EOT
+
+    command :'remove-role', remove_role_desc, :service_id, :role_name do
+        service_id = args[0]
+        client     = helper.client(options)
+
+        params        = {}
+        params[:role] = args[1]
+        params[:add]  = false
+        json          = Service.build_json_action('remove_role', params)
+
+        response = client.post("#{RESOURCE_PATH}/#{service_id}/role_action",
+                               json)
+
+        if CloudClient.is_error?(response)
+            [response.code.to_i, response.to_s]
+        else
+            0
+        end
+    end
+
+    ###
+
+    release_desc = <<-EOT.unindent
+        Release roles of a service on hold
+    EOT
+
+    command :release, release_desc, :service_id do
+        service_id = args[0]
+        client     = helper.client(options)
+
+        params        = {}
+        json          = Service.build_json_action('release', params)
+
+        response = client.post("#{RESOURCE_PATH}/#{service_id}/action",
+                               json)
+
+        if CloudClient.is_error?(response)
+            [response.code.to_i, response.to_s]
         else
             0
         end

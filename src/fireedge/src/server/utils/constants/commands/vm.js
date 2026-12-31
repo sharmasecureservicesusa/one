@@ -1,26 +1,27 @@
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
-/*                                                                            */
-/* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
-/* not use this file except in compliance with the License. You may obtain    */
-/* a copy of the License at                                                   */
-/*                                                                            */
-/* http://www.apache.org/licenses/LICENSE-2.0                                 */
-/*                                                                            */
-/* Unless required by applicable law or agreed to in writing, software        */
-/* distributed under the License is distributed on an "AS IS" BASIS,          */
-/* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.   */
-/* See the License for the specific language governing permissions and        */
-/* limitations under the License.                                             */
-/* -------------------------------------------------------------------------- */
-
+/* ------------------------------------------------------------------------- *
+ * Copyright 2002-2026, OpenNebula Project, OpenNebula Systems               *
+ *                                                                           *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may   *
+ * not use this file except in compliance with the License. You may obtain   *
+ * a copy of the License at                                                  *
+ *                                                                           *
+ * http://www.apache.org/licenses/LICENSE-2.0                                *
+ *                                                                           *
+ * Unless required by applicable law or agreed to in writing, software       *
+ * distributed under the License is distributed on an "AS IS" BASIS,         *
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  *
+ * See the License for the specific language governing permissions and       *
+ * limitations under the License.                                            *
+ * ------------------------------------------------------------------------- */
 const {
   from: { resource, postBody, query },
-  httpMethod: { GET, POST, PUT, DELETE }
+  httpMethod: { GET, POST, PUT, DELETE },
 } = require('../defaults')
-
 const VM_ALLOCATE = 'vm.allocate'
 const VM_DEPLOY = 'vm.deploy'
 const VM_ACTION = 'vm.action'
+const VM_VMGROUP_ADD = 'vm.vmgroupadd'
+const VM_VMGROUP_DEL = 'vm.vmgroupdel'
 const VM_MIGRATE = 'vm.migrate'
 const VM_CHMOD = 'vm.chmod'
 const VM_CHOWN = 'vm.chown'
@@ -32,6 +33,7 @@ const VM_RESIZE = 'vm.resize'
 const VM_UPDATE = 'vm.update'
 const VM_CONF_UPDATE = 'vm.updateconf'
 const VM_RECOVER = 'vm.recover'
+const VM_RESTORE = 'vm.restore'
 const VM_INFO = 'vm.info'
 const VM_MONITORING = 'vm.monitoring'
 const VM_LOCK = 'vm.lock'
@@ -46,17 +48,32 @@ const VM_DISK_DETACH = 'vm.detach'
 const VM_DISK_RESIZE = 'vm.diskresize'
 const VM_NIC_ATTACH = 'vm.attachnic'
 const VM_NIC_DETACH = 'vm.detachnic'
+const VM_NIC_UPDATE = 'vm.updatenic'
+const VM_SEC_GROUP_ATTACH = 'vm.attachsg'
+const VM_SEC_GROUP_DETACH = 'vm.detachsg'
+const VM_SCHED_ADD = 'vm.schedadd'
+const VM_SCHED_UPDATE = 'vm.schedupdate'
+const VM_SCHED_DELETE = 'vm.scheddelete'
+const VM_BACKUP = 'vm.backup'
+const VM_BACKUP_CANCEL = 'vm.backupcancel'
 const VM_POOL_INFO = 'vmpool.info'
 const VM_POOL_INFO_EXTENDED = 'vmpool.infoextended'
+const VM_POOL_INFOSET = 'vmpool.infoset'
 const VM_POOL_MONITORING = 'vmpool.monitoring'
 const VM_POOL_ACCOUNTING = 'vmpool.accounting'
 const VM_POOL_SHOWBACK = 'vmpool.showback'
 const VM_POOL_CALCULATE_SHOWBACK = 'vmpool.calculateshowback'
-
+const VM_PCI_ATTACH = 'vm.attachpci'
+const VM_PCI_DETACH = 'vm.detachpci'
+const VM_EXEC = 'vm.exec'
+const VM_EXEC_RETRY = 'vm.retryexec'
+const VM_EXEC_CANCEL = 'vm.cancelexec'
 const Actions = {
   VM_ALLOCATE,
   VM_DEPLOY,
   VM_ACTION,
+  VM_VMGROUP_ADD,
+  VM_VMGROUP_DEL,
   VM_MIGRATE,
   VM_CHMOD,
   VM_CHOWN,
@@ -68,6 +85,7 @@ const Actions = {
   VM_UPDATE,
   VM_CONF_UPDATE,
   VM_RECOVER,
+  VM_RESTORE,
   VM_INFO,
   VM_MONITORING,
   VM_LOCK,
@@ -82,14 +100,27 @@ const Actions = {
   VM_DISK_RESIZE,
   VM_NIC_ATTACH,
   VM_NIC_DETACH,
+  VM_NIC_UPDATE,
+  VM_SEC_GROUP_ATTACH,
+  VM_SEC_GROUP_DETACH,
+  VM_SCHED_ADD,
+  VM_SCHED_UPDATE,
+  VM_SCHED_DELETE,
+  VM_BACKUP,
+  VM_BACKUP_CANCEL,
   VM_POOL_INFO,
   VM_POOL_INFO_EXTENDED,
+  VM_POOL_INFOSET,
   VM_POOL_MONITORING,
   VM_POOL_ACCOUNTING,
   VM_POOL_SHOWBACK,
-  VM_POOL_CALCULATE_SHOWBACK
+  VM_POOL_CALCULATE_SHOWBACK,
+  VM_PCI_ATTACH,
+  VM_PCI_DETACH,
+  VM_EXEC,
+  VM_EXEC_RETRY,
+  VM_EXEC_CANCEL,
 }
-
 module.exports = {
   Actions,
   Commands: {
@@ -99,13 +130,13 @@ module.exports = {
       params: {
         template: {
           from: postBody,
-          default: ''
+          default: '',
         },
         status: {
           from: postBody,
-          default: false
-        }
-      }
+          default: false,
+        },
+      },
     },
     [VM_DEPLOY]: {
       // inspected
@@ -113,21 +144,21 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         host: {
           from: postBody,
-          default: 0
+          default: -1,
         },
         enforce: {
           from: postBody,
-          default: false
+          default: false,
         },
         datastore: {
           from: postBody,
-          default: -1
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [VM_ACTION]: {
       // inspected
@@ -135,13 +166,39 @@ module.exports = {
       params: {
         action: {
           from: postBody,
-          default: 'stop'
+          default: 'stop',
         },
         id: {
           from: resource,
-          default: 0
-        }
-      }
+          default: -1,
+        },
+      },
+    },
+    [VM_VMGROUP_ADD]: {
+      httpMethod: PUT,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        vmGroupId: {
+          from: postBody,
+          default: -1,
+        },
+        role: {
+          from: postBody,
+          default: '',
+        },
+      },
+    },
+    [VM_VMGROUP_DEL]: {
+      httpMethod: PUT,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+      },
     },
     [VM_MIGRATE]: {
       // inspected
@@ -149,29 +206,29 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         host: {
           from: postBody,
-          default: 0
+          default: -1,
         },
-        livemigration: {
+        live: {
           from: postBody,
-          default: false
+          default: false,
         },
         enforce: {
           from: postBody,
-          default: false
+          default: false,
         },
         datastore: {
           from: postBody,
-          default: 0
+          default: -1,
         },
-        migration: {
+        type: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VM_DISK_SAVEAS]: {
       // inspected
@@ -179,25 +236,25 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         disk: {
           from: postBody,
-          default: 0
+          default: 0,
         },
         name: {
           from: postBody,
-          default: ''
+          default: '',
         },
         type: {
           from: postBody,
-          default: ''
+          default: '',
         },
         snapshot: {
           from: postBody,
-          default: -1
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [VM_DISK_SNAP_CREATE]: {
       // inspected
@@ -205,17 +262,21 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         disk: {
           from: postBody,
-          default: 0
+          default: 0,
         },
-        description: {
+        name: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+        quiesce: {
+          from: postBody,
+          default: 'NONE',
+        },
+      },
     },
     [VM_DISK_SNAP_DELETE]: {
       // inspected
@@ -223,17 +284,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         disk: {
           from: query,
-          default: 0
+          default: 0,
         },
         snapshot: {
           from: query,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VM_DISK_SNAP_REVERT]: {
       // inspected
@@ -241,17 +302,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         disk: {
           from: postBody,
-          default: 0
+          default: 0,
         },
         snapshot: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VM_DISK_SNAP_RENAME]: {
       // inspected
@@ -259,21 +320,21 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         disk: {
           from: postBody,
-          default: 0
+          default: 0,
         },
         snapshot: {
           from: postBody,
-          default: 0
+          default: 0,
         },
         name: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [VM_DISK_ATTACH]: {
       // inspected
@@ -281,13 +342,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         template: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [VM_DISK_DETACH]: {
       // inspected
@@ -295,13 +356,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         disk: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VM_DISK_RESIZE]: {
       // inspected
@@ -309,17 +370,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         disk: {
           from: postBody,
-          default: 0
+          default: 0,
         },
         size: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [VM_NIC_ATTACH]: {
       // inspected
@@ -327,13 +388,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         template: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [VM_NIC_DETACH]: {
       // inspected
@@ -341,13 +402,71 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         nic: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
+    },
+    [VM_NIC_UPDATE]: {
+      // inspected
+      httpMethod: PUT,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        nic: {
+          from: postBody,
+          default: 0,
+        },
+        template: {
+          from: postBody,
+          default: '',
+        },
+        append: {
+          from: postBody,
+          default: 0,
+        },
+      },
+    },
+    [VM_SEC_GROUP_ATTACH]: {
+      // inspected
+      httpMethod: PUT,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        nic: {
+          from: postBody,
+          default: 0,
+        },
+        secgroup: {
+          from: postBody,
+          default: 0,
+        },
+      },
+    },
+    [VM_SEC_GROUP_DETACH]: {
+      // inspected
+      httpMethod: PUT,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        nic: {
+          from: postBody,
+          default: 0,
+        },
+        secgroup: {
+          from: postBody,
+          default: 0,
+        },
+      },
     },
     [VM_CHMOD]: {
       // inspected
@@ -355,45 +474,45 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
-        user_use: {
+        ownerUse: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        user_manage: {
+        ownerManage: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        user_admin: {
+        ownerAdmin: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        group_use: {
+        groupUse: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        group_manage: {
+        groupManage: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        group_admin: {
+        groupAdmin: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        other_use: {
+        otherUse: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        other_manage: {
+        otherManage: {
           from: postBody,
-          default: -1
+          default: -1,
         },
-        other_admin: {
+        otherAdmin: {
           from: postBody,
-          default: -1
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [VM_CHOWN]: {
       // inspected
@@ -401,17 +520,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         user: {
           from: postBody,
-          default: -1
+          default: -1,
         },
         group: {
           from: postBody,
-          default: -1
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [VM_RENAME]: {
       // inspected
@@ -419,13 +538,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         name: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [VM_SNAP_CREATE]: {
       // inspected
@@ -433,13 +552,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         name: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [VM_SNAP_REVERT]: {
       // inspected
@@ -447,13 +566,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         snapshot: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VM_SNAP_DELETE]: {
       // inspected
@@ -461,13 +580,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         snapshot: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VM_RESIZE]: {
       // inspected
@@ -475,17 +594,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         template: {
           from: postBody,
-          default: ''
+          default: '',
         },
         enforce: {
           from: postBody,
-          default: false
-        }
-      }
+          default: false,
+        },
+      },
     },
     [VM_UPDATE]: {
       // inspected
@@ -493,17 +612,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         template: {
           from: postBody,
-          default: ''
+          default: '',
         },
         replace: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VM_CONF_UPDATE]: {
       // inspected
@@ -511,13 +630,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         template: {
-          from: resource,
-          default: ''
-        }
-      }
+          from: postBody,
+          default: '',
+        },
+        replace: {
+          from: postBody,
+          default: 1,
+        },
+      },
     },
     [VM_RECOVER]: {
       // inspected
@@ -525,13 +648,35 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         operation: {
           from: postBody,
-          default: 1
-        }
-      }
+          default: 1,
+        },
+      },
+    },
+    [VM_RESTORE]: {
+      // inspected
+      httpMethod: POST,
+      params: {
+        id: {
+          from: postBody,
+          default: -1,
+        },
+        imageId: {
+          from: postBody,
+          default: -1,
+        },
+        incrementId: {
+          from: postBody,
+          default: -1,
+        },
+        diskId: {
+          from: postBody,
+          default: -1,
+        },
+      },
     },
     [VM_INFO]: {
       // inspected
@@ -539,13 +684,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         decrypt: {
           from: query,
-          default: false
-        }
-      }
+          default: false,
+        },
+      },
     },
     [VM_MONITORING]: {
       // inspected
@@ -553,9 +698,9 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [VM_LOCK]: {
       // inspected
@@ -563,13 +708,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         level: {
           from: postBody,
-          default: 4
-        }
-      }
+          default: 4,
+        },
+        test: {
+          from: postBody,
+          default: false,
+        },
+      },
     },
     [VM_UNLOCK]: {
       // inspected
@@ -577,9 +726,78 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
-        }
-      }
+          default: -1,
+        },
+      },
+    },
+    [VM_SCHED_ADD]: {
+      httpMethod: POST,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        template: {
+          from: postBody,
+          default: '',
+        },
+      },
+    },
+    [VM_SCHED_UPDATE]: {
+      httpMethod: PUT,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        schedId: {
+          from: postBody,
+          default: 0,
+        },
+        template: {
+          from: postBody,
+          default: '',
+        },
+      },
+    },
+    [VM_SCHED_DELETE]: {
+      httpMethod: DELETE,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        schedId: {
+          from: postBody,
+          default: 0,
+        },
+      },
+    },
+    [VM_BACKUP]: {
+      httpMethod: POST,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        dsId: {
+          from: postBody,
+          default: 0,
+        },
+        reset: {
+          from: postBody,
+          default: false,
+        },
+      },
+    },
+    [VM_BACKUP_CANCEL]: {
+      httpMethod: POST,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+      },
     },
     [VM_POOL_INFO]: {
       // inspected
@@ -587,25 +805,25 @@ module.exports = {
       params: {
         filter: {
           from: query,
-          default: -2
+          default: -2,
         },
         start: {
           from: query,
-          default: -1
+          default: -1,
         },
         end: {
           from: query,
-          default: -1
+          default: -1,
         },
         state: {
           from: query,
-          default: -2
+          default: -1,
         },
-        filterbykey: {
+        filterByKey: {
           from: query,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [VM_POOL_INFO_EXTENDED]: {
       // inspected
@@ -613,25 +831,39 @@ module.exports = {
       params: {
         filter: {
           from: query,
-          default: -2
+          default: -2,
         },
         start: {
           from: query,
-          default: -1
+          default: -1,
         },
         end: {
           from: query,
-          default: -1
+          default: -1,
         },
         state: {
           from: query,
-          default: -2
+          default: -1,
         },
-        filterbykey: {
+        filterBykey: {
           from: query,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
+    },
+    [VM_POOL_INFOSET]: {
+      // inspected
+      httpMethod: POST,
+      params: {
+        ids: {
+          from: postBody,
+          default: '',
+        },
+        extended: {
+          from: postBody,
+          default: false,
+        },
+      },
     },
     [VM_POOL_MONITORING]: {
       // inspected
@@ -639,9 +871,13 @@ module.exports = {
       params: {
         filter: {
           from: query,
-          default: -2
-        }
-      }
+          default: -2,
+        },
+        seconds: {
+          from: query,
+          default: -1,
+        },
+      },
     },
     [VM_POOL_ACCOUNTING]: {
       // inspected
@@ -649,17 +885,17 @@ module.exports = {
       params: {
         filter: {
           from: query,
-          default: -2
+          default: -3,
         },
         start: {
           from: query,
-          default: -1
+          default: -1,
         },
         end: {
           from: query,
-          default: -1
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [VM_POOL_SHOWBACK]: {
       // inspected
@@ -667,47 +903,108 @@ module.exports = {
       params: {
         filter: {
           from: query,
-          default: -2
+          default: -2,
         },
-        start_month: {
-          filter: query,
-          default: -1
+        startMonth: {
+          from: query,
+          default: -1,
         },
-        start_year: {
-          filter: query,
-          default: -1
+        startYear: {
+          from: query,
+          default: -1,
         },
-        end_month: {
-          filter: query,
-          default: -1
+        endMonth: {
+          from: query,
+          default: -1,
         },
-        end_year: {
-          filter: query,
-          default: -1
-        }
-      }
+        endYear: {
+          from: query,
+          default: -1,
+        },
+      },
     },
     [VM_POOL_CALCULATE_SHOWBACK]: {
       // inspected
       httpMethod: GET,
       params: {
-        start_month: {
-          filter: query,
-          default: -1
+        startMonth: {
+          from: query,
+          default: -1,
         },
-        start_year: {
-          filter: query,
-          default: -1
+        startYear: {
+          from: query,
+          default: -1,
         },
-        end_month: {
-          filter: query,
-          default: -1
+        endMonth: {
+          from: query,
+          default: -1,
         },
-        end_year: {
-          filter: query,
-          default: -1
-        }
-      }
-    }
-  }
+        endYear: {
+          from: query,
+          default: -1,
+        },
+      },
+    },
+    [VM_PCI_ATTACH]: {
+      httpMethod: PUT,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        template: {
+          from: postBody,
+          default: '',
+        },
+      },
+    },
+    [VM_PCI_DETACH]: {
+      httpMethod: PUT,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        pci: {
+          from: postBody,
+          default: 0,
+        },
+      },
+    },
+    [VM_EXEC]: {
+      httpMethod: POST,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+        cmd: {
+          from: postBody,
+          default: '',
+        },
+        cmd_stdin: {
+          from: postBody,
+          default: '',
+        },
+      },
+    },
+    [VM_EXEC_RETRY]: {
+      httpMethod: POST,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+      },
+    },
+    [VM_EXEC_CANCEL]: {
+      httpMethod: POST,
+      params: {
+        id: {
+          from: resource,
+          default: -1,
+        },
+      },
+    },
+  },
 }

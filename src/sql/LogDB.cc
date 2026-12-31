@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -45,6 +45,10 @@ int LogDB::bootstrap(SqlDB *_db)
 
     rc += _db->exec_local_wr(oss);
 
+    oss.str("CREATE INDEX fed_applied_log_idx on logdb (fed_index, applied, log_index);");
+
+    rc += _db->exec_local_wr(oss);
+
     return rc;
 };
 
@@ -54,7 +58,7 @@ int LogDB::bootstrap(SqlDB *_db)
 int LogDBRecord::select_cb(void *nil, int num, char **values, char **names)
 {
     if ( !values || !values[0] || !values[1] || !values[2] || !values[3] ||
-            !values[4] || !values[5] || !values[6] || num != 7 )
+         !values[4] || !values[5] || !values[6] || num != 7 )
     {
         return -1;
     }
@@ -92,8 +96,7 @@ int LogDBRecord::select_cb(void *nil, int num, char **values, char **names)
 
         std::ostringstream oss;
 
-        oss << "Error zlib inflate for " << index << ", " << fed_index
-            << ", " << zsql;
+        oss << "Error zlib inflate for " << index << ", " << fed_index;
 
         NebulaLog::log("DBM", Log::ERROR, oss);
 
@@ -235,7 +238,7 @@ void LogDB::get_last_record_index(uint64_t& _i, unsigned int& _t)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int LogDB::get_raft_state(std::string name, std::string &raft_xml)
+int LogDB::get_raft_state(const std::string& name, std::string &raft_xml)
 {
     ostringstream oss;
 
@@ -260,7 +263,7 @@ int LogDB::get_raft_state(std::string name, std::string &raft_xml)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int LogDB::update_raft_state(std::string name, std::string& raft_xml)
+int LogDB::update_raft_state(const std::string& name, const std::string& raft_xml)
 {
     std::ostringstream oss;
 
@@ -283,7 +286,7 @@ int LogDB::update_raft_state(std::string name, std::string& raft_xml)
 /* -------------------------------------------------------------------------- */
 
 int LogDB::insert(uint64_t index, unsigned int term, const std::string& sql,
-    time_t tstamp, uint64_t fed_index, bool replace)
+                  time_t tstamp, uint64_t fed_index, bool replace)
 {
     std::ostringstream oss;
 
@@ -367,7 +370,7 @@ int LogDB::apply_log_record(LogDBRecord * lr)
 
     int rc = db->exec_ext(oss_sql);
 
-    if (rc == SqlDB::SUCCESS || rc == SqlDB::SQL_DUP_KEY)
+    if (rc == SqlDB::SUCCESS || rc == SqlDB::SQL_DUP_KEY || rc == SqlDB::SQL)
     {
         std::ostringstream oss;
 
@@ -381,7 +384,14 @@ int LogDB::apply_log_record(LogDBRecord * lr)
 
         last_applied = lr->index;
 
-        rc = 0;
+        if ( rc == SqlDB::SQL )
+        {
+            rc = -1;
+        }
+        else
+        {
+            rc = 0;
+        }
     }
     else
     {
@@ -394,8 +404,8 @@ int LogDB::apply_log_record(LogDBRecord * lr)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-uint64_t LogDB::insert_log_record(unsigned int term, std::ostringstream& sql,
-        time_t timestamp, uint64_t fed_index)
+uint64_t LogDB::insert_log_record(unsigned int term, const std::ostringstream& sql,
+                                  time_t timestamp, uint64_t fed_index)
 {
     lock_guard<mutex> lock(_mutex);
 
@@ -443,8 +453,8 @@ uint64_t LogDB::insert_log_record(unsigned int term, std::ostringstream& sql,
 /* -------------------------------------------------------------------------- */
 
 int LogDB::insert_log_record(uint64_t index, unsigned int term,
-        std::ostringstream& sql, time_t timestamp, uint64_t fed_index,
-        bool replace)
+                             const std::ostringstream& sql, time_t timestamp, uint64_t fed_index,
+                             bool replace)
 {
     lock_guard<mutex> lock(_mutex);
 
@@ -499,12 +509,12 @@ int LogDB::_exec_wr(ostringstream& cmd, uint64_t federated)
     }
     else if ( cache )
     {
-        NebulaLog::log("DBM", Log::ERROR,"Tried to modify DB in caching mode");
+        NebulaLog::log("DBM", Log::ERROR, "Tried to modify DB in caching mode");
         return -1;
     }
     else if ( raftm == 0 || !raftm->is_leader() )
     {
-        NebulaLog::log("DBM", Log::ERROR,"Tried to modify DB being a follower");
+        NebulaLog::log("DBM", Log::ERROR, "Tried to modify DB being a follower");
         return -1;
     }
 
@@ -583,6 +593,11 @@ int LogDB::apply_log_records(uint64_t commit_index)
 
 int LogDB::purge_log()
 {
+    if ( log_retention == 0 )
+    {
+        return 0;
+    }
+
     std::ostringstream oss, foss;
 
     empty_cb cb;
@@ -597,7 +612,7 @@ int LogDB::purge_log()
     int frc = 0;
     uint64_t fed_min, fed_max = UINT64_MAX;
 
-    lock_guard<mutex> lock(_mutex);
+    unique_lock<mutex> lock(_mutex, std::defer_lock);
 
     /* ---------------- Record log state -------------------- */
 
@@ -615,17 +630,22 @@ int LogDB::purge_log()
     /* ---------------------------------------------------------------------- */
 
     oss.str("");
-    oss << "  SELECT MIN(i.log_index) FROM ("
-        << "    SELECT log_index FROM logdb WHERE fed_index = " << UINT64_MAX
-        << "      AND applied = '1' "
-        << "      ORDER BY log_index DESC " << db->limit_string(log_retention)
-        << "  ) AS i";
+    // Select the oldest retained record.
+    // No result means there are fewer than log_retention applied records.
+    oss << "SELECT log_index FROM logdb WHERE fed_index = " << UINT64_MAX
+        << " AND applied = '1' ORDER BY log_index DESC "
+        << db->limit_string(log_retention - 1, 1);
 
     cb_min_idx.set_callback(&min_idx);
 
-    db->exec_rd(oss, &cb_min_idx);
+    int read_rc = db->exec_rd(oss, &cb_min_idx);
 
     cb_min_idx.unset_callback();
+
+    if ( read_rc != 0 )
+    {
+        return -1;
+    }
 
     cb.set_affected_rows(0);
 
@@ -638,9 +658,20 @@ int LogDB::purge_log()
         oss << " " << db->limit_string(limit_purge);
     }
 
-    if ( db->exec_wr(oss, &cb) != -1 )
+    // Applied entries are immutable in Raft. Concurrent appends and applies
+    // can only increase the retained window after the boundary was selected.
+    if ( !min_idx.empty() )
     {
+        lock.lock();
+
+        if ( db->exec_wr(oss, &cb) != 0 )
+        {
+            return -1;
+        }
+
         rc = cb.get_affected_rows();
+
+        lock.unlock();
     }
 
     /* ---------------- Record log state -------------------- */
@@ -670,6 +701,8 @@ int LogDB::purge_log()
 
     foss << "Purging obsolete federated LogDB records: ";
 
+    lock.lock();
+
     if (!fed_log.empty())
     {
         fed_min = *(fed_log.begin());
@@ -690,18 +723,25 @@ int LogDB::purge_log()
         return rc;
     }
 
+    lock.unlock();
+
     oss.str("");
-    oss << "  SELECT MIN(i.log_index) FROM ("
-        << "    SELECT log_index FROM logdb WHERE fed_index != " << UINT64_MAX
-        << "      AND applied = '1' "
-        << "      ORDER BY log_index DESC " << db->limit_string(log_retention)
-        << "  ) AS i";
+    oss << "SELECT log_index FROM logdb WHERE fed_index != " << UINT64_MAX
+        << " AND applied = '1' ORDER BY log_index DESC "
+        << db->limit_string(log_retention - 1, 1);
+
+    min_idx.clear();
 
     cb_min_idx.set_callback(&min_idx);
 
-    db->exec_rd(oss, &cb_min_idx);
+    read_rc = db->exec_rd(oss, &cb_min_idx);
 
     cb_min_idx.unset_callback();
+
+    if ( read_rc != 0 )
+    {
+        return -1;
+    }
 
     cb.set_affected_rows(0);
 
@@ -714,18 +754,29 @@ int LogDB::purge_log()
         oss << " " << db->limit_string(limit_purge);
     }
 
-    if ( db->exec_wr(oss, &cb) != -1 )
+    lock.lock();
+
+    if ( !min_idx.empty() )
     {
+        if ( db->exec_wr(oss, &cb) != 0 )
+        {
+            return -1;
+        }
+
         frc = cb.get_affected_rows();
 
         rc += frc;
+
+        build_federated_index();
     }
 
-    build_federated_index();
-
     foss << frc << " records purged. Federated log size: " << fed_log.size()
-         << ". Federation log state: " << fed_min << "," << fed_max << " - "
-         << *(fed_log.begin()) << "," << *(fed_log.rbegin());
+         << ". Federation log state: " << fed_min << "," << fed_max;
+
+    if ( !fed_log.empty() )
+    {
+        foss << " - " << *(fed_log.begin()) << "," << *(fed_log.rbegin());
+    }
 
     NebulaLog::log("DBM", Log::INFO, foss);
 
@@ -751,7 +802,7 @@ int LogDB::replicate(uint64_t rindex)
     if ( !raftm->is_leader() ) // Check we are still leaders before applying
     {
         NebulaLog::log("DBM", Log::ERROR, "Not applying log record, oned is"
-                " now a follower");
+                       " now a follower");
         rc = -1;
     }
     else if ( rr.result == true ) //Record replicated on majority of followers

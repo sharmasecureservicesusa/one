@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -34,6 +34,7 @@ enum class InformationManagerMessages : unsigned short int
     STOP_MONITOR,
     HOST_STATE,
     VM_STATE,
+    VM_EXEC,
     HOST_SYSTEM,
     RAFT_STATUS,
     ENUM_MAX
@@ -59,6 +60,8 @@ enum class ImageManagerMessages : unsigned short int
     SNAP_DELETE,
     SNAP_REVERT,
     SNAP_FLATTEN,
+    RESTORE,
+    INCREMENT_FLATTEN,
     LOG,
     ENUM_MAX
 };
@@ -96,6 +99,8 @@ enum class IPAMManagerMessages : unsigned short int
     GET_ADDRESS,
     ALLOCATE_ADDRESS,
     FREE_ADDRESS,
+    VNET_CREATE,
+    VNET_DELETE,
     LOG,
     ENUM_MAX
 };
@@ -171,14 +176,18 @@ enum class VMManagerMessages : unsigned short int
     DRIVER_CANCEL,
     LOG,
     RESIZE,
+    BACKUP,
+    UPDATENIC,
+    BACKUPCANCEL,
+    EXEC,
+    EXEC_CANCEL,
     ENUM_MAX
 };
 
 using vm_msg_t = Message<VMManagerMessages, false, false, false, false>;
 
-
 /**
- * Virtual Machine Driver messages
+ * Hook Manager Driver messages
  */
 enum class HookManagerMessages : unsigned short int
 {
@@ -193,5 +202,20 @@ enum class HookManagerMessages : unsigned short int
 
 using hook_msg_t = Message<HookManagerMessages, false, false, false, false>;
 
+/**
+ * Scheduler Manager Driver messages
+ */
+enum class SchedulerManagerMessages : unsigned short int
+{
+    UNDEFINED = 0,
+    INIT,
+    FINALIZE,
+    PLACE,
+    OPTIMIZE,
+    LOG,
+    ENUM_MAX
+};
+
+using scheduler_msg_t = Message<SchedulerManagerMessages, false, true, false, false>;
 
 #endif /*PROTOCOL_MESSAGES_H*/

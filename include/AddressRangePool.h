@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -28,13 +28,17 @@
 class VectorAttribute;
 class AddressRange;
 
-
 class AddressRangePool
 {
 public:
-    AddressRangePool();
+    AddressRangePool(int _vnet_id);
 
     virtual ~AddressRangePool();
+
+    void set_vnet_id(int vid)
+    {
+        vnet_id = vid;
+    }
 
     // *************************************************************************
     // Inititalization functions
@@ -78,6 +82,11 @@ public:
     int rm_ars(std::string& error_msg);
 
     /**
+     *  Releases global MAC IDs owned by the address ranges in this pool.
+     */
+    void release_mac_ids();
+
+    /**
      *  Updates the given address ranges
      *    @param ars vector of address ranges as VectorAttributes obtained from
      *    template in the form AR = [...]. Only one AR is processed.
@@ -85,10 +94,13 @@ public:
      *    current template will override the new template
      *    @param error_msg If the action fails, this message contains
      *    the reason.
+     *    @param update_attr Updated attributes with old values. Caller must
+     *    release the pointer.
      *    @return 0 on success
      */
-    int update_ar(std::vector<VectorAttribute *> ars, bool keep_restricted,
-            std::string& error_msg);
+    int update_ar(const std::vector<VectorAttribute *>& ars, bool keep_restricted,
+                  std::set<int>& update_ids, std::unique_ptr<VectorAttribute>& update_attr,
+                  std::string& error_msg);
     /**
      *  Allocates a new *empty* address range. It is not added to the pool as it
      *  needs to be initialized. Only the AR_ID is set.
@@ -119,7 +131,7 @@ public:
      *    @return 0 if success
      */
     int allocate_addr(PoolObjectSQL::ObjectType ot, int obid,
-        VectorAttribute * nic, const std::vector<std::string> &inherit);
+                      VectorAttribute * nic, const std::set<std::string> &inherit);
 
     /**
      *  Allocates an address in a suitable address range from the pool by mac/ip
@@ -132,15 +144,15 @@ public:
      */
     int allocate_by_mac(const std::string &mac, PoolObjectSQL::ObjectType ot,
                         int obid, VectorAttribute * nic,
-                        const std::vector<std::string> &inherit);
+                        const std::set<std::string> &inherit);
 
     int allocate_by_ip(const std::string &ip, PoolObjectSQL::ObjectType ot,
                        int obid, VectorAttribute * nic,
-                       const std::vector<std::string> &inherit);
+                       const std::set<std::string> &inherit);
 
     int allocate_by_ip6(const std::string &ip, PoolObjectSQL::ObjectType ot,
                         int obid, VectorAttribute * nic,
-                        const std::vector<std::string> &inherit);
+                        const std::set<std::string> &inherit);
 
     /**
      *  Holds an address from the specified address range.
@@ -173,13 +185,13 @@ public:
      *    @param mac/ip the specific MAC/IP address requested
      */
     void free_addr(unsigned int arid, PoolObjectSQL::ObjectType ot, int obid,
-        const std::string& mac);
+                   const std::string& mac);
 
     void free_addr_by_ip(unsigned int arid, PoolObjectSQL::ObjectType ot,
-        int obid, const std::string& ip);
+                         int obid, const std::string& ip);
 
     void free_addr_by_ip6(unsigned int arid, PoolObjectSQL::ObjectType ot,
-        int obid, const std::string& ip);
+                          int obid, const std::string& ip);
 
     /**
      *  Frees the given address by MAC/IP from all address ranges containing
@@ -214,7 +226,7 @@ public:
      *    @param rsize size of the address range
      */
     int free_addr_by_range(unsigned int arid, PoolObjectSQL::ObjectType ot,
-            int obid, const std::string& mac, unsigned int rsize);
+                           int obid, const std::string& mac, unsigned int rsize);
 
     /**
      * From a Security Group rule that uses this vnet, creates a new rule
@@ -251,7 +263,7 @@ public:
      *    @return 0 on success
      */
     int reserve_addr(int vid, unsigned int rsize, unsigned int ar_id,
-        AddressRange *rar);
+                     AddressRange *rar);
 
     /**
      *  Reserve a number of addresses from an address range from a given ip/mac
@@ -263,13 +275,13 @@ public:
      *    @return 0 on success
      */
     int reserve_addr_by_mac(int vid, unsigned int rsize, unsigned int ar_id,
-        const std::string& mac, AddressRange *rar);
+                            const std::string& mac, AddressRange *rar);
 
     int reserve_addr_by_ip(int vid, unsigned int rsize, unsigned int ar_id,
-        const std::string& ip, AddressRange *rar);
+                           const std::string& ip, AddressRange *rar);
 
     int reserve_addr_by_ip6(int vid, unsigned int rsize, unsigned int ar_id,
-        const std::string& ip, AddressRange *rar);
+                            const std::string& ip, AddressRange *rar);
 
 
     // *************************************************************************
@@ -290,6 +302,13 @@ public:
     unsigned int get_size() const;
 
     /**
+     *  Return an address range in its vector attribute representation
+     *    @param ar_id of the address range
+     *    @return the address range or nullptr if it does not exist
+     */
+    const VectorAttribute * get_ar(int ar_id) const;
+
+    /**
      *  Return the parent id of an address range
      *    @param ar_id of the address range
      *    @return the parent ar id, -1 if none
@@ -301,8 +320,9 @@ public:
      *    @param name of the attribute
      *    @param value of the attribute
      *    @param ar_id to get the attribute from
+     *    @return 0 on success
      */
-    void get_attribute(const std::string& name, std::string& value, int ar_id) const;
+    int get_attribute(const std::string& name, std::string& value, int ar_id) const;
 
     /**
      *  Gets an attribute from the Address Range, int version
@@ -324,6 +344,9 @@ public:
      *    @param sgs set with all the SG ids
      */
     void get_all_security_groups(std::set<int>& sgs) const;
+
+    /** Whether a VM still owns a lease in any address range. */
+    bool has_vm(int vm_id) const;
 
     /**
      *  Generate a XML representation of the Address Range Pool
@@ -365,6 +388,11 @@ private:
      *  to store the pool in the DB
      */
     VirtualNetworkTemplate ar_template;
+
+    /**
+     *  VNET ID for the address range pool
+     */
+    int vnet_id;
 
     /**
      *  ID for the next Address Range

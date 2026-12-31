@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -32,8 +32,9 @@ public:
     /**
      *  Function to build a XML message for an API hook
      */
-    static std::string format_message(std::string method, ParamList& paramList,
-            const RequestAttributes& att);
+    static std::string format_message(const std::string& method,
+                                      const ParamList& paramList,
+                                      const RequestAttributes& att);
 
     /**
      * Check if an api call is supported or not.
@@ -52,9 +53,9 @@ private:
     // *************************************************************************
     HookAPI() = default;
 
-    HookAPI(const std::string& _call): call(_call){};
+    HookAPI(const std::string& _call): call(_call) {};
 
-    virtual ~HookAPI() = default;
+    ~HookAPI() override = default;
 
     /**
      *  Check if type dependent attributes are well defined.
@@ -62,7 +63,7 @@ private:
      *    @param error_str string with error information
      *    @return 0 on success
      */
-    int parse_template(Template *tmpl, std::string& error_str);
+    int parse_template(Template *tmpl, std::string& error_str) override;
 
     /**
      *  Rebuilds the object from a template
@@ -70,7 +71,7 @@ private:
      *
      *    @return 0 on success, -1 otherwise
      */
-    int from_template(const Template * tmpl, std::string& error);
+    int from_template(const Template * tmpl, std::string& error) override;
 
     /* Checks the mandatory template attributes
      *    @param tmpl The hook template
@@ -78,7 +79,7 @@ private:
      *
      *    @return 0 on success
      */
-    int post_update_template(Template * tmpl, std::string& error);
+    int post_update_template(Template * tmpl, std::string& error) override;
 
     /**
      * Check if an api call does exist in the XMLRPC server.
@@ -86,7 +87,7 @@ private:
      *
      *   @return true if the call exists, false otherwise
      */
-    bool call_exist(const std::string& api_call);
+    static bool call_exist(const std::string& api_call);
 
     // -------------------------------------------------------------------------
     // Hook API Attributes
@@ -96,8 +97,6 @@ private:
      *  String representation of the API call
      */
     std::string call;
-
-    const static std::string unsupported_calls[];
 };
 
 #endif

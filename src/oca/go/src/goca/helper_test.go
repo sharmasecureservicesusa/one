@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -19,14 +19,16 @@ package goca
 import (
 	"crypto/md5"
 	"fmt"
+	"math"
 	"strconv"
-	"testing"
 	"time"
 )
 
-var testClient = NewDefaultClient(NewConfig("", "", ""))
-var testClientFlow = NewDefaultFlowClient(NewFlowConfig("", "", ""))
-var testCtrl = NewGenericController(testClient, testClientFlow)
+var (
+	testClient, _  = NewClientFromConfig(NewConfig("", "", ""))
+	testClientFlow = NewDefaultFlowClient(NewFlowConfig("", "", ""))
+	testCtrl       = NewGenericController(testClient, testClientFlow)
+)
 
 // Appends a random string to a name
 func GenName(name string) string {
@@ -38,28 +40,58 @@ func GenName(name string) string {
 }
 
 func WaitResource(f func() bool) bool {
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 40; i++ {
 		if f() {
 			return true
 		}
-		time.Sleep(2 * time.Second)
+		time.Sleep(time.Second)
 	}
 	return false
 }
 
 // Get User Main Group name
-func GetUserGroup(t *testing.T, user string) (string, error) {
+func GetUserGroup(user string) (string, error) {
 	uid, err := testCtrl.Users().ByName(user)
 	if err != nil {
-        t.Error("Cannot retreive caller user ID")
+		return "", err
 	}
 
-    // Get User Info
-    u, err := testCtrl.User(uid).Info(false)
+	// Get User Info
+	u, err := testCtrl.User(uid).Info(false)
 	if err != nil {
-        t.Error("Cannot retreive caller user Info")
+		return "", err
 	}
 
-    return u.GName, nil
+	return u.GName, nil
 
+}
+
+// Retries function with exponential backoff until maxRetries are reached
+// * fn: function to retry until returns nil as error
+// * delayMs: base delay time in milliseconds
+// * maxRetries: maximum number of retries
+// * initDelayMs: The initial delay time in milliseconds (before the first function call)
+// * maxDelayMs: The maximum number of milliseconds between retries
+func retryWithExponentialBackoff(fn func() error, delayMs int, maxRetries int, initDelayMs int, maxDelayMs int) error {
+
+	start := time.Now()
+	time.Sleep(time.Duration(initDelayMs) * time.Millisecond)
+
+	delay := float64(delayMs)
+	maxDelay := float64(maxDelayMs)
+
+	for retries := 0; retries <= maxRetries; retries++ {
+		err := fn()
+		if err == nil {
+			return nil
+		}
+		time.Sleep(time.Duration(delay) * time.Millisecond)
+		delay *= math.Pow(2, float64(retries))
+		if delay > maxDelay {
+			delay = maxDelay
+		}
+	}
+	totalTime := time.Since(start)
+
+	return fmt.Errorf("retry limit reached (%d) after (%f) seconds", maxRetries, totalTime.Seconds())
 }

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -17,6 +17,7 @@
 package goca
 
 import (
+	"context"
 	"encoding/xml"
 	"errors"
 
@@ -42,9 +43,14 @@ func (c *Controller) VMGroup(id int) *VMGroupController {
 
 // ByName returns a VMGroup ID from name
 func (c *VMGroupsController) ByName(name string, args ...int) (int, error) {
+	return c.ByNameContext(context.Background(), name, args...)
+}
+
+// ByNameContext returns a VMGroup ID from name
+func (c *VMGroupsController) ByNameContext(ctx context.Context, name string, args ...int) (int, error) {
 	var id int
 
-	vmGroupPool, err := c.Info(args...)
+	vmGroupPool, err := c.InfoContext(ctx, args...)
 	if err != nil {
 		return -1, err
 	}
@@ -70,13 +76,19 @@ func (c *VMGroupsController) ByName(name string, args ...int) (int, error) {
 // Info returns a vm group pool. A connection to OpenNebula is
 // performed.
 func (vc *VMGroupsController) Info(args ...int) (*vmgroup.Pool, error) {
+	return vc.InfoContext(context.Background(), args...)
+}
+
+// InfoContext returns a vm group pool. A connection to OpenNebula is
+// performed.
+func (vc *VMGroupsController) InfoContext(ctx context.Context, args ...int) (*vmgroup.Pool, error) {
 
 	fArgs, err := handleArgs(args)
 	if err != nil {
 		return nil, err
 	}
 
-	response, err := vc.c.Client.Call("one.vmgrouppool.info", fArgs...)
+	response, err := vc.c.Client.VMGroupPoolInfo(ctx, fArgs[0], fArgs[1], fArgs[2])
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +104,12 @@ func (vc *VMGroupsController) Info(args ...int) (*vmgroup.Pool, error) {
 
 // Info retrieves information for the vm group.
 func (vc *VMGroupController) Info(decrypt bool) (*vmgroup.VMGroup, error) {
-	response, err := vc.c.Client.Call("one.vmgroup.info", vc.ID, decrypt)
+	return vc.InfoContext(context.Background(), decrypt)
+}
+
+// InfoContext retrieves information for the vm group.
+func (vc *VMGroupController) InfoContext(ctx context.Context, decrypt bool) (*vmgroup.VMGroup, error) {
+	response, err := vc.c.Client.VMGroupInfo(ctx, vc.ID, decrypt)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +124,12 @@ func (vc *VMGroupController) Info(decrypt bool) (*vmgroup.VMGroup, error) {
 
 // Create allocates a new vmGroup. It returns the new vmGroup ID.
 func (vc *VMGroupsController) Create(tpl string) (int, error) {
-	response, err := vc.c.Client.Call("one.vmgroup.allocate", tpl)
+	return vc.CreateContext(context.Background(), tpl)
+}
+
+// CreateContext allocates a new vmGroup. It returns the new vmGroup ID.
+func (vc *VMGroupsController) CreateContext(ctx context.Context, tpl string) (int, error) {
+	response, err := vc.c.Client.VMGroupAllocate(ctx, tpl)
 	if err != nil {
 		return -1, err
 	}
@@ -115,16 +137,14 @@ func (vc *VMGroupsController) Create(tpl string) (int, error) {
 	return response.BodyInt(), nil
 }
 
-// Clone clones an existing vmGroup.
-// * newName: Name for the new vmGroup.
-func (vc *VMGroupController) Clone(newName string) error {
-	_, err := vc.c.Client.Call("one.vmgroup.clone", vc.ID, newName)
-	return err
-}
-
 // Delete deletes the given vmGroup from the pool.
 func (vc *VMGroupController) Delete() error {
-	_, err := vc.c.Client.Call("one.vmgroup.delete", vc.ID)
+	return vc.DeleteContext(context.Background())
+}
+
+// DeleteContext deletes the given vmGroup from the pool.
+func (vc *VMGroupController) DeleteContext(ctx context.Context) error {
+	_, err := vc.c.Client.VMGroupDelete(ctx, vc.ID)
 	return err
 }
 
@@ -132,14 +152,26 @@ func (vc *VMGroupController) Delete() error {
 // * tpl: The new vmGroup template contents. Syntax can be the usual attribute=value or XML.
 // * appendTemplate: Update type: 0: Replace the whole template. 1: Merge new template with the existing one.
 func (vc *VMGroupController) Update(tpl string, uType int) error {
-	_, err := vc.c.Client.Call("one.vmgroup.update", vc.ID, tpl, uType)
+	return vc.UpdateContext(context.Background(), tpl, uType)
+}
+
+// UpdateContext replaces the vmGroup template content.
+// * ctx: context for cancelation
+// * tpl: The new vmGroup template contents. Syntax can be the usual attribute=value or XML.
+// * appendTemplate: Update type: 0: Replace the whole template. 1: Merge new template with the existing one.
+func (vc *VMGroupController) UpdateContext(ctx context.Context, tpl string, uType int) error {
+	_, err := vc.c.Client.VMGroupUpdate(ctx, vc.ID, tpl, uType)
 	return err
 }
 
 // Chmod changes the permission bits of a vmGroup.
 func (vc *VMGroupController) Chmod(perm shared.Permissions) error {
-	args := append([]interface{}{vc.ID}, perm.ToArgs()...)
-	_, err := vc.c.Client.Call("one.vmgroup.chmod", args...)
+	return vc.ChmodContext(context.Background(), perm)
+}
+
+// ChmodContext changes the permission bits of a vmGroup.
+func (vc *VMGroupController) ChmodContext(ctx context.Context, perm shared.Permissions) error {
+	_, err := vc.c.Client.VMGroupChmod(ctx, vc.ID, perm)
 	return err
 }
 
@@ -147,25 +179,96 @@ func (vc *VMGroupController) Chmod(perm shared.Permissions) error {
 // * userID: The User ID of the new owner. If set to -1, it will not change.
 // * groupID: The Group ID of the new group. If set to -1, it will not change.
 func (vc *VMGroupController) Chown(userID, groupID int) error {
-	_, err := vc.c.Client.Call("one.vmgroup.chown", vc.ID, userID, groupID)
+	return vc.ChownContext(context.Background(), userID, groupID)
+}
+
+// ChownContext changes the ownership of a vmGroup.
+// * ctx: context for cancelation
+// * userID: The User ID of the new owner. If set to -1, it will not change.
+// * groupID: The Group ID of the new group. If set to -1, it will not change.
+func (vc *VMGroupController) ChownContext(ctx context.Context, userID, groupID int) error {
+	_, err := vc.c.Client.VMGroupChown(ctx, vc.ID, userID, groupID)
 	return err
 }
 
 // Rename renames a vmGroup.
 // * newName: The new name.
 func (vc *VMGroupController) Rename(newName string) error {
-	_, err := vc.c.Client.Call("one.vmgroup.rename", vc.ID, newName)
+	return vc.RenameContext(context.Background(), newName)
+}
+
+// RenameContext renames a vmGroup.
+// * ctx: context for cancelation
+// * newName: The new name.
+func (vc *VMGroupController) RenameContext(ctx context.Context, newName string) error {
+	_, err := vc.c.Client.VMGroupRename(ctx, vc.ID, newName)
 	return err
 }
 
 // Lock locks the vmGroup following lock level. See levels in locks.go.
 func (vc *VMGroupController) Lock(level shared.LockLevel) error {
-	_, err := vc.c.Client.Call("one.vmgroup.lock", vc.ID, level)
+	return vc.LockContext(context.Background(), level)
+}
+
+// LockContext locks the vmGroup following lock level. See levels in locks.go.
+// * ctx: context for cancelation
+// todo: Add missing test parameter
+func (vc *VMGroupController) LockContext(ctx context.Context, level shared.LockLevel) error {
+	_, err := vc.c.Client.VMGroupLock(ctx, vc.ID, int(level), false)
 	return err
 }
 
 // Unlock unlocks the vmGroup.
 func (vc *VMGroupController) Unlock() error {
-	_, err := vc.c.Client.Call("one.vmgroup.unlock", vc.ID)
+	return vc.UnlockContext(context.Background())
+}
+
+// UnlockContext unlocks the vmGroup.
+// * ctx: context for cancelation
+func (vc *VMGroupController) UnlockContext(ctx context.Context) error {
+	_, err := vc.c.Client.VMGroupUnlock(ctx, vc.ID)
+	return err
+}
+
+// RolaAdd adds role to VM Group
+// * roleTemplate: The new role content. Syntax can be the usual attribute=value or XML.
+func (vc *VMGroupController) RoleAdd(roleTemplate string) error {
+	return vc.RoleAddContext(context.Background(), roleTemplate)
+}
+
+// RoleAddContext adds role to VM Group
+// * ctx: context for cancelation
+// * roleTemplate: The new role content. Syntax can be the usual attribute=value or XML.
+func (vc *VMGroupController) RoleAddContext(ctx context.Context, roleTemplate string) error {
+	_, err := vc.c.Client.VMGroupRoleAdd(ctx, vc.ID, roleTemplate)
+	return err
+}
+
+// RoleDelete deletes role from VM Group
+// * roleID: ID of the role to delete
+func (vc *VMGroupController) RoleDelete(roleID int) error {
+	return vc.RoleDeleteContext(context.Background(), roleID)
+}
+
+// RoleDeleteContext deletes role from VM Group
+// * roleID: ID of the role to delete
+func (vc *VMGroupController) RoleDeleteContext(ctx context.Context, roleID int) error {
+	_, err := vc.c.Client.VMGroupRoleDelete(ctx, vc.ID, roleID)
+	return err
+}
+
+// RoleUpdate updates VM Group role
+// * ctx: context for cancelation
+// * roleID: ID of the role to update
+// * roleTemplate: The new role content. Syntax can be the usual attribute=value or XML.
+func (vc *VMGroupController) RoleUpdate(roleID int, roleTemplate string) error {
+	return vc.RoleUpdateContext(context.Background(), roleID, roleTemplate)
+}
+
+// RoleUpdateContext update VM Group role
+// * roleID: ID of the role to update
+// * roleTemplate: The new role content. Syntax can be the usual attribute=value or XML.
+func (vc *VMGroupController) RoleUpdateContext(ctx context.Context, roleID int, roleTemplate string) error {
+	_, err := vc.c.Client.VMGroupRoleUpdate(ctx, vc.ID, roleID, roleTemplate)
 	return err
 }

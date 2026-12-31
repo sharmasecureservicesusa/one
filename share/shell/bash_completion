@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -32,6 +32,14 @@ _complete() {
     compopt -o filenames
 }
 
+# Complete file paths matching the prefix in $1. Read one candidate per line
+# to preserve spaces and avoid glob expansion. Tell Readline to quote filenames
+# and append a slash to directories so completion can continue inside them.
+_one_complete_files() {
+    mapfile -t COMPREPLY < <(compgen -A file -- "$1")
+    compopt -o filenames
+}
+
 _one_list() {
     if [ -z "$2" ]; then
         col="$COL_NAME"
@@ -47,7 +55,10 @@ _one_list() {
 }
 
 _one_simple() {
+    local cur
     COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+
     if [ "$COMP_CWORD" == 1 ]; then
         COMPREPLY=( $(compgen -W "${1}" -- "${cur}") )
         return 0
@@ -63,7 +74,7 @@ _one_owner_update() {
         _complete oneuser
     ;;
     update)
-        COMPREPLY=( $(compgen -A file -- "${cur}") )
+        _one_complete_files "$cur"
         return 0
     ;;
     esac
@@ -86,7 +97,7 @@ _one_template() {
             _complete "$cmd"
         ;;
         create)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
@@ -107,6 +118,10 @@ _oneflow_server() {
     _one_simple "start stop"
 }
 
+_oneform_server() {
+    _one_simple "start stop"
+}
+
 _onehem_server() {
     _one_simple "start stop"
 }
@@ -121,6 +136,7 @@ _sunstone_server() {
 
 complete -F _one one
 complete -F _oneflow_server oneflow-server
+complete -F _oneform_server oneform-server
 complete -F _onehem_server onehem-server
 complete -F _onegate_server onegate-server
 complete -F _sunstone_server sunstone-server
@@ -148,6 +164,58 @@ _oneacl() {
     fi
 }
 
+_onebackupjob() {
+    local cur prev opts cmd
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+    if [ "${#COMP_WORDS[@]}" -gt "2" ]; then
+        pprev="${COMP_WORDS[COMP_CWORD-2]}"
+    fi
+    opts="create delete list show lock unlock chgrp chown chmod rename
+            update backup cancel retry priority sched-delete sched-update"
+    cmd=onebackupjob
+    if [ "$COMP_CWORD" == 1 ]; then
+        COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+        return 0
+    elif [ "$COMP_CWORD" == 2 ]; then
+        case "$prev" in
+        delete|show|lock|unlock|chgrp|chown|chmod|rename| \
+        update|backup|cancel|retry|priority|sched-update|sched-delete)
+            _complete $cmd
+        ;;
+        create)
+            _one_complete_files "$cur"
+            return 0
+        ;;
+        esac
+    elif [ "$COMP_CWORD" == 3 ]; then
+        _one_owner_update "$pprev"
+    fi
+}
+
+_onecfg() {
+    local cur prev opts
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+    opts="patch generate init status validate upgrade diff"
+    if [ "$COMP_CWORD" == 1 ]; then
+        COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+        return 0
+    elif [ "$COMP_CWORD" == 2 ]; then
+        case "$prev" in
+        patch|generate)
+            _one_complete_files "$cur"
+            return 0
+        ;;
+        esac
+    elif [ "$COMP_CWORD" == 5 ] && [ "${COMP_WORDS[1]}" == generate ]; then
+        _one_complete_files "$cur"
+        return 0
+    fi
+}
+
 _onecluster() {
     local cur prev opts cmd
     COMPREPLY=()
@@ -157,7 +225,7 @@ _onecluster() {
         pprev="${COMP_WORDS[COMP_CWORD-2]}"
     fi
     opts="create delete list show addhost delhost adddatastore deldatastore
-            addvnet delvnet update rename"
+            addvnet delvnet update rename optimize planexecute plandelete"
     cmd=onecluster
     if [ "$COMP_CWORD" == 1 ]; then
         COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -165,7 +233,7 @@ _onecluster() {
     elif [ "$COMP_CWORD" == 2 ]; then
         case "$prev" in
         delete|show|addhost|delhost|adddatastore|deldatastore|addvnet| \
-        delvnet|update|rename)
+        delvnet|update|rename|optimize|planexecute|plandelete)
             _complete $cmd
         ;;
         esac
@@ -181,7 +249,7 @@ _onecluster() {
             _complete onevnet
         ;;
         update)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
@@ -207,7 +275,7 @@ _onedatastore() {
             _complete $cmd
         ;;
         create)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
@@ -221,7 +289,7 @@ _onedb() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    opts="backup version history restore upgrade fsck vcenter-one54 patch
+    opts="backup version history restore upgrade fsck patch
             sqlite2mysql purge-history purge-done change-body change-history
             update-body update-history show-body show-history create-index"
     cmd=onedb
@@ -231,7 +299,7 @@ _onedb() {
     elif [ "$COMP_CWORD" == 2 ]; then
         case "$prev" in
         restore|patch)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
@@ -246,19 +314,29 @@ _oneflow() {
     if [ "${#COMP_WORDS[@]}" -gt "2" ]; then
         pprev="${COMP_WORDS[COMP_CWORD-2]}"
     fi
-    opts="list top show delete recover scale chgrp chown chmod rename action"
+    opts="list top show delete recover scale chgrp chown chmod rename action
+            sched-delete update purge-done add-role remove-role release"
     cmd=oneflow
     if [ "$COMP_CWORD" == 1 ]; then
         COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
         return 0
     elif [ "$COMP_CWORD" == 2 ]; then
         case "$prev" in
-        show|delete|recover|scale|chgrp|chown|chmod|rename|action)
+        show|delete|recover|scale|chgrp|chown|chmod|rename|action| \
+        sched-delete|update|add-role|remove-role|release)
             _complete $cmd
         ;;
         esac
     elif [ "$COMP_CWORD" == 3 ]; then
-        _one_owner_update "$pprev"
+        case "$pprev" in
+        add-role)
+            _one_complete_files "$cur"
+            return 0
+        ;;
+        *)
+            _one_owner_update "$pprev"
+        ;;
+        esac
     fi
 }
 
@@ -281,7 +359,7 @@ _oneflow_template() {
             _complete $cmd
         ;;
         create)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
@@ -298,18 +376,19 @@ _onegroup() {
     if [ "${#COMP_WORDS[@]}" -gt "2" ]; then
         pprev="${COMP_WORDS[COMP_CWORD-2]}"
     fi
-    opts="create update delete list show addadmin deladmin quota batchquota defaultquota"
+    opts="create update delete list show addadmin deladmin quota batchquota
+            defaultquota vlan"
     cmd=onegroup
     if [ "$COMP_CWORD" == 1 ]; then
         COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
         return 0
     elif [ "$COMP_CWORD" == 2 ]; then
         case "$prev" in
-        update|delete|show|addadmin|deladmin|quota|batchquota)
+        update|delete|show|addadmin|deladmin|quota|batchquota|vlan)
             _complete $cmd
         ;;
         defaultquota)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
@@ -318,8 +397,8 @@ _onegroup() {
         addadmin|deladmin)
             _complete oneuser
         ;;
-        update|quota|batchquota)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+        update|quota|batchquota|vlan)
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
@@ -345,14 +424,14 @@ _onehook() {
             _complete $cmd
         ;;
         create)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
     elif [ "$COMP_CWORD" == 3 ]; then
         case "$pprev" in
         update)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
@@ -368,14 +447,14 @@ _onehost() {
         pprev="${COMP_WORDS[COMP_CWORD-2]}"
     fi
     opts="create delete enable disable offline update sync list show top flush
-            rename importvm forceupdate monitoring"
+            rename forceupdate monitoring"
     cmd=onehost
     if [ "$COMP_CWORD" == 1 ]; then
         COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
         return 0
     elif [ "$COMP_CWORD" == 2 ]; then
         case "$prev" in
-        delete|disable|offline|update|sync|show|flush|rename|importvm| \
+        delete|disable|offline|update|sync|show|flush|rename| \
         forceupdate|monitoring)
             _complete $cmd
         ;;
@@ -388,7 +467,7 @@ _onehost() {
     elif [ "$COMP_CWORD" == 3 ]; then
         case "$pprev" in
         update)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
@@ -405,7 +484,7 @@ _oneimage() {
     fi
     opts="create clone delete persistent nonpersistent update enable chtype
             disable chgrp chown chmod rename snapshot-delete snapshot-revert
-            snapshot-flatten list show top lock unlock orphans dockerfile"
+            snapshot-flatten list show top lock unlock orphans restore"
     cmd=oneimage
     if [ "$COMP_CWORD" == 1 ]; then
         COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -422,8 +501,11 @@ _oneimage() {
         disable)
             _complete $cmd $COL_NAME "stat=rdy"
         ;;
+        restore)
+            _complete $cmd $COL_NAME "type=BK"
+        ;;
         create)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
@@ -440,7 +522,7 @@ _onemarket() {
     if [ "${#COMP_WORDS[@]}" -gt "2" ]; then
         pprev="${COMP_WORDS[COMP_CWORD-2]}"
     fi
-    opts="create delete chgrp chown chmod list show update rename"
+    opts="create delete chgrp chown chmod list show update rename enable disable"
     cmd=onemarket
     if [ "$COMP_CWORD" == 1 ]; then
         COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -451,7 +533,7 @@ _onemarket() {
             _complete $cmd
         ;;
         create)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
@@ -468,19 +550,19 @@ _onemarketapp() {
     if [ "${#COMP_WORDS[@]}" -gt "2" ]; then
         pprev="${COMP_WORDS[COMP_CWORD-2]}"
     fi
-    opts="create export download delete update chgrp chown chmod rename list show
-            enable disable lock unlock"
+    opts="create export delete update chgrp chown chmod rename list show enable
+            disable lock unlock"
     cmd=onemarketapp
     if [ "$COMP_CWORD" == 1 ]; then
         COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
         return 0
     elif [ "$COMP_CWORD" == 2 ]; then
         case "$prev" in
-        export|download|delete|update|chgrp|chown|chmod|rename|show|lock|unlock)
+        export|delete|update|chgrp|chown|chmod|rename|show|lock|unlock)
             _complete $cmd
         ;;
         create)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         enable)
@@ -495,46 +577,52 @@ _onemarketapp() {
     fi
 }
 
+_oneform()
+{
+    local cur prev opts cmd
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    cmd=oneform
+    opts="list top show sync enable disable"
+
+    if [ "$COMP_CWORD" == 1 ]; then
+        COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+        return 0
+    elif [ "$COMP_CWORD" == 2 ]; then
+        case "$prev" in
+        show|enable|disable)
+            local drivers
+            drivers="$(oneform list --csv --no-header -l name 2>/dev/null | tr -d '\r')"
+            COMPREPLY=( $(compgen -W "${drivers}" -- "${cur}") )
+            return 0
+        ;;
+    esac
+fi
+}
+
 _oneprovision() {
     local cur prev opts cmd
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    opts="create validate list show configure delete"
-    cmd=oneprovision
-    if [ "$COMP_CWORD" == 1 ]; then
-        COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
-        return 0
-    elif [ "$COMP_CWORD" == 2 ]; then
-        case "$prev" in
-        show|configure|delete)
-            _complete $cmd ID
-        ;;
-        create|validate)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
-            return 0
-        ;;
-        esac
-    fi
-}
 
-_oneprovision_template() {
-    local cur prev opts cmd
-    COMPREPLY=()
-    cur="${COMP_WORDS[COMP_CWORD]}"
-    prev="${COMP_WORDS[COMP_CWORD-1]}"
-    opts="create instantiate list show delete update"
-    cmd=oneprovision-template
+    cmd=oneprovision
+    opts="list top show create update rename chgrp chown chmod retry add-host del-host add-ip del-ip deprovision delete logs"
+
     if [ "$COMP_CWORD" == 1 ]; then
         COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
         return 0
     elif [ "$COMP_CWORD" == 2 ]; then
         case "$prev" in
-        show|delete|update|instantiate)
+        show|update|rename|chgrp|chown|chmod|delete|retry)
             _complete $cmd ID
         ;;
         create)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            local drivers
+            drivers="$(oneform list --csv --no-header -l name 2>/dev/null | tr -d '\r')"
+            COMPREPLY=( $(compgen -W "${drivers}" -- "${cur}") )
             return 0
         ;;
         esac
@@ -546,20 +634,58 @@ _oneprovider() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    opts="create list show delete update"
+
     cmd=oneprovider
+    opts="list top show create update rename chgrp chown chmod delete"
+
     if [ "$COMP_CWORD" == 1 ]; then
         COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
         return 0
     elif [ "$COMP_CWORD" == 2 ]; then
         case "$prev" in
-        show|delete|update)
+        show|update|rename|chgrp|chown|chmod|delete)
             _complete $cmd ID
         ;;
         create)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            local drivers
+            drivers="$(oneform list --csv --no-header -l name 2>/dev/null | tr -d '\r')"
+            COMPREPLY=( $(compgen -W "${drivers}" -- "${cur}") )
             return 0
         ;;
+        esac
+    fi
+}
+
+_oneks()
+{
+    local cur prev opts cmd
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+    if [ "${#COMP_WORDS[@]}" -gt "2" ]; then
+        pprev="${COMP_WORDS[COMP_CWORD-2]}"
+    fi
+
+    cmd=oneks
+    opts="list top show create update rename chgrp chown chmod retry delete logs"
+
+    if [ "$COMP_CWORD" == 1 ]; then
+        COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+        return 0
+    elif [ "$COMP_CWORD" == 2 ]; then
+        case "$prev" in
+        show|update|rename|chgrp|chown|chmod|retry|delete|logs)
+            _complete $cmd ID
+        ;;
+        esac
+    elif [ "$COMP_CWORD" == 3 ]; then
+        case "$pprev" in
+        create)
+            _one_complete_files "$cur"
+            return 0
+        ;;
+        *)
+            _one_owner_update "$pprev"
         esac
     fi
 }
@@ -583,7 +709,7 @@ _onesecgroup() {
             _complete $cmd
         ;;
         create)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
@@ -595,7 +721,7 @@ _onesecgroup() {
 _oneshowback() {
     local opts
     opts="list calculate"
-    _one_simple
+    _one_simple "$opts"
 }
 
 _onetemplate() {
@@ -615,7 +741,7 @@ _oneuser() {
     fi
     opts="create update quota batchquota defaultquota umask login key delete
             passwd chgrp addgroup delgroup chauth list show encode passwdsearch
-            token-create token-set token-delete token-delete-all"
+            token-create token-set token-delete token-delete-all enable disable"
     cmd=oneuser
     if [ "$COMP_CWORD" == 1 ]; then
         COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -623,11 +749,11 @@ _oneuser() {
     elif [ "$COMP_CWORD" == 2 ]; then
         case "$prev" in
         update|quota|batchquota|umask|delete|passwd|chgrp|addgroup| \
-        delgroup|chauth|show)
+        delgroup|chauth|show|enable|disable)
             _complete $cmd
         ;;
         defaultquota)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
@@ -637,27 +763,8 @@ _oneuser() {
             _complete onegroup
         ;;
         update|quota|batchquota)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
-        ;;
-        esac
-    fi
-}
-
-_onevcenter() {
-    local cur prev opts cmd
-    COMPREPLY=()
-    cur="${COMP_WORDS[COMP_CWORD]}"
-    prev="${COMP_WORDS[COMP_CWORD-1]}"
-    opts="list list_all import import_defaults hosts cleartags"
-    cmd=onevcenter
-    if [ "$COMP_CWORD" == 1 ]; then
-        COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
-        return 0
-    elif [ "$COMP_CWORD" == 2 ]; then
-        case "$prev" in
-        cleartags)
-            _complete onevm
         ;;
         esac
     fi
@@ -702,7 +809,7 @@ _onevdc() {
             _complete onevnet
         ;;
         update)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
@@ -719,26 +826,51 @@ _onevm() {
     fi
     opts="create update hold release disk-saveas terminate undeploy poweroff
             reboot deploy migrate stop suspend resume recover disk-attach
-            disk-detach nic-attach nic-detach chgrp chown chmod resched unresched
-            rename snapshot-create snapshot-revert snapshot-delete disk-snapshot-create
-            disk-snapshot-revert disk-snapshot-delete disk-snapshot-rename disk-resize
-            list show top resize save updateconf lock unlock create-chart
-            delete-chart update-chart backup restore"
+            disk-detach nic-attach nic-detach nic-update sg-attach sg-detach
+            chgrp chown chmod resched unresched rename snapshot-create
+            snapshot-revert snapshot-delete snapshot-list disk-snapshot-create
+            disk-snapshot-revert disk-snapshot-delete disk-snapshot-rename
+            disk-snapshot-list disk-resize list show top resize save backupmode
+            updateconf lock unlock exec exec-retry exec-cancel create-chart
+            delete-chart update-chart sched-delete sched-update backup
+            backup-cancel pci-attach pci-detach ssh port-forward vnc restore
+            vmgroup-add vmgroup-del"
     cmd=onevm
+    if [ "$COMP_CWORD" -gt 1 ]; then
+        case "${COMP_WORDS[1]}" in
+        hold|release|terminate|undeploy|poweroff|reboot|stop|suspend|resume| \
+        snapshot-create|snapshot-revert|snapshot-delete|disk-snapshot-create| \
+        disk-snapshot-revert|disk-snapshot-delete|backup)
+            case "$prev" in
+            --schedule|--weekly|--monthly|--yearly|--hourly|--end)
+                return 0
+            ;;
+            esac
+            if [[ "$cur" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--schedule --weekly --monthly
+                    --yearly --hourly --end" -- "${cur}") )
+                return 0
+            fi
+        ;;
+        esac
+    fi
     if [ "$COMP_CWORD" == 1 ]; then
         COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
         return 0
     elif [ "$COMP_CWORD" == 2 ]; then
         case "$prev" in
-        update|hold|release|disk-saveas|terminate|show|delete|resume|recover| \
-        disk-attach|disk-detach|nic-attach|nic-detach|chgrp|chown|chmod|resched| \
-        unresched|rename|snapshot-create|snapshot-revert|snapshot-delete| \
-        disk-snapshot-create|disk-snapshot-delete|disk-snapshot-revert| \
-        disk-snapshot-rename|disk-resize|save|updateconf|lock|unlock|create-chart| \
-        delete-chart|update-chart|backup|restore)
+        update|hold|release|disk-saveas|terminate|show|resume|recover| \
+        disk-attach|disk-detach|nic-attach|nic-detach|nic-update|sg-attach| \
+        sg-detach|chgrp|chown|chmod|resched|unresched|rename|snapshot-create| \
+        snapshot-revert|snapshot-delete|snapshot-list|disk-snapshot-create| \
+        disk-snapshot-delete|disk-snapshot-revert|disk-snapshot-rename| \
+        disk-snapshot-list|disk-resize|save|backupmode|updateconf|lock|unlock| \
+        exec|exec-retry|exec-cancel|create-chart|delete-chart|update-chart| \
+        sched-delete|sched-update|backup|backup-cancel|pci-attach|pci-detach| \
+        restore|ssh|port-forward|vnc|vmgroup-add|vmgroup-del)
             _complete $cmd
         ;;
-        undeploy|poweroff|reboot|shutdown|suspend|stop|migrate)
+        undeploy|poweroff|reboot|suspend|stop|migrate)
             _complete $cmd $COL_NAME "stat=runn"
         ;;
         deploy)
@@ -748,7 +880,7 @@ _onevm() {
             _complete $cmd $COL_NAME "stat=poff"
         ;;
         create)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
@@ -757,8 +889,20 @@ _onevm() {
         deploy|migrate)
             _complete onehost $COL_NAME "stat=on"
         ;;
+        restore)
+            _complete oneimage $COL_NAME "type=BK"
+        ;;
+        vmgroup-add)
+            _complete onevmgroup
+        ;;
         esac
         _one_owner_update "$pprev"
+    elif [ "$COMP_CWORD" == 4 ]; then
+        case "${COMP_WORDS[1]}" in
+        sched-update|update-chart)
+            _one_complete_files "$cur"
+        ;;
+        esac
     fi
 }
 
@@ -770,23 +914,33 @@ _onevmgroup() {
     if [ "${#COMP_WORDS[@]}" -gt "2" ]; then
         pprev="${COMP_WORDS[COMP_CWORD-2]}"
     fi
-    opts="create delete list show chgrp chown chmod update rename lock unlock"
+    opts="create delete list show chgrp chown chmod update rename lock unlock
+            role-add role-delete role-update"
     cmd=onevmgroup
     if [ "$COMP_CWORD" == 1 ]; then
         COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
         return 0
     elif [ "$COMP_CWORD" == 2 ]; then
         case "$prev" in
-        delete|show|chgrp|chown|chmod|update|rename|lock|unlock)
+        delete|show|chgrp|chown|chmod|update|rename|lock|unlock| \
+        role-add|role-delete|role-update)
             _complete $cmd
         ;;
         create)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
     elif [ "$COMP_CWORD" == 3 ]; then
-        _one_owner_update "$pprev"
+        case "$pprev" in
+        role-add)
+            _one_complete_files "$cur"
+            return 0
+        ;;
+        *)
+            _one_owner_update "$pprev"
+        ;;
+        esac
     fi
 }
 
@@ -798,31 +952,44 @@ _onevnet() {
     if [ "${#COMP_WORDS[@]}" -gt "2" ]; then
         pprev="${COMP_WORDS[COMP_CWORD-2]}"
     fi
-    opts="create delete addar addleases rmar rmleases free hold release release
-            chgrp chown chmod list show update updatear rename lock unlock orphans"
+    opts="create delete addar rmar free hold release reserve chgrp chown chmod
+            list show update updatear rename lock unlock orphans recover
+            mirror-create mirror-update mirror-addport mirror-delport
+            mirror-delete"
     cmd=onevnet
     if [ "$COMP_CWORD" == 1 ]; then
         COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
         return 0
     elif [ "$COMP_CWORD" == 2 ]; then
         case "$prev" in
-        delete|addar|addleases|rmar|rmleases|free|hold|release|reserve|chgrp| \
-        chown|chmod|show|update|updatear|rename|lock|unlock)
+        delete|addar|rmar|free|hold|release|reserve|recover|chgrp| \
+        chown|chmod|show|update|updatear|rename|lock|unlock|mirror-create| \
+        mirror-update|mirror-addport|mirror-delport|mirror-delete)
             _complete $cmd
         ;;
         create)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
     elif [ "$COMP_CWORD" == 3 ]; then
         case "$pprev" in
-        addar|update)
+        addar|update|mirror-create)
+            _one_complete_files "$cur"
+            return 0
+        ;;
+        reserve)
+            _complete onevnet
+        ;;
+        esac
+        _one_owner_update "$pprev"
+    elif [ "$COMP_CWORD" == 4 ]; then
+        case "${COMP_WORDS[1]}" in
+        mirror-update)
             COMPREPLY=( $(compgen -A file -- "${cur}") )
             return 0
         ;;
         esac
-        _one_owner_update "$pprev"
     fi
 }
 
@@ -855,7 +1022,7 @@ _onevrouter() {
             _complete $cmd
         ;;
         create)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
@@ -872,25 +1039,27 @@ _onezone() {
     if [ "${#COMP_WORDS[@]}" -gt "2" ]; then
         pprev="${COMP_WORDS[COMP_CWORD-2]}"
     fi
-    opts="create rename server-add server-del server-reset update delete list show set serversync"
+    opts="create rename server-add server-del server-reset update delete list
+            show set serversync enable disable"
     cmd=onezone
     if [ "$COMP_CWORD" == 1 ]; then
         COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
         return 0
     elif [ "$COMP_CWORD" == 2 ]; then
         case "$prev" in
-        rename|server-add|server-del|server-reset|update|delete|show|set)
+        rename|server-add|server-del|server-reset|update|delete|show|set| \
+        enable|disable)
             _complete $cmd
         ;;
         create)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
     elif [ "$COMP_CWORD" == 3 ]; then
         case "$pprev" in
         update)
-            COMPREPLY=( $(compgen -A file -- "${cur}") )
+            _one_complete_files "$cur"
             return 0
         ;;
         esac
@@ -898,6 +1067,7 @@ _onezone() {
 }
 
 complete -F _oneacl oneacl
+complete -F _onebackupjob onebackupjob
 complete -F _onecluster onecluster
 complete -F _onedatastore onedatastore
 complete -F _onedb onedb
@@ -909,14 +1079,14 @@ complete -F _onehost onehost
 complete -F _oneimage oneimage
 complete -F _onemarket onemarket
 complete -F _onemarketapp onemarketapp
+complete -F _oneform oneform
 complete -F _oneprovision oneprovision
-complete -F _oneprovision_template oneprovision-template
 complete -F _oneprovider oneprovider
+complete -F _oneks oneks
 complete -F _onesecgroup onesecgroup
 complete -F _oneshowback oneshowback
 complete -F _onetemplate onetemplate
 complete -F _oneuser oneuser
-complete -F _onevcenter onevcenter
 complete -F _onevdc onevdc
 complete -F _onevm onevm
 complete -F _onevmgroup onevmgroup

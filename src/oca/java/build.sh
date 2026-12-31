@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -29,6 +29,10 @@ LIB_DIR="/usr/share/java"
 EXA_DIR="./share/examples"
 
 OCA_JAR=$JAR_DIR"/org.opennebula.client.jar"
+
+# Lowest Java supported by the shipped jar: keep it independent of the builder JDK
+# (RHEL/Alma 9 and Debian 12 provide OpenJDK 17)
+JAVA_RELEASE="${JAVA_RELEASE:-17}"
 
 
 #-------------------------------------------------------------------------------
@@ -80,12 +84,13 @@ do_documentation()
     mkdir -p $DOC_DIR
     javadoc -quiet -classpath $LIB_DIR"/*" -d $DOC_DIR \
       -sourcepath ./src/ \
+      -Xdoclint:-missing  \
       -subpackages org.opennebula \
       -windowtitle 'OpenNebula Cloud API' \
       -doctitle 'OpenNebula Cloud API Specification' \
       -header '<b>OpenNebula</b><br><font size="-1">Cloud API</font>' \
       -bottom 'Visit <a
-href="http://opennebula.io/">OpenNebula.io</a><br>Copyright 2002-2021 &copy;
+href="http://opennebula.io/">OpenNebula.io</a><br>Copyright 2002-2026 &copy;
 OpenNebula Project, OpenNebula Systems.'
 }
 
@@ -98,7 +103,7 @@ do_jar()
     mkdir -p $JAR_DIR
 
     echo "Compiling java files into class files..."
-    javac -d $BIN_DIR -cp $LIB_DIR"/*" `find src -name *.java`
+    javac --release $JAVA_RELEASE -d $BIN_DIR -cp $LIB_DIR"/*" `find src -name *.java`
 
     if [ $? -eq 0 ]; then
         echo "Packaging class files in a jar..."
@@ -109,7 +114,7 @@ do_jar()
 do_examples()
 {
     echo "Compiling OpenNebula Cloud API Examples..."
-    javac -d $EXA_DIR -classpath $OCA_JAR:$LIB_DIR/* `find share/examples -name *.java`
+    javac --release $JAVA_RELEASE -d $EXA_DIR -classpath $OCA_JAR:$LIB_DIR/* `find share/examples -name *.java`
 }
 
 do_clean()

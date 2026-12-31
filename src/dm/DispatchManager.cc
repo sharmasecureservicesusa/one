@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -25,7 +25,7 @@ using namespace std;
 
 int DispatchManager::start()
 {
-    NebulaLog::log("DiM",Log::INFO,"Starting Dispatch Manager...");
+    NebulaLog::log("DiM", Log::INFO, "Starting Dispatch Manager...");
 
     Listener::start();
 
@@ -48,8 +48,10 @@ void DispatchManager::init_managers()
     hpool       = nd.get_hpool();
     vmpool      = nd.get_vmpool();
     clpool      = nd.get_clpool();
+    vnpool      = nd.get_vnpool();
     vrouterpool = nd.get_vrouterpool();
     upool       = nd.get_upool();
+    sgpool      = nd.get_secgrouppool();
 }
 
 /* -------------------------------------------------------------------------- */

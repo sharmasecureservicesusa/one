@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -34,25 +34,28 @@ public:
         Driver(c, a, ct)
     {
         register_action(MonitorDriverMessages::UNDEFINED,
-                &MonitorDriverProtocol::_undefined);
+                        &MonitorDriverProtocol::_undefined);
 
         register_action(MonitorDriverMessages::MONITOR_VM,
-                &MonitorDriverProtocol::_monitor_vm);
+                        &MonitorDriverProtocol::_monitor_vm);
 
         register_action(MonitorDriverMessages::MONITOR_HOST,
-                &MonitorDriverProtocol::_monitor_host);
+                        &MonitorDriverProtocol::_monitor_host);
 
         register_action(MonitorDriverMessages::SYSTEM_HOST,
-                &MonitorDriverProtocol::_system_host);
+                        &MonitorDriverProtocol::_system_host);
 
         register_action(MonitorDriverMessages::STATE_VM,
-                &MonitorDriverProtocol::_state_vm);
+                        &MonitorDriverProtocol::_state_vm);
+
+        register_action(MonitorDriverMessages::EXEC_VM,
+                        &MonitorDriverProtocol::_exec_vm);
 
         register_action(MonitorDriverMessages::START_MONITOR,
-                &MonitorDriverProtocol::_start_monitor);
+                        &MonitorDriverProtocol::_start_monitor);
 
         register_action(MonitorDriverMessages::LOG,
-                &MonitorDriverProtocol::_log);
+                        &MonitorDriverProtocol::_log);
     };
 
     void start_monitor(int oid, const std::string& host_xml)
@@ -62,7 +65,7 @@ public:
 
         msg.type(MonitorDriverMessages::START_MONITOR);
         msg.oid(oid);
-        msg.payload(format_message(host_xml + ns.get_configuration_xml()));
+        msg.payload(format_message(host_xml + ns.get_configuration_xml(true)));
 
         write(msg);
     }
@@ -74,14 +77,14 @@ public:
 
         msg.type(MonitorDriverMessages::STOP_MONITOR);
         msg.oid(oid);
-        msg.payload(format_message(host_xml + ns.get_configuration_xml()));
+        msg.payload(format_message(host_xml + ns.get_configuration_xml(true)));
 
         write(msg);
     }
 
 private:
 
-    std::string format_message(const std::string& value) const
+    static std::string format_message(const std::string& value)
     {
         return "<MONITOR_DRIVER_ACTION>" + value + "</MONITOR_DRIVER_ACTION>";
     }

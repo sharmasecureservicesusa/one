@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -28,14 +28,9 @@ else
     GEMS_LOCATION     ||= ONE_LOCATION + '/share/gems'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 $LOAD_PATH << File.dirname(__FILE__)
@@ -48,7 +43,7 @@ require 'CommandManager'
 template64 = STDIN.read
 hostname   = ARGV[0]
 
-remote_clean ="/var/tmp/one/vnm/elastic/remote_clean #{hostname}"
+remote_clean ="/var/lib/one-remotes/vnm/elastic/remote_clean #{hostname}"
 
 begin
     drv = ElasticDriver.from_base64(template64, hostname)
@@ -61,7 +56,6 @@ begin
 
     drv.run_hooks_remote(ARGV, template64) if drv.deactivate == 0
 rescue StandardError => e
-    OpenNebula.log_error(e.message)
-    OpenNebula.log_error(e.backtrace)
+    OpenNebula::DriverLogger.log_error(e)
     exit 1
 end

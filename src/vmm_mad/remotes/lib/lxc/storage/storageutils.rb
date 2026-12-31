@@ -1,20 +1,20 @@
 #!/usr/bin/ruby
 
-# -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
-#                                                                            #
-# Licensed under the Apache License, Version 2.0 (the "License"); you may    #
-# not use this file except in compliance with the License. You may obtain    #
-# a copy of the License at                                                   #
-#                                                                            #
-# http://www.apache.org/licenses/LICENSE-2.0                                 #
-#                                                                            #
-# Unless required by applicable law or agreed to in writing, software        #
-# distributed under the License is distributed on an "AS IS" BASIS,          #
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.   #
-# See the License for the specific language governing permissions and        #
-# limitations under the License.                                             #
-#--------------------------------------------------------------------------- #
+# ---------------------------------------------------------------------------- #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                  #
+#                                                                              #
+# Licensed under the Apache License, Version 2.0 (the "License"); you may      #
+# not use this file except in compliance with the License. You may obtain      #
+# a copy of the License at                                                     #
+#                                                                              #
+# http://www.apache.org/licenses/LICENSE-2.0                                   #
+#                                                                              #
+# Unless required by applicable law or agreed to in writing, software          #
+# distributed under the License is distributed on an "AS IS" BASIS,            #
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.     #
+# See the License for the specific language governing permissions and          #
+# limitations under the License.                                               #
+#----------------------------------------------------------------------------- #
 
 $LOAD_PATH.unshift File.dirname(__FILE__)
 $LOAD_PATH.unshift File.dirname('../lib/')
@@ -37,7 +37,7 @@ module Storage
         :e2fsck     => "#{PRE}e2fsck",
         :resize2fs  => "#{PRE}resize2fs",
         :xfs_growfs => "#{PRE}xfs_growfs",
-        :bind       => "#{PRE} bindfs" # TODO, allow customize offset
+        :bind       => "#{PRE} bindfs"
     }
 
     private_constant :COMMANDS
@@ -55,22 +55,32 @@ module Storage
                 device_fs = device_fs(device)
             end
 
-            # Resize device if extX like filesystem is used
-            if device_fs.match?(/^ext([2-4])$/)
+            opts_fs = options[:mountopts]["dev_#{device_fs}".to_sym]
+            opts_fs ||= ''
+
+            # resize and mount operations according to the used filesystem
+            case device_fs
+            when /^ext([2-4])$/
                 resize_ext(device)
-            end
 
-            # Mount device in mapper folder <sys_ds_folder>/<vm_id>/mapper/disk.id
-            return false unless mount(device, mountpoint)
+                return false unless mount(device, mountpoint, opts_fs)
+            when 'xfs'
+                return false unless mount(device, mountpoint, opts_fs)
 
-            # Resize device if xfs like filesystem is used
-            if device_fs == 'xfs'
                 resize_xfs(mountpoint)
+            else
+                if device_fs.empty?
+                    message = "Could not detect filesystem type on device #{device}"
+                    OpenNebula::DriverLogger.log_warning(message)
+                end
+
+                return false unless mount(device, mountpoint, opts_fs)
             end
 
             # Bind @mountpoint into to the public accesible folder (@bindpoint)
             return true if bind(mountpoint, bindpoint, options)
-        rescue StandardError
+        rescue StandardError => e
+            OpenNebula::DriverLogger.log_error e
         end
 
         umount(bindpoint)
@@ -132,50 +142,63 @@ module Storage
         partitions
     end
 
+    def self.bind_mount(src_dir, tgt_dir, options = '')
+        mount(src_dir, tgt_dir, options, '--bind')
+    end
+
+    # Mount device in directory
+    def self.mount(device, directory, options = '', operations = '')
+        FileUtils.mkdir_p(directory)
+
+        cmd = "#{COMMANDS[:mount]} #{operations} #{device} #{directory}"
+        cmd << " -o #{options}" unless options.empty?
+
+        Command.execute_rc_log(cmd)
+    end
+
+    # Umount mountpoint
+    def self.umount(mountpoint, _options = {})
+        cmd = "#{COMMANDS[:umount]} #{mountpoint}"
+
+        return false unless Command.execute_rc_log(cmd)
+
+        # clean mountpoint
+        FileUtils.rm_rf(mountpoint)
+
+        true
+    end
+
     class << self
 
         private
-
-        # Mount device in directory
-        def mount(device, directory, _options = {})
-            FileUtils.mkdir_p(directory)
-            cmd = "#{COMMANDS[:mount]} #{device} #{directory}"
-
-            Command.execute_rc_log(cmd)
-        end
 
         # bind src directory into target
         # options:
         #   - :id_map (Integer): will apply the corresponding offset to UID/GID
         def bind(src, target, options = {})
-            cmd_opts = ''
-
             FileUtils.mkdir_p(target)
 
-            # Add offset options
-            if !options[:id_map].nil?
-                cmd_opts = "--uid-offset=#{options[:id_map]} "\
-                        "--gid-offset=#{options[:id_map]}"
+            # Detect source mount user ids
+            fs = Dir.entries(src)
+            ['.', '..', 'lost+found', 'context'].each do |entry|
+                fs.delete(entry)
             end
+
+            mount_uid = File.stat("#{src}/#{fs[0]}").uid
+
+            # Add offset options
+            offset = options[:id_map] - mount_uid
+
+            cmd_opts = "--uid-offset=#{offset} "\
+            "--gid-offset=#{offset} "\
+            "-o #{options[:mountopts][:bindfs]}"
 
             # Bindfs
             cmd = "#{COMMANDS[:bind]} #{cmd_opts} #{src} #{target}"
             Command.execute_rc_log(cmd)
         end
 
-        # Umount mountpoint
-        def umount(mountpoint, _options = {})
-            cmd = "#{COMMANDS[:umount]} #{mountpoint}"
-
-            return false unless Command.execute_rc_log(cmd)
-
-            # clean mountpoint
-            FileUtils.rm_rf(mountpoint)
-
-            true
-        end
-
-        #  Adds path to the partition Hash. This is needed for lsblk version < 2.33
+        #  Adds path to the partition Hash. Required for lsblk version < 2.33
         def lsblk_path(p)
             return unless !p['path'] && p['name']
 
@@ -192,10 +215,13 @@ module Storage
 
             return '' unless rc
 
+            # modify device string to match lsblk output matching
+            # /dev/vg-one-0/lv-one-4-0 -> vg--one--0-lv--one--4--0
+            # /dev/sda1 -> sda1
+            pattern = device.gsub(%r{/dev/|/|-}, { '/dev/' => '', '/' => '-', '-' => '--' })
+
             # Get filesystem type if defined
-            o.match(/#{device.gsub('/dev/', '')}.*/)[0]
-             .split[1]
-             .strip rescue ''
+            o.match(/#{pattern}.*/)[0].split[1].strip rescue ''
         end
 
         # Resize an extX like device

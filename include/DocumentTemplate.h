@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -25,13 +25,11 @@
 class DocumentTemplate : public Template
 {
 public:
-    DocumentTemplate() : Template(false,'=',"TEMPLATE"){};
+    DocumentTemplate() : Template(false, '=', "TEMPLATE") {};
 
-    ~DocumentTemplate(){};
+    DocumentTemplate(DocumentTemplate& dt):Template(dt) {};
 
-    DocumentTemplate(DocumentTemplate& dt):Template(dt){};
-
-    DocumentTemplate(const Template& tmpl):Template(tmpl){};
+    DocumentTemplate(const Template& tmpl):Template(tmpl) {};
 
     // -------------------------------------------------------------------------
     // Encrypted attributes interface implementation
@@ -46,7 +44,7 @@ public:
         Template::decrypt(one_key, encrypted);
     }
 
-    static void parse_encrypted(std::vector<const SingleAttribute *>& ea)
+    static void parse_encrypted(const std::vector<const SingleAttribute *>& ea)
     {
         Template::parse_encrypted(ea, encrypted);
     }

@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -84,10 +84,11 @@ module OpenNebula
             return rc if OpenNebula.is_error?(rc)
 
             @xml.xpath("SERVER_POOL/SERVER").each do |server|
-                endpoint = server.xpath("ENDPOINT")
-                endpoint = endpoint.text if endpoint
+                endpoint = server.xpath("ENDPOINT_GRPC")&.text
+                endpoint = server.xpath("ENDPOINT")&.text if endpoint.nil? || endpoint.empty?
 
-                next if endpoint.nil?
+                #puts "endpoint:#{endpoint}:#{server.xpath("ENDPOINT_GRPC").text}:#{server.xpath("ENDPOINT").text}"
+                next if endpoint.nil? || endpoint.empty?
 
                 client = OpenNebula::Client.new(nil, endpoint, {:timeout => 5})
 

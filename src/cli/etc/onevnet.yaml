@@ -31,9 +31,27 @@
   :left: true
   :expand: true
 
+:STATE:
+  :desc: State of the Virtual Network
+  :size: 6
+  :left: true
+  :expand: true
+
 :LEASES:
   :desc: Number of this Virtual Networks given leases
   :size: 6
+
+:UPDATED:
+  :desc: Number of VMs with updated VN attributes
+  :size: 4
+
+:OUTDATED:
+  :desc: Number of VMs with outdated VN attributes
+  :size: 4
+
+:ERROR:
+  :desc: Number of VMs that failed to update VN attributes
+  :size: 4
 
 :default:
 - :ID
@@ -42,4 +60,7 @@
 - :NAME
 - :CLUSTERS
 - :BRIDGE
+- :STATE
 - :LEASES
+- :OUTDATED
+- :ERROR

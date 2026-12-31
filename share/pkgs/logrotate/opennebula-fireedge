@@ -1,11 +1,12 @@
-/var/log/one/fireedge.log {
-    delaycompress
+/var/log/one/fireedge.log /var/log/one/fireedge.error {
     dateext
     dateformat -%Y%m%d-%s
-    compress
     weekly
     rotate 52
     missingok
     notifempty
     copytruncate
+    compress
+    compressoptions -9
+    delaycompress
 }

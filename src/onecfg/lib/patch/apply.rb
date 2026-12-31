@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -112,7 +112,7 @@ module OneCfg::Patch
                     patch_count   = rep.size
                     patch_success = 0
 
-                    rep.each.each do |r|
+                    rep.each do |r|
                         if r[:status]
                             patch_success += 1
                         else
@@ -165,7 +165,11 @@ module OneCfg::Patch
         #
         # @param filename [String] path to patch in YAML format
         def parse_yaml(filename)
-            @patches = YAML.load_file(filename)
+            if Psych::VERSION > '4.0'
+                @patches = YAML.load_file(filename, :aliases => true)
+            else
+                @patches = YAML.load_file(filename)
+            end
 
             return if @patches.is_a?(Hash)
 

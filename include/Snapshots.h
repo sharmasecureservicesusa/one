@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -55,23 +55,37 @@ public:
      *
      *    - MIXED: Snapshots are children of last snapshot reverted to
      *      |- snap_1 (<--- revert)
-     *         |- snap_2
      *         |- snap_3
+     *         |- snap_4
+     *      |- snap_2
+     *
+     *    - FORMAT: Depends on the image format, (used in shared TM)
+     *              - for qcow2 -> DENY
+     *              - for raw   -> ALLOW
+     *
+     *    - LINEAR: No parent snapshot, in case of revert all younger snapshot are deleted
+     *      |- snap_1
+     *      |- snap_2 (<--- revert, delete snap_3)
+     *      |- snap_3
      */
     enum AllowOrphansMode
     {
-        ALLOW = 0,
-        DENY  = 1,
-        MIXED = 2
+        ALLOW  = 0,
+        DENY   = 1,
+        MIXED  = 2,
+        FORMAT = 3,
+        LINEAR = 4
     };
 
     static std::string allow_orphans_mode_to_str(AllowOrphansMode aom)
     {
         switch (aom)
         {
-            case ALLOW: return "YES";
-            case DENY:  return "NO";
-            case MIXED: return "MIXED";
+            case ALLOW:  return "YES";
+            case DENY:   return "NO";
+            case MIXED:  return "MIXED";
+            case FORMAT: return "FORMAT";
+            case LINEAR: return "LINEAR";
         }
 
         return "NO";
@@ -86,6 +100,14 @@ public:
         else if (aom == "MIXED")
         {
             return MIXED;
+        }
+        else if (aom == "FORMAT")
+        {
+            return FORMAT;
+        }
+        else if (aom == "LINEAR")
+        {
+            return LINEAR;
         }
         else
         {
@@ -130,12 +152,16 @@ public:
     int create_snapshot(const std::string& name, long long size_mb);
 
     /**
-     *  Check if an snapshot can be deleted (no children, no active)
+     *  Check if an snapshot can be deleted, for the snap_delete operation on
+     *  VMs
      *    @param id of the snapshot
      *    @param error if any
      *    @return true if can be deleted, false otherwise
      */
-    bool test_delete(int id, std::string& error) const;
+    bool test_delete(int id, bool persistent, std::string& error) const;
+
+    // Version for the snap_delete operation on images
+    bool test_delete_image(int id, std::string& error) const;
 
     /**
      *  Removes the snapshot from the list
@@ -164,8 +190,8 @@ public:
      */
     void clear()
     {
-        active        = -1;
-        disk_id       = -1;
+        active   = -1;
+        _disk_id = -1;
 
         snapshot_template.clear();
         snapshot_pool.clear();
@@ -174,15 +200,25 @@ public:
     /**
      *  Return the disk_id of the snapshot list
      */
-    int get_disk_id() const
+    int disk_id() const
     {
-        return disk_id;
+        return _disk_id;
     }
+
+    /**
+     *  Sets the disk id for this snapshot list
+     *    @param did the id
+     */
+    void set_disk_id(int did)
+    {
+        _disk_id = did;
+        snapshot_template.replace("DISK_ID", did);
+    };
 
     /**
      *  Return the active snapshot id
      */
-    int get_active_id() const
+    int active_id() const
     {
         return active;
     }
@@ -192,18 +228,8 @@ public:
      */
     void clear_disk_id()
     {
-        disk_id = -1;
+        _disk_id = -1;
         snapshot_template.erase("DISK_ID");
-    };
-
-    /**
-     *  Sets the disk id for this snapshot list
-     *    @param did the id
-     */
-    void set_disk_id(int did)
-    {
-        disk_id = did;
-        snapshot_template.replace("DISK_ID", did);
     };
 
     /**
@@ -213,6 +239,11 @@ public:
     {
         return snapshot_pool.size();
     };
+
+    unsigned int next() const
+    {
+        return next_snapshot;
+    }
 
     /**
      *  @return true if snapshot_pool is empty
@@ -237,14 +268,25 @@ public:
     /**
      *  @return total snapshot size (virtual) in mb
      */
-    long long get_total_size() const;
+    long long total_size() const;
 
     /**
      *  Get the size (virtual) in mb of the given snapshot
      *    @param id of the snapshot
      *    @return size or 0 if not found
      */
-    long long get_snapshot_size(int id) const;
+    long long snapshot_size(int id) const;
+
+    /**
+     * Return Snapshot children
+     *   @param if of the snapshot
+     *   @param children the attribute string
+     *   @return the number of children
+     *     -1 No snapshot
+     *      0 CHILDREN not defined
+     *      N number of children in "0,2,3,5" ---> 4
+     */
+    int children(int id, std::string& children) const;
 
     /**
      *  Get Attribute from the given snapshot
@@ -253,7 +295,14 @@ public:
      *
      *    @return value or empty if not found
      */
-    std::string get_snapshot_attribute(int id, const char* name) const;
+    std::string snapshot_attribute(int id, const char* name) const;
+
+    AllowOrphansMode orphans_mode() const
+    {
+        return orphans;
+    }
+
+    std::vector<int> get_younger_snapshots(int id) const;
 
 private:
 
@@ -267,7 +316,7 @@ private:
     VectorAttribute * get_snapshot(int id)
     {
         return const_cast<VectorAttribute *>(
-                static_cast<const Snapshots&>(*this).get_snapshot(id));
+                       static_cast<const Snapshots&>(*this).get_snapshot(id));
     };
 
     /**
@@ -308,7 +357,7 @@ private:
     /**
      * Id of the disk associated with this snapshot list
      */
-    int disk_id;
+    int _disk_id;
 
     /**
      * Allow to remove parent snapshots and active one

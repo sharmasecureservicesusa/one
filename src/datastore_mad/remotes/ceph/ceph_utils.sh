@@ -1,5 +1,5 @@
 # ----------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project (OpenNebula.org), C12G Labs           #
+# Copyright 2002-2026, OpenNebula Project (OpenNebula.org), C12G Labs           #
 #                                                                               #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may       #
 # not use this file except in compliance with the License. You may obtain       #
@@ -13,6 +13,23 @@
 # See the License for the specific language governing permissions and           #
 # limitations under the License.                                                #
 #------------------------------------------------------------------------------ #
+
+#--------------------------------------------------------------------------------
+# Apply the VM's optional RBD management concurrency override
+#  @param $1 value from the VM template
+#--------------------------------------------------------------------------------
+rbd_set_management_ops() {
+    if [ -z "$1" ]; then
+        return 0
+    fi
+
+    if ! [[ $1 =~ ^[0-9]*[1-9][0-9]*$ ]]; then
+        error_message "CEPH_RBD_CONCURRENT_MANAGEMENT_OPS must be a positive integer"
+        return 1
+    fi
+
+    RBD="$RBD --rbd-concurrent-management-ops $1"
+}
 
 #--------------------------------------------------------------------------------
 # Make a base @snap for image clones
@@ -167,7 +184,11 @@ rbd_top_parent() {
 
 #--------------------------------------------------------------------------------
 # Remove all the images and snapshots from a given volume
+#   if $2 is yes/true the rbd volume is moved to ceph
+#   trash instead, before that it is flattend
+#
 #   @param $1 the volume (or snapshot to delete)
+#   @param $2 [yes|no] if move img to ceph trash instead
 #--------------------------------------------------------------------------------
 rbd_rm_r() {
     local rbd rbd_base children snaps
@@ -187,6 +208,7 @@ rbd_rm_r() {
         $RBD snap rm $rbd
     else
         if [[ $move_to_trash =~ ^(yes|YES|true|TRUE)$ ]]; then
+            $RBD flatten $rbd
             $RBD trash move $rbd
         else
             snaps=$($RBD snap ls $rbd 2>/dev/null| awk 'NR > 1 {print $2}')

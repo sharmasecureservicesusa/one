@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -30,14 +30,21 @@ type NIC struct {
 // NICKeys is here to help the user to keep track of XML tags defined in NIC
 type NICKeys string
 
-// Some keys are specific to VM some others to VRouter
-// For VM values: https://docs.opennebula.io/5.8/operation/references/template.html#network-section
+// Some keys are specific to VM some others to VRouter.
+// References:
+// https://docs.opennebula.io/6.8/management_and_operations/references/template.html#network-section
+// https://docs.opennebula.io/6.8/management_and_operations/references/vnet_template.html#contextualization-attributes
+// https://docs.opennebula.io/6.8/management_and_operations/network_management/vrouter.html#customization
 const (
 	NICVec            string  = "NIC"
 	NICID             NICKeys = "NIC_ID"
 	Bridge            NICKeys = "BRIDGE"
 	Filter            NICKeys = "FILTER"
 	IP                NICKeys = "IP"
+	IP6               NICKeys = "IP6"
+	IP6_ULA           NICKeys = "IP6_ULA"
+	IP6_LINK          NICKeys = "IP6_LINK"
+	IP6_GLOBAL        NICKeys = "IP6_GLOBAL"
 	MAC               NICKeys = "MAC"
 	Network           NICKeys = "NETWORK"
 	NetworkMask       NICKeys = "NETWORK_MASK"
@@ -60,15 +67,31 @@ const (
 	SchedRequirements NICKeys = "SCHED_REQUIREMENTS"
 	SchedRank         NICKeys = "SCHED_RANK"
 	Name              NICKeys = "NAME"
-	Parent            NICKeys = "PARENT"
 	External          NICKeys = "EXTERNAL"
 	ExternalIP        NICKeys = "EXTERNAL_IP"
+	Method            NICKeys = "METHOD"
+	Gateway           NICKeys = "GATEWAY"
+	DNS               NICKeys = "DNS"
+	FloatingIP        NICKeys = "FLOATING_IP"
+	FloatingOnly      NICKeys = "FLOATING_ONLY"
+	AliasIDs          NICKeys = "ALIAS_IDS"
+	//NICAlias stuff
+	NICAliasVec      string  = "NIC_ALIAS"
+	NICAliasID       NICKeys = "ALIAS_ID"
+	NICAliasParent   NICKeys = "PARENT"
+	NICAliasParentID NICKeys = "PARENT_ID"
 )
 
 // NewNIC returns a structure disk entity to build
 func NewNIC() *NIC {
 	return &NIC{
 		dyn.Vector{XMLName: xml.Name{Local: NICVec}},
+	}
+}
+
+func NewNICAlias() *NIC {
+	return &NIC{
+		dyn.Vector{XMLName: xml.Name{Local: NICAliasVec}},
 	}
 }
 

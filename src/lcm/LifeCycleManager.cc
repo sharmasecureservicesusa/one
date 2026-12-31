@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -23,7 +23,7 @@
 
 int LifeCycleManager::start()
 {
-    NebulaLog::log("LCM",Log::INFO,"Starting Life-cycle Manager...");
+    NebulaLog::log("LCM", Log::INFO, "Starting Life-cycle Manager...");
 
     Listener::start();
 
@@ -45,8 +45,11 @@ void LifeCycleManager::init_managers()
     vmpool = nd.get_vmpool();
     hpool  = nd.get_hpool();
     ipool  = nd.get_ipool();
+    dspool = nd.get_dspool();
     sgpool = nd.get_secgrouppool();
     clpool = nd.get_clpool();
+    vnpool = nd.get_vnpool();
+    bjpool = nd.get_bjpool();
 }
 
 /* -------------------------------------------------------------------------- */

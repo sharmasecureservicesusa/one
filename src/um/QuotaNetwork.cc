@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -23,33 +23,28 @@ using namespace std;
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-const char * QuotaNetwork::NET_METRICS[] = {"LEASES"};
-
-const int QuotaNetwork::NUM_NET_METRICS  = 1;
+const std::vector<std::string> QuotaNetwork::NET_METRICS = {"LEASES"};
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
 bool QuotaNetwork::check(PoolObjectSQL::ObjectType otype, Template * tmpl,
-        Quotas& default_quotas, string& error)
+                         Quotas& default_quotas, string& error)
 {
     bool uses_lease;
 
     map<string, float> net_request;
 
-    net_request.insert(make_pair("LEASES",1));
+    net_request.insert(make_pair("LEASES", 1));
 
     VirtualMachineNics *nics = new VirtualMachineNics(tmpl);
     VirtualMachineNics::NicIterator nic;
 
     for (nic = nics->begin() ; nic != nics->end() ; ++nic)
     {
-        std::string net_mode = (*nic)->vector_value("NETWORK_MODE");
-        one_util::toupper(net_mode);
-
         std::string net_id   = (*nic)->vector_value("NETWORK_ID");
 
-        if ( net_mode == "AUTO" && net_id.empty() )
+        if ( (*nic)->is_auto() && net_id.empty() )
         {
             continue;
         }
@@ -59,6 +54,10 @@ bool QuotaNetwork::check(PoolObjectSQL::ObjectType otype, Template * tmpl,
         if ( otype == PoolObjectSQL::VROUTER )
         {
             (*nic)->vector_value("FLOATING_IP", uses_lease);
+        }
+        else
+        {
+            uses_lease = !(*nic)->is_floating_only();
         }
 
         if ( !net_id.empty() && uses_lease )
@@ -87,7 +86,7 @@ void QuotaNetwork::del(PoolObjectSQL::ObjectType otype, Template * tmpl)
 
     map<string, float> net_request;
 
-    net_request.insert(make_pair("LEASES",1));
+    net_request.insert(make_pair("LEASES", 1));
 
     VirtualMachineNics *nics = new VirtualMachineNics(tmpl);
     VirtualMachineNics::NicIterator nic;
@@ -101,6 +100,10 @@ void QuotaNetwork::del(PoolObjectSQL::ObjectType otype, Template * tmpl)
         if ( otype == PoolObjectSQL::VROUTER )
         {
             (*nic)->vector_value("FLOATING_IP", uses_lease);
+        }
+        else
+        {
+            uses_lease = !(*nic)->is_floating_only();
         }
 
         if (uses_lease)

@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -28,14 +28,9 @@ else
     VAR_LOCATION      = ONE_LOCATION + '/var'
 end
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 $LOAD_PATH << RUBY_LIB_LOCATION + '/cli'
@@ -44,6 +39,9 @@ require 'command_parser'
 require 'one_helper/onemarketapp_helper'
 require 'one_helper/onemarket_helper'
 require 'one_helper/onedatastore_helper'
+require 'opennebula/template_pool'
+require 'opennebula/virtual_machine_pool'
+require 'opennebula/flow'
 
 CommandParser::CmdParser.new(ARGV) do
     usage '`onemarket` <command> [<args>] [<options>]'
@@ -77,13 +75,6 @@ CommandParser::CmdParser.new(ARGV) do
         :name => 'all',
         :large => '--all',
         :description => 'lock all actions'
-    }
-
-    TAG = {
-        :name => 'tag',
-        :large => '--tag tag',
-        :format => String,
-        :description => 'DockerHub image tag (default latest)'
     }
 
     YES = {
@@ -132,7 +123,6 @@ CommandParser::CmdParser.new(ARGV) do
     EXPORT_OPTIONS = [OneDatastoreHelper::DATASTORE,
                       OneDatastoreHelper::FILE_DATASTORE,
                       OneMarketPlaceAppHelper::VMNAME,
-                      TAG,
                       NO,
                       TEMPLATE]
     IMPORT_OPTIONS = [YES, NO, MARKET, OneMarketPlaceAppHelper::VMNAME]
@@ -167,6 +157,8 @@ CommandParser::CmdParser.new(ARGV) do
 
     create_desc = <<-EOT.unindent
         Creates a new marketplace app in the given marketplace
+
+        #{OpenNebulaHelper::TEMPLATE_INPUT}
     EOT
 
     command :create, create_desc, [:file, nil],
@@ -178,10 +170,12 @@ CommandParser::CmdParser.new(ARGV) do
             exit(-1)
         end
 
-        if args[0] &&
-           OneMarketPlaceAppHelper.create_template_options_used?(options)
-            STDERR.puts 'You can not use both template file and template'\
-                        ' creation options.'
+        conflicting_opts = []
+        if (args[0] || !(stdin = OpenNebulaHelper.read_stdin).empty?) &&
+           OneMarketPlaceAppHelper.create_template_options_used?(options, conflicting_opts)
+
+            STDERR.puts 'You cannot pass template on STDIN and use template creation options, ' <<
+            "conflicting options: #{conflicting_opts.join(', ')}."
             next -1
         end
 
@@ -189,6 +183,8 @@ CommandParser::CmdParser.new(ARGV) do
             begin
                 if args[0]
                     template = File.read(args[0])
+                elsif !stdin.empty?
+                    template = stdin
                 else
                     res = OneMarketPlaceAppHelper
                           .create_datastore_template(options)
@@ -273,18 +269,15 @@ CommandParser::CmdParser.new(ARGV) do
     EOT
 
     command :export, export_desc, :appid, :name, :options => EXPORT_OPTIONS do
-        helper.perform_action(args[0], options, 'exported') do |obj|
-            tag ="tag=#{options[:tag]}" if options[:tag]
-
+        helper.perform_action(args[0], options, 'exporting') do |obj|
             obj.extend(MarketPlaceAppExt)
 
             rc = obj.export(
                 :dsid => options[:datastore],
                 :name => args[1],
                 :vmtemplate_name => options[:vmname],
-                :url_args => tag,
-                :notemplate => options[:no] == 'no',
-                :template => options[:template]
+                :notemplate      => options[:no] == 'no',
+                :template        => options[:template]
             )
 
             if OpenNebula.is_error?(rc)
@@ -298,25 +291,13 @@ CommandParser::CmdParser.new(ARGV) do
                 puts key.to_s.upcase
                 value.each do |id|
                     if OpenNebula.is_error?(id)
-                        puts id.to_str
+                        STDERR.puts id.to_str
                         exit(-1)
                     else
                         puts "    ID: #{id}"
                     end
                 end
             end
-        end
-    end
-
-    download_desc = <<-EOT.unindent
-        Downloads a MarketApp to a file
-    EOT
-
-    command :download, download_desc, :appid, :path,
-            :options => [OpenNebulaHelper::FORCE] do
-        helper.perform_action(args[0], options, 'downloaded') do
-            download_args = [:marketplaceapp, args[0], args[1], options[:force]]
-            OpenNebulaHelper.download_resource_sunstone(*download_args)
         end
     end
 
@@ -377,7 +358,7 @@ CommandParser::CmdParser.new(ARGV) do
 
     command :chmod, chmod_desc, [:range, :appid_list], :octet do
         helper.perform_actions(args[0], options, 'Permissions changed') do |app|
-            app.chmod_octet(args[1])
+            app.chmod_octet(OpenNebulaHelper.to_octet(args[1]))
         end
     end
 
@@ -392,7 +373,7 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     list_desc = <<-EOT.unindent
-        Lists marketplace apps
+        Lists marketplace apps. #{OneMarketPlaceAppHelper.list_layout_help}
     EOT
 
     command :list, list_desc, [:filterflag, nil], :options => list_options do
@@ -429,8 +410,8 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     lock_desc = <<-EOT.unindent
-        Locks a VM with differents levels for lock any actions with this VM,
-        show and monitoring never will be locked.
+        Locks a marketplace app to prevent certain actions defined by different levels.
+        The show action will never be locked.
         Valid states are: All.
         Levels:
         [Use]: locks Admin, Manage and Use actions.
@@ -438,11 +419,11 @@ CommandParser::CmdParser.new(ARGV) do
         [Admin]: locks only Admin actions.
     EOT
 
-    command :lock, lock_desc, :appid,
+    command :lock, lock_desc, [:range, :appid_list],
             :options => [USE, MANAGE, ADMIN, ALL] do
-        helper.perform_action(args[0],
-                              options,
-                              'MarketPlaceApp locked') do |app|
+        helper.perform_actions(args[0],
+                               options,
+                               'MarketPlaceApp locked') do |app|
             if !options[:use].nil?
                 level = 1
             elsif !options[:manage].nil?
@@ -459,14 +440,14 @@ CommandParser::CmdParser.new(ARGV) do
     end
 
     unlock_desc = <<-EOT.unindent
-        Unlocks a VM for unlock any actions with this VM.
+        Unlocks a marketplace app.
         Valid states are: All.
     EOT
 
-    command :unlock, unlock_desc, :appid do
-        helper.perform_action(args[0],
-                              options,
-                              'MarketPlaceApp unlocked') do |app|
+    command :unlock, unlock_desc, [:range, :appid_list] do
+        helper.perform_actions(args[0],
+                               options,
+                               'MarketPlaceApp unlocked') do |app|
             app.unlock
         end
     end

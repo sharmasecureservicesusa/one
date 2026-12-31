@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -16,7 +16,6 @@
 
 #include "SSLUtil.h"
 
-#include <openssl/bio.h>
 #include <openssl/evp.h>
 #include <openssl/rsa.h>
 #include <openssl/pem.h>
@@ -29,33 +28,37 @@ namespace ssl_util
 
     void base64_decode(const std::string& in, std::string& out)
     {
-        BIO * bio_64  = BIO_new(BIO_f_base64());
+        const int max_size = 3 * in.length()/4 + 1;
+        auto output        = new unsigned char[max_size];
 
-        BIO * bio_mem_in  = BIO_new(BIO_s_mem());
-        BIO * bio_mem_out = BIO_new(BIO_s_mem());
+        int size = EVP_DecodeBlock(output, reinterpret_cast<const unsigned char *>(in.c_str()), in.length());
 
-        bio_64 = BIO_push(bio_64, bio_mem_in);
-
-        BIO_set_flags(bio_64, BIO_FLAGS_BASE64_NO_NL);
-
-        BIO_write(bio_mem_in, in.c_str(), in.length());
-
-        char inbuf[512];
-        int  inlen;
-
-        while ((inlen = BIO_read(bio_64, inbuf, 512)) > 0)
+        if (size <= 0)
         {
-            BIO_write(bio_mem_out, inbuf, inlen);
+            out.clear();
+            delete[] output;
+
+            return;
         }
 
-        char * decoded_c;
+        /* Subtract padding bytes from |size|. Any more than 2 is malformed. */
+        size_t inlen = in.length();
+        int i = 0;
+        while (in[--inlen] == '=')
+        {
+            --size;
+            if (++i > 2)
+            {
+                out.clear();
+                delete[] output;
 
-        long int size = BIO_get_mem_data(bio_mem_out, &decoded_c);
+                return;
+            }
+        }
 
-        out.assign(decoded_c, size);
+        out.assign(reinterpret_cast<char*>(output), size);
 
-        BIO_free_all(bio_64);
-        BIO_free_all(bio_mem_out);
+        delete[] output;
     }
 
     /* -------------------------------------------------------------------------- */
@@ -63,27 +66,21 @@ namespace ssl_util
 
     int base64_encode(const std::string& in, std::string &out)
     {
-        BIO * bio_64  = BIO_new(BIO_f_base64());
-        BIO * bio_mem = BIO_new(BIO_s_mem());
+        const int max_size = 4*((in.length()+2)/3) + 1;
+        auto output        = new char[max_size];
 
-        BIO_push(bio_64, bio_mem);
+        const int size = EVP_EncodeBlock(reinterpret_cast<unsigned char *>(output),
+                                         reinterpret_cast<const unsigned char *>(in.c_str()), in.length());
 
-        BIO_set_flags(bio_64, BIO_FLAGS_BASE64_NO_NL);
-
-        BIO_write(bio_64, in.c_str(), in.length());
-
-        if (BIO_flush(bio_64) != 1)
+        if (size <= 0)
         {
+            out.clear();
             return -1;
         }
 
-        char * encoded_c;
+        out.assign(output, size);
 
-        long int size = BIO_get_mem_data(bio_mem, &encoded_c);
-
-        out.assign(encoded_c, size);
-
-        BIO_free_all(bio_64);
+        delete[] output;
 
         return 0;
     }
@@ -94,7 +91,7 @@ namespace ssl_util
     /**
      *  Buffer length for zlib inflate/deflate
      */
-    #define ZBUFFER 16384
+#define ZBUFFER 16384
 
     int zlib_decompress(const std::string& in, std::string& out)
     {
@@ -257,9 +254,12 @@ namespace ssl_util
 
     int rsa_public_encrypt(const std::string& in, std::string& out)
     {
-        static RSA * rsa = nullptr;
+        static EVP_PKEY_CTX *ctx = nullptr;
+        static std::mutex m;
 
-        if ( rsa == nullptr) //initialize RSA structure
+        std::lock_guard lock(m);
+
+        if ( ctx == nullptr) //initialize RSA structure
         {
             FILE * fp = fopen(pubk_path.c_str(), "r");
 
@@ -268,30 +268,54 @@ namespace ssl_util
                 return -1;
             }
 
-            rsa = PEM_read_RSAPublicKey(fp, &rsa, nullptr, nullptr);
+            EVP_PKEY* pub_key = PEM_read_PUBKEY(fp, nullptr, nullptr, nullptr);
 
-            if ( rsa == nullptr )
+            fclose(fp);
+
+            if ( pub_key == nullptr )
             {
                 return -1;
             }
 
-            fclose(fp);
+            if (EVP_PKEY_base_id(pub_key) != EVP_PKEY_RSA)
+            {
+                EVP_PKEY_free(pub_key);
+                return -1;
+            }
+
+            ctx = EVP_PKEY_CTX_new(pub_key, nullptr);
+            if (!ctx)
+                return -1;
+
+            if (EVP_PKEY_encrypt_init(ctx) < 1 ||
+                EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PADDING) < 1)
+            {
+                EVP_PKEY_CTX_free(ctx);
+                EVP_PKEY_free(pub_key);
+                ctx = nullptr;
+                return -1;
+            }
+
         }
 
-        char * out_c = (char *) malloc(sizeof(char) * RSA_size(rsa));
+        size_t out_len;
+        if (EVP_PKEY_encrypt(ctx, nullptr, &out_len, (const unsigned char *)in.c_str(), in.size()) <= 0)
+            return -1;
 
-        int rc = RSA_public_encrypt(in.length(), (const unsigned char *) in.c_str(),
-                (unsigned char *) out_c, rsa, RSA_PKCS1_PADDING);
+        // OpenSSL documentation states that if EVP_PKEY_encrypt is called with out as nullptr,
+        // it will write maximum size of the output buffer to out_len.
+        // If it's not nullptr it will write the actual size of buffer, so we call resize here twice.
+        std::string result;
+        result.resize(out_len);
 
-        if ( rc != -1 )
-        {
-            out.assign(out_c, rc);
-            rc = 0;
-        }
+        if (EVP_PKEY_encrypt(ctx, (unsigned char*) result.data(), &out_len, (const unsigned char *)in.c_str(), in.size()) <= 0)
+            return -1;
 
-        free(out_c);
+        result.resize(out_len);
 
-        return rc;
+        out = std::move(result);
+
+        return 0;
     }
 
     /* -------------------------------------------------------------------------- */
@@ -299,9 +323,12 @@ namespace ssl_util
 
     int rsa_private_decrypt(const std::string& in, std::string& out)
     {
-        static RSA * rsa = nullptr;
+        static EVP_PKEY_CTX* ctx  = nullptr;
+        static std::mutex m;
 
-        if ( rsa == nullptr) //initialize RSA structure
+        std::lock_guard lock(m);
+
+        if ( ctx == nullptr) //initialize RSA structure
         {
             FILE * fp = fopen(prik_path.c_str(), "r");
 
@@ -310,49 +337,66 @@ namespace ssl_util
                 return -1;
             }
 
-            rsa = PEM_read_RSAPrivateKey(fp, &rsa, nullptr, nullptr);
-
-            if ( rsa == nullptr )
-            {
-                return -1;
-            }
+            EVP_PKEY* priv_key = PEM_read_PrivateKey(fp, nullptr, nullptr, nullptr);
 
             fclose(fp);
-        }
 
-        std::string result;
-
-        int key_size = RSA_size(rsa);
-        int in_size  = in.length();
-        char * out_c = (char *) malloc(sizeof(char) * RSA_size(rsa));
-
-        const char * in_c = in.c_str();
-
-        for (int index = 0; index < in_size; index += key_size)
-        {
-            int block_size = key_size;
-
-            if ( index + key_size > in_size )
+            if ( priv_key == nullptr )
             {
-                block_size = in_size - index;
+                return -1;
             }
 
-            int rc = RSA_private_decrypt(block_size, (const unsigned char *)
-                    in_c + index, (unsigned char *) out_c, rsa, RSA_PKCS1_PADDING);
-
-            if ( rc != -1 )
+            if (EVP_PKEY_base_id(priv_key) != EVP_PKEY_RSA)
             {
-                result.append(out_c, rc);
-                rc = 0;
+                EVP_PKEY_free(priv_key);
+                return -1;
             }
-            else
+
+            ctx = EVP_PKEY_CTX_new(priv_key, nullptr);
+            if (!ctx)
+                return -1;
+
+            if (EVP_PKEY_decrypt_init(ctx) < 1 ||
+                EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PADDING) < 1)
             {
-                free(out_c);
+                EVP_PKEY_CTX_free(ctx);
+                EVP_PKEY_free(priv_key);
+                ctx = nullptr;
                 return -1;
             }
         }
 
-        free(out_c);
+        const auto in_size = in.size();
+
+        std::size_t key_size = 0;
+
+        if (EVP_PKEY_decrypt(ctx, nullptr, &key_size, (unsigned char*)in.data(), in.size()) < 1)
+        {
+            return -1;
+        }
+
+        std::vector<unsigned char> out_c(key_size, 0);
+        std::string result;
+
+        std::size_t index = 0;
+
+        while (index < in_size)
+        {
+            auto step = (in_size - index) < key_size ? in_size - index : key_size;
+
+            const unsigned char* in_p = (unsigned char*)in.data() + index;
+
+            std::size_t out_size = key_size;
+
+            if (EVP_PKEY_decrypt(ctx, out_c.data(), &out_size, in_p, step) < 1)
+            {
+                return -1;
+            }
+
+            result.append((char*)out_c.data(), out_size);
+
+            index +=step;
+        }
 
         out = std::move(result);
 
@@ -363,7 +407,7 @@ namespace ssl_util
     /* -------------------------------------------------------------------------- */
 
     extern "C" void sslmutex_lock_callback(int mode, int type, char *file,
-        int line)
+                                           int line)
     {
         const auto& pm = SSLMutex::ssl_mutex->vmutex[type];
 
@@ -421,7 +465,7 @@ namespace ssl_util
         CRYPTO_set_id_callback((unsigned long (*)()) sslmutex_id_callback);
 
         CRYPTO_set_locking_callback(
-            (void (*)(int, int, const char*, int))sslmutex_lock_callback);
+                (void (*)(int, int, const char*, int))sslmutex_lock_callback);
     }
 
     /* -------------------------------------------------------------------------- */

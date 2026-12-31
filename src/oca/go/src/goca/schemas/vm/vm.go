@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -30,38 +30,46 @@ type Pool struct {
 	VMs     []VM     `xml:"VM"`
 }
 
+// PoolMonitoring contains the monitoring records of the VMs
+type PoolMonitoring struct {
+	XMLName xml.Name       `xml:"MONITORING_DATA"`
+	VMs     []dyn.Template `xml:"MONITORING"`
+}
+
 // VM represents an OpenNebula Virtual Machine
 type VM struct {
-	XMLName         xml.Name            `xml:"VM"`
-	ID              int                 `xml:"ID,omitempty"`
-	UID             int                 `xml:"UID,omitempty"`
-	GID             int                 `xml:"GID,omitempty"`
-	UName           string              `xml:"UNAME,omitempty"`
-	GName           string              `xml:"GNAME,omitempty"`
-	Name            string              `xml:"NAME,omitempty"`
-	Permissions     *shared.Permissions `xml:"PERMISSIONS,omitempty"`
-	LastPoll        int                 `xml:"LAST_POLL,omitempty"`
-	StateRaw        int                 `xml:"STATE,omitempty"`
-	LCMStateRaw     int                 `xml:"LCM_STATE,omitempty"`
-	PrevStateRaw    int                 `xml:"PREV_STATE,omitempty"`
-	PrevLCMStateRaw int                 `xml:"PREV_LCM_STATE,omitempty"`
-	ReschedValue    int                 `xml:"RESCHED,omitempty"`
-	STime           int                 `xml:"STIME,omitempty"`
-	ETime           int                 `xml:"ETIME,omitempty"`
-	DeployID        string              `xml:"DEPLOY_ID,omitempty"`
-	MonitoringInfos Monitoring          `xml:"MONITORING,omitempty"`
-	Template        Template            `xml:"TEMPLATE,omitempty"`
-	UserTemplate    UserTemplate        `xml:"USER_TEMPLATE,omitempty"`
-	HistoryRecords  []HistoryRecord     `xml:"HISTORY_RECORDS>HISTORY,omitempty"`
-	Snapshots       shared.DiskSnapshot `xml:"SNAPSHOTS,omitempty"`
+	XMLName         xml.Name              `xml:"VM"`
+	ID              int                   `xml:"ID,omitempty"`
+	UID             int                   `xml:"UID,omitempty"`
+	GID             int                   `xml:"GID,omitempty"`
+	UName           string                `xml:"UNAME,omitempty"`
+	GName           string                `xml:"GNAME,omitempty"`
+	Name            string                `xml:"NAME,omitempty"`
+	Permissions     *shared.Permissions   `xml:"PERMISSIONS,omitempty"`
+	LastPoll        int                   `xml:"LAST_POLL,omitempty"`
+	StateRaw        int                   `xml:"STATE,omitempty"`
+	LCMStateRaw     int                   `xml:"LCM_STATE,omitempty"`
+	PrevStateRaw    int                   `xml:"PREV_STATE,omitempty"`
+	PrevLCMStateRaw int                   `xml:"PREV_LCM_STATE,omitempty"`
+	ReschedValue    int                   `xml:"RESCHED,omitempty"`
+	STime           int                   `xml:"STIME,omitempty"`
+	ETime           int                   `xml:"ETIME,omitempty"`
+	DeployID        string                `xml:"DEPLOY_ID,omitempty"`
+	MonitoringInfos dyn.Template          `xml:"MONITORING,omitempty"`
+	Template        Template              `xml:"TEMPLATE,omitempty"`
+	UserTemplate    UserTemplate          `xml:"USER_TEMPLATE,omitempty"`
+	HistoryRecords  []HistoryRecord       `xml:"HISTORY_RECORDS>HISTORY,omitempty"`
+	Snapshots       []shared.DiskSnapshot `xml:"SNAPSHOTS,omitempty"`
+	Backups         Backups               `xml:"BACKUPS,omitempty"`
 
 	// Not filled with NewUserPool call
 	LockInfos *shared.Lock `xml:"LOCK"`
 }
 
-// Monitoring is a dynamic VM part containing metrics
+// Monitoring contains the monitoring records of a VM
 type Monitoring struct {
-	dyn.Template
+	XMLName xml.Name       `xml:"MONITORING_DATA"`
+	Records []dyn.Template `xml:"MONITORING"`
 }
 
 // History records
@@ -86,4 +94,10 @@ type HistoryRecord struct {
 	UID       int    `xml:"UID"`
 	GID       int    `xml:"GID"`
 	RequestID string `xml:"REQUEST_ID"`
+}
+
+// Backups
+type Backups struct {
+	BackupConfig    dyn.Template    `xml:"BACKUP_CONFIG"`
+	IDs             []int           `xml:"BACKUP_IDS>ID"`
 }

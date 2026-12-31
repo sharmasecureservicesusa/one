@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -28,6 +28,7 @@
 #include <sstream>
 #include <openssl/evp.h>
 #include <iomanip>
+#include <regex>
 
 using namespace std;
 
@@ -41,39 +42,41 @@ Image::Image(int             _uid,
              const string&   _gname,
              int             _umask,
              unique_ptr<ImageTemplate> _image_template):
-        PoolObjectSQL(-1,IMAGE,"",_uid,_gid,_uname,_gname,one_db::image_table),
-        type(OS),
-        disk_type(FILE),
-        regtime(time(0)),
-        source(""),
-        path(""),
-        format(""),
-        fs(""),
-        size_mb(0),
-        state(INIT),
-        prev_state(INIT),
-        running_vms(0),
-        cloning_ops(0),
-        cloning_id(-1),
-        ds_id(-1),
-        ds_name(""),
-        vm_collection("VMS"),
-        img_clone_collection("CLONES"),
-        app_clone_collection("APP_CLONES"),
-        snapshots(-1, Snapshots::DENY),
-        target_snapshot(-1)
+    PoolObjectSQL(-1, IMAGE, "", _uid, _gid, _uname, _gname, one_db::image_table),
+    type(OS),
+    disk_type(FILE),
+    regtime(time(0)),
+    modtime(time(0)),
+    source(""),
+    path(""),
+    format(""),
+    fs(""),
+    size_mb(0),
+    state(INIT),
+    prev_state(INIT),
+    running_vms(0),
+    cloning_ops(0),
+    cloning_id(-1),
+    ds_id(-1),
+    ds_name(""),
+    vm_collection("VMS"),
+    img_clone_collection("CLONES"),
+    app_clone_collection("APP_CLONES"),
+    snapshots(-1, Snapshots::DENY),
+    _backup_disk_ids("BACKUP_DISK_IDS"),
+    target_snapshot(-1)
+{
+    if (_image_template)
     {
-        if (_image_template)
-        {
-            obj_template = move(_image_template);
-        }
-        else
-        {
-            obj_template = make_unique<ImageTemplate>();
-        }
-
-        set_umask(_umask);
+        obj_template = move(_image_template);
     }
+    else
+    {
+        obj_template = make_unique<ImageTemplate>();
+    }
+
+    set_umask(_umask);
+}
 
 /* ************************************************************************ */
 /* Image :: Database Access Functions                                       */
@@ -90,7 +93,6 @@ int Image::insert(SqlDB *db, string& error_str)
     string tm_mad;
 
     istringstream iss;
-    ostringstream oss;
 
     // ---------------------------------------------------------------------
     // Check default image attributes
@@ -122,36 +124,40 @@ int Image::insert(SqlDB *db, string& error_str)
     {
         case OS:
         case DATABLOCK:
-        case CDROM:
-            one_util::toupper(persistent_attr);
-            persistent_img = (persistent_attr == "YES");
+            persistent_img = one_util::icasecmp(persistent_attr, "YES");
 
             get_template_attribute("DEV_PREFIX", dev_prefix);
 
             if (dev_prefix.empty())
             {
-                if (type == CDROM)
-                {
-                    dev_prefix = ImagePool::default_cdrom_dev_prefix();
-                }
-                else
-                {
-                    dev_prefix = ImagePool::default_dev_prefix();
-                }
+                dev_prefix = ImagePool::default_dev_prefix();
 
-                SingleAttribute * dev_att =
-                        new SingleAttribute("DEV_PREFIX", dev_prefix);
-
-                obj_template->set(dev_att);
+                obj_template->set(new SingleAttribute("DEV_PREFIX", dev_prefix));
             }
-        break;
+            break;
 
+        case CDROM: // dev_prefix set based on VM chipset and use custom SAVE,CLONE
         case KERNEL: // Files are always non-persistent with no dev_prefix
         case RAMDISK:
         case CONTEXT:
             persistent_img = false;
             erase_template_attribute("DEV_PREFIX", dev_prefix);
-        break;
+            break;
+
+        case BACKUP:
+            persistent_img = true;
+            erase_template_attribute("DEV_PREFIX", dev_prefix);
+            break;
+
+        case FILESYSTEM:
+            persistent_img = one_util::icasecmp(persistent_attr, "YES");
+            erase_template_attribute("DEV_PREFIX", dev_prefix);
+            break;
+    }
+
+    if (validate_checksums(error_str) != 0)
+    {
+        goto error_common;
     }
 
     // ------------ SIZE --------------------
@@ -181,23 +187,37 @@ int Image::insert(SqlDB *db, string& error_str)
     }
     else if (get_cloning_id() == -1) // !is_saving() && !is_cloning
     {
-        if ( source.empty() && path.empty() && type != DATABLOCK && type != OS)
+        if (!source.empty())
         {
-            goto error_no_path;
+            if (!path.empty())
+            {
+                error_str = "PATH and SOURCE cannot be both set.";
+                goto error_common;
+            }
+            else if (format.empty())
+            {
+                error_str = "SOURCE needs FORMAT to be set.";
+                goto error_common;
+            }
         }
-        else if ( !source.empty() && !path.empty() )
+        else if (type == Image::BACKUP)
         {
-            goto error_path_and_source;
+            error_str = "SOURCE cannot be empty for BACKUP images";
+            goto error_common;
         }
-
-        /* MKFS image, FORMAT is mandatory, precedence:
-         *   1. TM_MAD_CONF/DRIVER in oned.conf
-         *   2. DRIVER in DS Template
-         *   3. IMAGE template
-         *   4. "raw" Default
-         */
-        if ( path.empty() && (type == Image::DATABLOCK || type == Image::OS))
+        else if (!path.empty())
         {
+            // It's filled by the driver (cp) based on type of file.
+            format = "";
+        }
+        else if (type == Image::DATABLOCK || type == Image::OS)
+        {
+            /* MKFS image, FORMAT is mandatory, precedence:
+             *   1. TM_MAD_CONF/DRIVER in oned.conf
+             *   2. DRIVER in DS Template
+             *   3. IMAGE template
+             *   4. "raw" Default
+             */
             DatastorePool * ds_pool = Nebula::instance().get_dspool();
 
             string ds_driver = ds_pool->get_ds_driver(ds_id);
@@ -215,14 +235,40 @@ int Image::insert(SqlDB *db, string& error_str)
             }
             // else format in the IMAGE template
         }
-        else
+        else if (type == Image::FILESYSTEM)
         {
-            // It's filled by the driver depending on the type of file.
-            format = "";
+            // FILESYSTEM image must use dir format
+            format = "dir";
+        }
+        else //CDROM, KERNEL, RAMDISK, CONTEXT
+        {
+            error_str = "No PATH nor SOURCE in template.";
+            goto error_common;
         }
     }
 
-    state = LOCKED; //LOCKED till the ImageManager copies it to the Repository
+    // -------------------------------------------------------------------------
+    // State is LOCKED till the ImageManager copies it to the Repository.
+    // Backup Images set to READY as it is already in the repo
+    // -------------------------------------------------------------------------
+    state = LOCKED;
+
+    if (type == Image::BACKUP)
+    {
+        int vm_id;
+
+        if  ( erase_template_attribute("VM_ID", vm_id) == 0 )
+        {
+            error_str = "No associated VM ID for BACKUP image.";
+            goto error_common;
+        }
+
+        state = READY;
+
+        inc_running(vm_id);
+    }
+
+    encrypt();
 
     //--------------------------------------------------------------------------
     // Insert the Image
@@ -231,14 +277,6 @@ int Image::insert(SqlDB *db, string& error_str)
     rc = insert_replace(db, false, error_str);
 
     return rc;
-
-error_no_path:
-    error_str = "No PATH nor SOURCE in template.";
-    goto error_common;
-
-error_path_and_source:
-    error_str = "Template malformed, PATH and SOURCE are mutually exclusive.";
-    goto error_common;
 
 error_common:
     NebulaLog::log("IMG", Log::ERROR, error_str);
@@ -252,6 +290,47 @@ int Image::update(SqlDB *db)
 {
     string error_str;
     return insert_replace(db, true, error_str);
+}
+
+/* ------------------------------------------------------------------------ */
+/* ------------------------------------------------------------------------ */
+
+int Image::validate_checksums(string& error)
+{
+    static const regex md5("[0-9a-fA-F]{32}");
+    static const regex sha1("[0-9a-fA-F]{40}");
+
+    for (const string name : {"MD5", "SHA1"})
+    {
+        string checksum;
+
+        erase_template_attribute(name, checksum);
+
+        if (checksum.empty())
+        {
+            continue;
+        }
+
+        const auto& pattern = name == "MD5" ? md5 : sha1;
+
+        if (!regex_match(checksum, pattern))
+        {
+            error = "Invalid checksum string.";
+            return -1;
+        }
+
+        replace_template_attribute(name, checksum);
+    }
+
+    return 0;
+}
+
+/* ------------------------------------------------------------------------ */
+/* ------------------------------------------------------------------------ */
+
+int Image::post_update_template(string& error, Template *_old_tmpl)
+{
+    return validate_checksums(error);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -359,47 +438,53 @@ int Image::bootstrap(SqlDB * db)
 
 string& Image::to_xml(string& xml) const
 {
-    string        template_xml;
-    string        perms_xml;
+    string vm_collection_xml;
+    string clone_collection_xml;
+    string app_clone_collection_xml;
+    string snapshots_xml;
+    string lock_str;
+    string template_xml;
+    string perms_xml;
+    string increments_xml;
+    string backup_disk_ids;
+
     ostringstream oss;
-    string        vm_collection_xml;
-    string        clone_collection_xml;
-    string        app_clone_collection_xml;
-    string        snapshots_xml;
-    string        lock_str;
 
     oss <<
         "<IMAGE>" <<
-            "<ID>"             << oid             << "</ID>"          <<
-            "<UID>"            << uid             << "</UID>"         <<
-            "<GID>"            << gid             << "</GID>"         <<
-            "<UNAME>"          << uname           << "</UNAME>"       <<
-            "<GNAME>"          << gname           << "</GNAME>"       <<
-            "<NAME>"           << name            << "</NAME>"        <<
-            lock_db_to_xml(lock_str)                                  <<
-            perms_to_xml(perms_xml)                                   <<
-            "<TYPE>"           << type            << "</TYPE>"        <<
-            "<DISK_TYPE>"      << disk_type       << "</DISK_TYPE>"   <<
-            "<PERSISTENT>"     << persistent_img  << "</PERSISTENT>"  <<
-            "<REGTIME>"        << regtime         << "</REGTIME>"     <<
-            "<SOURCE>"         << one_util::escape_xml(source) << "</SOURCE>" <<
-            "<PATH>"           << one_util::escape_xml(path)   << "</PATH>"   <<
-            "<FORMAT>"         << one_util::escape_xml(format) << "</FORMAT>" <<
-            "<FS>"             << one_util::escape_xml(fs)     << "</FS>"     <<
-            "<SIZE>"           << size_mb         << "</SIZE>"        <<
-            "<STATE>"          << state           << "</STATE>"       <<
-            "<PREV_STATE>"     << prev_state      << "</PREV_STATE>"  <<
-            "<RUNNING_VMS>"    << running_vms     << "</RUNNING_VMS>" <<
-            "<CLONING_OPS>"    << cloning_ops     << "</CLONING_OPS>" <<
-            "<CLONING_ID>"     << cloning_id      << "</CLONING_ID>"  <<
-            "<TARGET_SNAPSHOT>"<< target_snapshot << "</TARGET_SNAPSHOT>"<<
-            "<DATASTORE_ID>"   << ds_id           << "</DATASTORE_ID>"<<
-            "<DATASTORE>"      << ds_name         << "</DATASTORE>"   <<
-            vm_collection.to_xml(vm_collection_xml)                   <<
-            img_clone_collection.to_xml(clone_collection_xml)         <<
-            app_clone_collection.to_xml(app_clone_collection_xml)     <<
-            obj_template->to_xml(template_xml)                        <<
-            snapshots.to_xml(snapshots_xml)                           <<
+        "<ID>"             << oid             << "</ID>"          <<
+        "<UID>"            << uid             << "</UID>"         <<
+        "<GID>"            << gid             << "</GID>"         <<
+        "<UNAME>"          << uname           << "</UNAME>"       <<
+        "<GNAME>"          << gname           << "</GNAME>"       <<
+        "<NAME>"           << name            << "</NAME>"        <<
+        lock_db_to_xml(lock_str)                                  <<
+        perms_to_xml(perms_xml)                                   <<
+        "<TYPE>"           << type            << "</TYPE>"        <<
+        "<DISK_TYPE>"      << disk_type       << "</DISK_TYPE>"   <<
+        "<PERSISTENT>"     << persistent_img  << "</PERSISTENT>"  <<
+        "<REGTIME>"        << regtime         << "</REGTIME>"     <<
+        "<MODTIME>"        << modtime         << "</MODTIME>"     <<
+        "<SOURCE>"         << one_util::escape_xml(source) << "</SOURCE>" <<
+        "<PATH>"           << one_util::escape_xml(path)   << "</PATH>"   <<
+        "<FORMAT>"         << one_util::escape_xml(format) << "</FORMAT>" <<
+        "<FS>"             << one_util::escape_xml(fs)     << "</FS>"     <<
+        "<SIZE>"           << size_mb         << "</SIZE>"        <<
+        "<STATE>"          << state           << "</STATE>"       <<
+        "<PREV_STATE>"     << prev_state      << "</PREV_STATE>"  <<
+        "<RUNNING_VMS>"    << running_vms     << "</RUNNING_VMS>" <<
+        "<CLONING_OPS>"    << cloning_ops     << "</CLONING_OPS>" <<
+        "<CLONING_ID>"     << cloning_id      << "</CLONING_ID>"  <<
+        "<TARGET_SNAPSHOT>"<< target_snapshot << "</TARGET_SNAPSHOT>"<<
+        "<DATASTORE_ID>"   << ds_id           << "</DATASTORE_ID>"<<
+        "<DATASTORE>"      << ds_name         << "</DATASTORE>"   <<
+        vm_collection.to_xml(vm_collection_xml)                   <<
+        img_clone_collection.to_xml(clone_collection_xml)         <<
+        app_clone_collection.to_xml(app_clone_collection_xml)     <<
+        obj_template->to_xml(template_xml)                        <<
+        snapshots.to_xml(snapshots_xml)                           <<
+        _increments.to_xml(increments_xml)                        <<
+        _backup_disk_ids.to_xml(backup_disk_ids)                  <<
         "</IMAGE>";
 
     xml = oss.str();
@@ -435,8 +520,9 @@ int Image::from_xml(const string& xml)
 
     rc += xpath(int_type,        "/IMAGE/TYPE",      0);
     rc += xpath(int_disk_type,   "/IMAGE/DISK_TYPE", 0);
-    rc += xpath(persistent_img,  "/IMAGE/PERSISTENT",0);
+    rc += xpath(persistent_img,  "/IMAGE/PERSISTENT", 0);
     rc += xpath<time_t>(regtime, "/IMAGE/REGTIME",   0);
+    rc += xpath<time_t>(modtime, "/IMAGE/MODTIME",   0);
     rc += xpath(format,          "/IMAGE/FORMAT",   "");
 
     rc += xpath<long long>(size_mb, "/IMAGE/SIZE", 0);
@@ -444,8 +530,8 @@ int Image::from_xml(const string& xml)
     rc += xpath(source,     "/IMAGE/SOURCE",     "not_found");
     rc += xpath(int_state,  "/IMAGE/STATE",      0);
     rc += xpath(int_pstate, "/IMAGE/PREV_STATE", 0);
-    rc += xpath(running_vms,"/IMAGE/RUNNING_VMS",-1);
-    rc += xpath(cloning_ops,"/IMAGE/CLONING_OPS",-1);
+    rc += xpath(running_vms, "/IMAGE/RUNNING_VMS", -1);
+    rc += xpath(cloning_ops, "/IMAGE/CLONING_OPS", -1);
     rc += xpath(cloning_id, "/IMAGE/CLONING_ID", -1);
 
     rc += xpath(target_snapshot, "/IMAGE/TARGET_SNAPSHOT", -1);
@@ -458,7 +544,7 @@ int Image::from_xml(const string& xml)
     rc += perms_from_xml();
 
     //Optional image attributes
-    xpath(path,"/IMAGE/PATH", "");
+    xpath(path, "/IMAGE/PATH", "");
     xpath(fs, "/IMAGE/FS", "");
 
     type      = static_cast<ImageType>(int_type);
@@ -478,17 +564,25 @@ int Image::from_xml(const string& xml)
 
     ObjectXML::free_nodes(content);
 
-    content.clear();
-
     rc += vm_collection.from_xml(this, "/IMAGE/");
     rc += img_clone_collection.from_xml(this, "/IMAGE/");
     rc += app_clone_collection.from_xml(this, "/IMAGE/");
+    _backup_disk_ids.from_xml(this, "/IMAGE/");     // For backward compatibility this attribute is not mandatory
 
     ObjectXML::get_nodes("/IMAGE/SNAPSHOTS", content);
 
     if (!content.empty())
     {
         rc += snapshots.from_xml_node(content[0]);
+
+        ObjectXML::free_nodes(content);
+    }
+
+    ObjectXML::get_nodes("/IMAGE/BACKUP_INCREMENTS", content);
+
+    if (!content.empty())
+    {
+        rc += _increments.from_xml_node(content[0]);
 
         ObjectXML::free_nodes(content);
         content.clear();
@@ -511,7 +605,6 @@ void Image::disk_attribute(VirtualMachineDisk *    disk,
                            const vector<string>&   inherit_attrs)
 {
     string target;
-    string driver;
     string disk_attr_type;
     string inherit_val;
 
@@ -526,7 +619,6 @@ void Image::disk_attribute(VirtualMachineDisk *    disk,
     string template_target;
     string template_driver;
     string template_ptype;
-    string template_size;
 
     get_template_attribute("TARGET", template_target);
     get_template_attribute("DRIVER", template_driver);
@@ -534,23 +626,17 @@ void Image::disk_attribute(VirtualMachineDisk *    disk,
 
     one_util::toupper(template_ptype);
 
-    //---------------------------------------------------------------------------
+    //--------------------------------------------------------------------------
     //                       DEV_PREFIX ATTRIBUTE
-    //---------------------------------------------------------------------------
-    if ( dev_prefix.empty() ) //DEV_PEFIX not in DISK, check for it in IMAGE
+    // Note: CD's dev_prefix is set on target assigment based on VM chipset
+    //--------------------------------------------------------------------------
+    if ( dev_prefix.empty() && !(type == CDROM || type == FILESYSTEM) )
     {
         get_template_attribute("DEV_PREFIX", dev_prefix);
 
-        if (dev_prefix.empty())//Removed from image template, get it again
+        if (dev_prefix.empty())//Removed from image template, get default.
         {
-            if ( type == CDROM )
-            {
-                dev_prefix = ImagePool::default_cdrom_dev_prefix();
-            }
-            else
-            {
-                dev_prefix = ImagePool::default_dev_prefix();
-            }
+            dev_prefix = ImagePool::default_dev_prefix();
         }
 
         disk->replace("DEV_PREFIX", dev_prefix);
@@ -569,7 +655,7 @@ void Image::disk_attribute(VirtualMachineDisk *    disk,
         disk->replace("SIZE", size_mb);
     }
 
-    snap_size = snapshots.get_total_size();
+    snap_size = snapshots.total_size();
     disk->replace("DISK_SNAPSHOT_TOTAL_SIZE", snap_size);
 
     // Force FORMAT and DRIVER from image
@@ -617,7 +703,7 @@ void Image::disk_attribute(VirtualMachineDisk *    disk,
             disk->replace("CLONE", "NO");
             disk->replace("SAVE", "YES");
 
-            if (template_ptype == "SHAREABLE" && format == "raw")
+            if (template_ptype == "SHAREABLE" && (format == "raw" || format == "dir"))
             {
                 disk->replace("SHAREABLE", "YES");
             }
@@ -631,7 +717,7 @@ void Image::disk_attribute(VirtualMachineDisk *    disk,
 
     //Image is being copied/cloned
     if ( state == Image::LOCKED_USED || state == Image::LOCKED_USED_PERS
-            || state == Image::LOCKED )
+         || state == Image::LOCKED )
     {
         disk->replace("CLONING", "YES");
     }
@@ -647,6 +733,7 @@ void Image::disk_attribute(VirtualMachineDisk *    disk,
     {
         case OS:
         case DATABLOCK:
+        case FILESYSTEM:
             disk_attr_type = disk_type_to_str(disk_type);
             break;
 
@@ -689,6 +776,46 @@ void Image::disk_attribute(VirtualMachineDisk *    disk,
         disk->replace("TARGET", template_target);
     }
 
+    //--------------------------------------------------------------------------
+    //   MOUNT_POINT & MOUNT_TAG attributes
+    //--------------------------------------------------------------------------
+    if (disk->is_filesystem())
+    {
+        ostringstream oss;
+
+        string _mount_s = disk->vector_value("MOUNT_POINT");
+
+        if (_mount_s.empty())
+        {
+            get_template_attribute("MOUNT_POINT", _mount_s);
+
+            if (_mount_s.empty())
+            {
+                oss << "/mnt/one-fs-" << oid;
+                _mount_s = oss.str();
+            }
+
+            disk->replace("MOUNT_POINT", _mount_s);
+        }
+
+        _mount_s = disk->vector_value("MOUNT_TAG");
+
+        if (_mount_s.empty())
+        {
+            get_template_attribute("MOUNT_TAG", _mount_s);
+
+            if (_mount_s.empty())
+            {
+                oss.str("");
+                oss << "one-tag-" << oid;
+
+                _mount_s = oss.str();
+            }
+
+            disk->replace("MOUNT_TAG", _mount_s);
+        }
+    }
+
     for (const auto& inherit : inherit_attrs)
     {
         if (auto va = PoolObjectSQL::get_template_attribute(inherit))
@@ -698,7 +825,7 @@ void Image::disk_attribute(VirtualMachineDisk *    disk,
 
             for (const auto& val : values)
             {
-                string current_val = disk->vector_value(val.first);
+                const string& current_val = disk->vector_value(val.first);
 
                 if (current_val.empty() && !val.second.empty())
                 {
@@ -709,7 +836,7 @@ void Image::disk_attribute(VirtualMachineDisk *    disk,
         else
         {
             // Simple attribute, inherit value
-            string current_val = disk->vector_value(inherit);
+            const string& current_val = disk->vector_value(inherit);
             PoolObjectSQL::get_template_attribute(inherit, inherit_val);
 
             if (current_val.empty() && !inherit_val.empty())
@@ -759,6 +886,14 @@ int Image::set_type(string& _type, string& error)
     {
         type = CONTEXT;
     }
+    else if ( _type == "BACKUP" )
+    {
+        type = BACKUP;
+    }
+    else if ( _type == "FILESYSTEM" )
+    {
+        type = FILESYSTEM;
+    }
     else
     {
         error = "Unknown type " + type;
@@ -781,7 +916,6 @@ std::unique_ptr<ImageTemplate> Image::clone_template(const string& new_name) con
     tmpl->replace("PATH",   source);
     tmpl->replace("FORMAT", format);
     tmpl->replace("SIZE",   size_mb);
-    tmpl->erase("VCENTER_IMPORTED");
 
     if ( is_persistent() )
     {
@@ -832,6 +966,14 @@ Image::ImageType Image::str_to_type(string& str_type)
     else if ( str_type == "CONTEXT" )
     {
         it = CONTEXT;
+    }
+    else if ( str_type == "BACKUP" )
+    {
+        it = BACKUP;
+    }
+    else if ( str_type == "FILESYSTEM" )
+    {
+        it = FILESYSTEM;
     }
 
     return it;
@@ -943,6 +1085,10 @@ Image::DiskType Image::str_to_disk_type(string& s_disk_type)
     {
         type = Image::ISCSI;
     }
+    else if (s_disk_type == "FILESYSTEM")
+    {
+        type = Image::FILE_SYSTEM;
+    }
 
     return type;
 }
@@ -962,15 +1108,6 @@ void Image::set_state(ImageState _state)
             lcm->trigger_disk_lock_failure(vm_id);
         }
     }
-    else if (state == LOCKED)
-    {
-        lock_db(-1,-1, PoolObjectSQL::LockStates::ST_USE);
-    }
-
-    if (_state != LOCKED )
-    {
-        unlock_db(-1,-1);
-    }
 
     state = _state;
 }
@@ -984,9 +1121,9 @@ void Image::set_state_unlock()
 
     bool vms_notify = false;
 
-    switch (state) {
+    switch (state)
+    {
         case LOCKED:
-            unlock_db(-1,-1);
             set_state(READY);
             break;
 
@@ -1039,7 +1176,7 @@ void Image::set_state_unlock()
 /* -------------------------------------------------------------------------- */
 
 bool Image::test_set_persistent(Template * image_template, int uid, int gid,
-        bool is_allocate)
+                                bool is_allocate)
 {
     Nebula&  nd = Nebula::instance();
 
@@ -1070,9 +1207,9 @@ bool Image::test_set_persistent(Template * image_template, int uid, int gid,
         {
             persistent = tmpl_persis;
         }
-        else if (one_util::toupper(per_oned) == "YES")
+        else
         {
-            persistent = true;
+            persistent = one_util::icasecmp(per_oned, "YES");
         }
     }
     else
@@ -1080,7 +1217,7 @@ bool Image::test_set_persistent(Template * image_template, int uid, int gid,
         persistent = tmpl_persis;
     }
 
-    // Honor template persistent value for ne.image.allocate
+    // Honor template persistent value for one.image.allocate
     if (is_allocate && has_persistent)
     {
         persistent = tmpl_persis;
@@ -1101,3 +1238,38 @@ bool Image::test_set_persistent(Template * image_template, int uid, int gid,
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
+
+void Image::revert_snapshot(int snap_id, Template& ds_quotas)
+{
+    snapshots.active_snapshot(snap_id, true);
+
+    auto snap_size = snapshots.snapshot_size(snap_id);
+    long long delta_size = 0;
+
+    if (snap_size != get_size())
+    {
+        delta_size = get_size() - snap_size;
+
+        ds_quotas.add("DATASTORE", get_ds_id());
+        ds_quotas.add("SIZE", delta_size);
+        ds_quotas.add("IMAGES", 0);
+
+        set_size(snap_size);
+    }
+
+    if (snapshots.orphans_mode() == Snapshots::LINEAR)
+    {
+        auto youngers = snapshots.get_younger_snapshots(snap_id);
+
+        for (auto i : youngers)
+        {
+            delta_size += snapshots.snapshot_size(i);
+
+            snapshots.delete_snapshot(i);
+
+            ds_quotas.replace("DATASTORE", get_ds_id());
+            ds_quotas.replace("SIZE", delta_size);
+            ds_quotas.replace("IMAGES", 0);
+        }
+    }
+}

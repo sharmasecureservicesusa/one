@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -49,14 +49,9 @@ end
 
 FENCE_HOST = File.dirname(__FILE__) + '/fence_host.sh'
 
-if File.directory?(GEMS_LOCATION)
-    real_gems_path = File.realpath(GEMS_LOCATION)
-    if !defined?(Gem) || Gem.path != [real_gems_path]
-        $LOAD_PATH.reject! {|l| l =~ /vendor_ruby/ }
-        require 'rubygems'
-        Gem.use_paths(real_gems_path)
-    end
-end
+# %%RUBYGEMS_SETUP_BEGIN%%
+require 'load_opennebula_paths'
+# %%RUBYGEMS_SETUP_END%%
 
 $LOAD_PATH << RUBY_LIB_LOCATION
 
@@ -111,7 +106,7 @@ end
 
 mode    = nil    # **must** be set to something other than nil using the options
 force   = false  # By default, don't recreate/delete suspended and poweroff VMs
-repeat  = 2      # By default, wait for 2 monitorization cycles
+repeat  = 2      # By default, wait for 2 monitorization cycles
 fencing = true
 
 opts = GetoptLong.new(
@@ -209,6 +204,13 @@ end
 
 # Do fencing
 if fencing
+    unless File.exist?(FENCE_HOST)
+        log_error "Fencing is enabled but #{FENCE_HOST} does not exist. " \
+                  "Copy #{FENCE_HOST}.example to #{FENCE_HOST} and adapt it " \
+                  "to your infrastructure, or disable fencing (--no-fencing)."
+        exit_error
+    end
+
     host64 = Base64::strict_encode64(host.to_xml)
 
     log "Fencing enabled"
@@ -235,6 +237,13 @@ rc  = vms.info_all
 
 if OpenNebula.is_error?(rc)
     exit_error "Could not get vm pool"
+end
+
+ds_pool = OpenNebula::DatastorePool.new(client)
+rc = ds_pool.info_all
+
+if OpenNebula.is_error?(rc)
+    exit_error "Could not get datastore pool"
 end
 
 # STATE=3: ACTIVE (LCM unknown)
@@ -272,6 +281,21 @@ if vm_ids_array
             log "delete #{vm_id}"
             vm.delete
         when :migrate
+            begin
+                vm_ds_id  = vm.retrieve_elements('/VM/HISTORY_RECORDS/HISTORY[last()]/DS_ID')[0]
+
+                ds_xpath  = "/DATASTORE_POOL/DATASTORE[ID=\"#{vm_ds_id}\"]/TEMPLATE/SHARED"
+                is_shared = ds_pool.retrieve_elements(ds_xpath)[0]
+
+                if is_shared.upcase == "NO"
+                    log "Skipping VM #{vm_id} deployed on non-shared datastore"
+                    next
+                end
+            rescue
+                log_error "Could not get Datastore ID or SHARED attribute for VM #{vm_id}"
+                next
+            end
+
             log "resched #{vm_id}"
             vm.resched
         else

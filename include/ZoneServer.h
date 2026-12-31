@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -26,9 +26,7 @@ class ZoneServer : public ExtendedAttribute
 {
 public:
 
-    ZoneServer(VectorAttribute *va, int id):ExtendedAttribute(va, id){};
-
-    virtual ~ZoneServer(){};
+    ZoneServer(VectorAttribute *va, int id):ExtendedAttribute(va, id) {};
 
     /**
      *  Initialized server metadata:
@@ -45,9 +43,9 @@ public:
             return -1;
         }
 
-        if ( vector_value("ENDPOINT").empty() )
+        if ( vector_value("ENDPOINT").empty() && vector_value("ENDPOINT_GRPC").empty() )
         {
-            error = "Missing ENDPOINT in SERVER";
+            error = "Missing ENDPOINT or ENDPOINT_GRPC in SERVER";
             return -1;
         }
 
@@ -81,7 +79,9 @@ public:
      *  attributes
      *    @param tmpl template with SERVER
      */
-    ZoneServers(Template * tmpl):ExtendedAttributeSet(false), next_id(-1)
+    ZoneServers(Template * tmpl)
+        : ExtendedAttributeSet(false)
+        , next_id(-1)
     {
         std::vector<VectorAttribute *> vas;
 
@@ -109,9 +109,10 @@ public:
     /**
      *  Creates an empty zone server set
      */
-    ZoneServers():ExtendedAttributeSet(false){};
-
-    virtual ~ZoneServers(){};
+    ZoneServers()
+        : ExtendedAttributeSet(false)
+        , next_id(-1)
+    {}
 
     /* ---------------------------------------------------------------------- */
     /* Iterators                                                              */
@@ -119,10 +120,8 @@ public:
     class ZoneIterator : public AttributeIterator
     {
     public:
-        ZoneIterator():AttributeIterator(){};
-        ZoneIterator(const AttributeIterator& dit):AttributeIterator(dit){};
-        virtual ~ZoneIterator(){};
-
+        ZoneIterator():AttributeIterator() {};
+        ZoneIterator(const AttributeIterator& dit):AttributeIterator(dit) {};
         ZoneServer * operator*() const
         {
             return static_cast<ZoneServer *>(map_it->second);
@@ -192,7 +191,7 @@ public:
     }
 
 protected:
-    ExtendedAttribute * attribute_factory(VectorAttribute * va, int id) const
+    ExtendedAttribute * attribute_factory(VectorAttribute * va, int id) const override
     {
         return new ZoneServer(va, id);
     };

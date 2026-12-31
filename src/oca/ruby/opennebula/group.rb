@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -29,6 +29,7 @@ module OpenNebula
             :update         => "group.update",
             :delete         => "group.delete",
             :quota          => "group.quota",
+            :vlan           => "group.vlan",
             :add_admin      => "group.addadmin",
             :del_admin      => "group.deladmin",
         }
@@ -37,11 +38,12 @@ module OpenNebula
         SELF = -1
 
         # Default resource ACL's for group users (create)
-        GROUP_DEFAULT_ACLS = "VM+IMAGE+TEMPLATE+DOCUMENT+SECGROUP+VROUTER+VMGROUP"
+        GROUP_DEFAULT_ACLS = "VM+IMAGE+TEMPLATE+DOCUMENT+SECGROUP+VROUTER+VMGROUP+BACKUPJOB"
 
         # The default view for group and group admins, must be defined in
         # sunstone_views.yaml
         GROUP_ADMIN_SUNSTONE_VIEWS = "groupadmin"
+        GROUP_SUNSTONE_VIEWS       = "cloud"
 
         # Creates a Group description with just its identifier
         # this method should be used to create plain Group objects.
@@ -144,10 +146,14 @@ module OpenNebula
             # Add Sunstone views for the group
             if group_hash[:views]
                 sunstone_attrs << "VIEWS=\"#{group_hash[:views].join(",")}\""
+            else
+                sunstone_attrs << "VIEWS=\"#{GROUP_SUNSTONE_VIEWS}\""
             end
 
             if group_hash[:default_view]
                 sunstone_attrs << "DEFAULT_VIEW=\"#{group_hash[:default_view]}\""
+            else
+                sunstone_attrs << "DEFAULT_VIEW=\"#{GROUP_SUNSTONE_VIEWS}\""
             end
 
             # And the admin views
@@ -168,7 +174,7 @@ module OpenNebula
             if sunstone_attrs.length > 0
                 do_update = true
 
-                update_str = "SUNSTONE=[#{sunstone_attrs.join(",\n")}]\n"
+                update_str = "FIREEDGE=[#{sunstone_attrs.join(",\n")}]\n"
             end
 
             opennebula_attrs = []
@@ -243,6 +249,20 @@ module OpenNebula
             return rc
         end
 
+        # Sets the group VLAN rules
+        # @param vlan [String] a template (XML or txt) with the new VLAN rules
+        #
+        # @return [nil, OpenNebula::Error] nil in case of success, Error
+        #   otherwise
+        def set_vlan_rules(vlan)
+            return Error.new('ID not defined') if !@pe_id
+
+            rc = @client.call(GROUP_METHODS[:vlan],@pe_id, vlan)
+            rc = nil if !OpenNebula.is_error?(rc)
+
+            return rc
+        end
+
         # Adds a User to the Group administrators set
         # @param user_id [Integer] User ID
         #
@@ -307,6 +327,8 @@ module OpenNebula
         # Creates an acl array of acl strings. Returns true or error and
         # a qrray with the new acl ids
         def create_group_acls(acls)
+            require 'opennebula/acl'
+
             acls_ids = Array.new
 
             acls.each{|rule|
@@ -358,6 +380,7 @@ module OpenNebula
             udriver = gdef[:group_admin][:auth_driver]
 
             if !uadmin.nil? && !upasswd.nil?
+                require 'opennebula/user'
 
                 group_admin = OpenNebula::User.new(OpenNebula::User.build_xml,
                                                    @client)

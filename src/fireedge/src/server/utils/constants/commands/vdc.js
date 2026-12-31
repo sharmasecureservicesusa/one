@@ -1,39 +1,40 @@
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
-/*                                                                            */
-/* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
-/* not use this file except in compliance with the License. You may obtain    */
-/* a copy of the License at                                                   */
-/*                                                                            */
-/* http://www.apache.org/licenses/LICENSE-2.0                                 */
-/*                                                                            */
-/* Unless required by applicable law or agreed to in writing, software        */
-/* distributed under the License is distributed on an "AS IS" BASIS,          */
-/* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.   */
-/* See the License for the specific language governing permissions and        */
-/* limitations under the License.                                             */
-/* -------------------------------------------------------------------------- */
+/* ------------------------------------------------------------------------- *
+ * Copyright 2002-2026, OpenNebula Project, OpenNebula Systems               *
+ *                                                                           *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may   *
+ * not use this file except in compliance with the License. You may obtain   *
+ * a copy of the License at                                                  *
+ *                                                                           *
+ * http://www.apache.org/licenses/LICENSE-2.0                                *
+ *                                                                           *
+ * Unless required by applicable law or agreed to in writing, software       *
+ * distributed under the License is distributed on an "AS IS" BASIS,         *
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  *
+ * See the License for the specific language governing permissions and       *
+ * limitations under the License.                                            *
+ * ------------------------------------------------------------------------- */
 
 const {
   from: { resource, postBody, query },
-  httpMethod: { GET, POST, PUT, DELETE }
-} = require('../defaults');
+  httpMethod: { GET, POST, PUT, DELETE },
+} = require('../defaults')
 
-const VDC_ALLOCATE = 'vdc.allocate';
-const VDC_DELETE = 'vdc.delete';
-const VDC_UPDATE = 'vdc.update';
-const VDC_RENAME = 'vdc.rename';
-const VDC_ADDGROUP = 'vdc.addgroup';
-const VDC_DELGROUP = 'vdc.delgroup';
-const VDC_ADDCLUSTER = 'vdc.addcluster';
-const VDC_DELCLUSTER = 'vdc.delcluster';
-const VDC_ADDHOST = 'vdc.addhost';
-const VDC_DELHOST = 'vdc.delhost';
-const VDC_ADDDATASTORE = 'vdc.adddatastore';
-const VDC_DELDATASTORE = 'vdc.deldatastore';
-const VDC_ADDVNET = 'vdc.addvnet';
-const VDC_DELVNET = 'vdc.delvnet';
-const VDC_INFO = 'vdc.info';
-const VDC_POOL_INFO = 'vdcpool.info';
+const VDC_ALLOCATE = 'vdc.allocate'
+const VDC_DELETE = 'vdc.delete'
+const VDC_UPDATE = 'vdc.update'
+const VDC_RENAME = 'vdc.rename'
+const VDC_ADDGROUP = 'vdc.addgroup'
+const VDC_DELGROUP = 'vdc.delgroup'
+const VDC_ADDCLUSTER = 'vdc.addcluster'
+const VDC_DELCLUSTER = 'vdc.delcluster'
+const VDC_ADDHOST = 'vdc.addhost'
+const VDC_DELHOST = 'vdc.delhost'
+const VDC_ADDDATASTORE = 'vdc.adddatastore'
+const VDC_DELDATASTORE = 'vdc.deldatastore'
+const VDC_ADDVNET = 'vdc.addvnet'
+const VDC_DELVNET = 'vdc.delvnet'
+const VDC_INFO = 'vdc.info'
+const VDC_POOL_INFO = 'vdcpool.info'
 
 const Actions = {
   VDC_ALLOCATE,
@@ -51,8 +52,8 @@ const Actions = {
   VDC_ADDVNET,
   VDC_DELVNET,
   VDC_INFO,
-  VDC_POOL_INFO
-};
+  VDC_POOL_INFO,
+}
 
 module.exports = {
   Actions,
@@ -63,13 +64,9 @@ module.exports = {
       params: {
         template: {
           from: postBody,
-          default: ''
+          default: '',
         },
-        cluster: {
-          from: postBody,
-          default: -1
-        }
-      }
+      },
     },
     [VDC_DELETE]: {
       // inspected
@@ -77,9 +74,9 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
-        }
-      }
+          default: -1,
+        },
+      },
     },
     [VDC_UPDATE]: {
       // inspected
@@ -87,17 +84,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         template: {
           from: postBody,
-          default: ''
+          default: '',
         },
         replace: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VDC_RENAME]: {
       // inspected
@@ -105,13 +102,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         name: {
           from: postBody,
-          default: ''
-        }
-      }
+          default: '',
+        },
+      },
     },
     [VDC_INFO]: {
       // inspected
@@ -119,18 +116,18 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: -1
+          default: -1,
         },
         decrypt: {
           from: query,
-          default: false
-        }
-      }
+          default: false,
+        },
+      },
     },
     [VDC_POOL_INFO]: {
       // inspected
       httpMethod: GET,
-      params: {}
+      params: {},
     },
     [VDC_ADDGROUP]: {
       // inspected
@@ -138,13 +135,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         group: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VDC_DELGROUP]: {
       // inspected
@@ -152,13 +149,13 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         group: {
           from: query,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VDC_ADDCLUSTER]: {
       // inspected
@@ -166,17 +163,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         zone: {
           from: postBody,
-          default: 0
+          default: 0,
         },
         cluster: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VDC_DELCLUSTER]: {
       // inspected
@@ -184,17 +181,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         zone: {
           from: query,
-          default: 0
+          default: 0,
         },
         cluster: {
           from: query,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VDC_ADDHOST]: {
       // inspected
@@ -202,17 +199,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         zone: {
           from: postBody,
-          default: 0
+          default: 0,
         },
         host: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VDC_DELHOST]: {
       // inspected
@@ -220,17 +217,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         zone: {
           from: postBody,
-          default: 0
+          default: 0,
         },
         host: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VDC_ADDDATASTORE]: {
       // inspected
@@ -238,17 +235,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         zone: {
           from: postBody,
-          default: 0
+          default: 0,
         },
         datastore: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VDC_DELDATASTORE]: {
       // inspected
@@ -256,17 +253,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         zone: {
           from: postBody,
-          default: 0
+          default: 0,
         },
         datastore: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VDC_ADDVNET]: {
       // inspected
@@ -274,17 +271,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         zone: {
           from: postBody,
-          default: 0
+          default: 0,
         },
         vnet: {
           from: postBody,
-          default: 0
-        }
-      }
+          default: 0,
+        },
+      },
     },
     [VDC_DELVNET]: {
       // inspected
@@ -292,17 +289,17 @@ module.exports = {
       params: {
         id: {
           from: resource,
-          default: 0
+          default: -1,
         },
         zone: {
           from: query,
-          default: 0
+          default: 0,
         },
         vnet: {
           from: query,
-          default: 0
-        }
-      }
-    }
-  }
-};
+          default: 0,
+        },
+      },
+    },
+  },
+}

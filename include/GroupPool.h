@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -26,9 +26,7 @@ class GroupPool : public PoolSQL
 public:
 
     GroupPool(SqlDB * db, bool is_federation_slave,
-        std::vector<const SingleAttribute *>& restricted_attrs);
-
-    ~GroupPool() = default;
+              const std::vector<const SingleAttribute *>& restricted_attrs);
 
     /* ---------------------------------------------------------------------- */
     /* Constants for DB management                                            */
@@ -42,7 +40,7 @@ public:
     /**
      *  Identifier for the oneadmin group
      */
-    static const int ONEADMIN_ID;
+    static constexpr int ONEADMIN_ID = 0;
 
     /**
      *  Default name for the users group
@@ -52,7 +50,7 @@ public:
     /**
      *  Identifier for the user group
      */
-    static const int USERS_ID;
+    static constexpr int USERS_ID = 1;
 
     /* ---------------------------------------------------------------------- */
     /* Methods for DB management                                              */
@@ -67,7 +65,7 @@ public:
      *
      *    @return the oid assigned to the object, -1 in case of failure
      */
-    int allocate(std::string              name,
+    int allocate(const std::string&       name,
                  int *                    oid,
                  std::string&             error_str);
 
@@ -120,7 +118,7 @@ public:
      *    @param user pointer to Group
      *    @return 0 on success
      */
-    int update(PoolObjectSQL * objsql);
+    int update(PoolObjectSQL * objsql) override;
 
     /**
      * Update a particular Group's Quotas
@@ -128,6 +126,13 @@ public:
      *    @return 0 on success
      */
     int update_quotas(Group * group);
+
+    /**
+     * Update a particular Group's VLAN rules
+     *    @param group pointer to Group
+     *    @return 0 on success
+     */
+    int update_vlans(Group * group);
 
     /**
      *  Drops the Group from the data base. The object mutex SHOULD be
@@ -139,7 +144,7 @@ public:
      *          -2 object is a system group (ID < 100)
      *          -3 Group's User IDs set is not empty
      */
-    int drop(PoolObjectSQL * objsql, std::string& error_msg);
+    int drop(PoolObjectSQL * objsql, std::string& error_msg) override;
 
     /**
      *  Bootstraps the database table(s) associated to the Group pool
@@ -162,7 +167,7 @@ public:
      *  @return 0 on success
      */
     int dump(std::string& oss, const std::string& where,
-             int sid, int eid, bool desc);
+             int sid, int eid, bool desc) override;
 
 private:
 
@@ -170,9 +175,9 @@ private:
      *  Factory method to produce objects
      *    @return a pointer to the new object
      */
-    PoolObjectSQL * create()
+    PoolObjectSQL * create() override
     {
-        return new Group(-1,"");
+        return new Group(-1, "");
     };
 };
 

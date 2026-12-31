@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -20,8 +20,34 @@ import (
 	"testing"
 
 	srv_tmpl "github.com/OpenNebula/one/src/oca/go/src/goca/schemas/service_template"
+	"github.com/OpenNebula/one/src/oca/go/src/goca/schemas/template"
 	"github.com/OpenNebula/one/src/oca/go/src/goca/schemas/shared"
+	"github.com/OpenNebula/one/src/oca/go/src/goca/schemas/vm"
+	"github.com/OpenNebula/one/src/oca/go/src/goca/schemas/vm/keys"
 )
+
+func createTemplate(t *testing.T) (*template.Template, int) {
+	templateName := GenName("template")
+
+	// Create template
+	tpl := vm.NewTemplate()
+	tpl.Add(keys.Name, templateName)
+	tpl.CPU(1).Memory(64)
+
+	id, err := testCtrl.Templates().Create(tpl.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Get template by ID
+	template, err := testCtrl.Template(id).Info(false, false)
+
+	if err != nil {
+		t.Error(err)
+	}
+
+	return template, id
+}
 
 func createServiceTemplate(t *testing.T) (*srv_tmpl.ServiceTemplate, int) {
 	_, vmtmpl_id := createTemplate(t)
@@ -35,7 +61,8 @@ func createServiceTemplate(t *testing.T) (*srv_tmpl.ServiceTemplate, int) {
 					{
 						Name: "master",
 						Cardinality: 1,
-						VMTemplate: vmtmpl_id,
+						Type: "vm",
+						TemplateID: vmtmpl_id,
 						MinVMs: 1,
 					},
 				},
@@ -115,6 +142,8 @@ func TestServiceTemplate(t *testing.T) {
 				Roles: []srv_tmpl.Role {
 					{
 						Name: "masterRenamed",
+						Type: "vm",
+						TemplateID: tmpl_id,
 					},
 				},
 			},

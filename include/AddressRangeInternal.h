@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -26,9 +26,8 @@ class VectorAttribute;
 class AddressRangeInternal : public AddressRange
 {
 public:
-    AddressRangeInternal(unsigned int _id):AddressRange(_id), next(0){};
-
-    virtual ~AddressRangeInternal(){};
+    AddressRangeInternal(unsigned int _vid, unsigned int _id)
+        : AddressRange(_vid, _id) {};
 
     /* ---------------------------------------------------------------------- */
     /* AddressRange Interface                                                 */
@@ -39,9 +38,10 @@ public:
      *    @param error_msg description if error
      *    @return 0 on success
      */
-    int from_vattr(VectorAttribute * attr, std::string& error_msg)
+    int from_vattr(VectorAttribute * attr, bool reservation,
+                   std::string& error_msg) override
     {
-        return AddressRange::from_attr(attr, error_msg);
+        return AddressRange::from_attr(attr, reservation, error_msg);
     }
 
     /**
@@ -53,7 +53,7 @@ public:
      *    @return 0 if success
      */
     int allocate_addr(unsigned int index, unsigned int rsize,
-                      std::string& error_msg)
+                      std::string& error_msg) override
     {
         return 0;
     }
@@ -67,7 +67,7 @@ public:
      *    @return 0 if success
      */
     int get_addr(unsigned int& index, unsigned int rsize,
-                 std::string& error_msg)
+                 std::string& error_msg) override
     {
         if ( rsize == 1 )
         {
@@ -84,17 +84,12 @@ public:
      *
      *    @return 0 if success
      */
-    int free_addr(unsigned int index, std::string& msg)
+    int free_addr(unsigned int index, std::string& msg) override
     {
         return 0;
     };
 
 private:
-    /**
-     *  Lookup index for the next free address lease
-     */
-    unsigned int next;
-
     /**
      *  Get a free lease
      *    @param index of the free lease, undefined if error
@@ -110,7 +105,7 @@ private:
      *    @param msg with error description if any
      *    @return 0 on success -1 otherwise
      */
-    int get_range_addr(unsigned int& index, unsigned int sz, std::string& msg) const;
+    int get_range_addr(unsigned int& index, unsigned int sz, std::string& msg);
 };
 
 #endif

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -19,6 +19,7 @@
 #include "NebulaLog.h"
 #include "ClusterTemplate.h"
 #include "DatastorePool.h"
+#include "Plan.h"
 
 #include <stdexcept>
 
@@ -41,8 +42,8 @@ const int    ClusterPool::DEFAULT_CLUSTER_ID   = 0;
 
 ClusterPool::ClusterPool(SqlDB * db,
                          const VectorAttribute * _vnc_conf,
-                         vector<const SingleAttribute *>& encrypted_attrs):
-    PoolSQL(db, one_db::cluster_table), vnc_conf(_vnc_conf)
+                         const vector<const SingleAttribute *>& encrypted_attrs):
+    PoolSQL(db, one_db::cluster_table), vnc_conf(*_vnc_conf)
 {
     ostringstream oss;
     string        error_str;
@@ -70,11 +71,11 @@ ClusterPool::ClusterPool(SqlDB * db,
         }
 
         add_to_cluster(PoolObjectSQL::DATASTORE, cluster.get(),
-                DatastorePool::SYSTEM_DS_ID, error_str);
+                       DatastorePool::SYSTEM_DS_ID, error_str);
         add_to_cluster(PoolObjectSQL::DATASTORE, cluster.get(),
-                DatastorePool::DEFAULT_DS_ID, error_str);
+                       DatastorePool::DEFAULT_DS_ID, error_str);
         add_to_cluster(PoolObjectSQL::DATASTORE, cluster.get(),
-                DatastorePool::FILE_DS_ID, error_str);
+                       DatastorePool::FILE_DS_ID, error_str);
 
         // User created clusters will start from ID 100
         set_lastOID(99);
@@ -88,7 +89,7 @@ ClusterPool::ClusterPool(SqlDB * db,
 error_bootstrap:
     oss.str("");
     oss << "Error trying to create default cluster: " << error_str;
-    NebulaLog::log("CLUSTER",Log::ERROR,oss);
+    NebulaLog::log("CLUSTER", Log::ERROR, oss);
 
     throw runtime_error(oss.str());
 }
@@ -96,44 +97,34 @@ error_bootstrap:
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int ClusterPool::allocate(string name, int * oid, string& error_str)
+int ClusterPool::allocate(const string& name, int * oid, string& error_str)
 {
-    Cluster * cluster;
-    string    error;
-
-    ostringstream oss;
-
-    int db_oid;
+    *oid = -1;
 
     // Check name
     if ( !PoolObjectSQL::name_is_valid(name, error_str) )
     {
-        goto error_name;
+        return *oid;
     }
 
     // Check for duplicates
-    db_oid = exist(name);
+    const auto db_oid = exist(name);
 
     if( db_oid != -1 )
     {
-        goto error_duplicated;
+        ostringstream oss;
+
+        oss << "NAME is already taken by CLUSTER " << db_oid << ".";
+        error_str = oss.str();
+
+        return *oid;
     }
 
     // Build a new Cluster object
-    cluster = new Cluster(-1, name, 0, vnc_conf);
+    Cluster cluster {-1, name, 0, vnc_conf};
 
     // Insert the Object in the pool
     *oid = PoolSQL::allocate(cluster, error_str);
-
-    return *oid;
-
-
-error_duplicated:
-    oss << "NAME is already taken by CLUSTER " << db_oid << ".";
-    error_str = oss.str();
-
-error_name:
-    *oid = -1;
 
     return *oid;
 }
@@ -177,7 +168,7 @@ int ClusterPool::drop(PoolObjectSQL * objsql, string& error_msg)
 /* -------------------------------------------------------------------------- */
 
 void ClusterPool::cluster_acl_filter(ostringstream& filter,
-        PoolObjectSQL::ObjectType auth_object, const vector<int>& cids)
+                                     PoolObjectSQL::ObjectType auth_object, const vector<int>& cids)
 {
     if ( cids.empty() )
     {
@@ -274,7 +265,7 @@ int ClusterPool::query_vnet_clusters(int oid, set<int> &cluster_ids)
 /* -------------------------------------------------------------------------- */
 
 int ClusterPool::add_to_cluster(PoolObjectSQL::ObjectType type, Cluster* cluster,
-                                          int resource_id, string& error_msg)
+                                int resource_id, string& error_msg)
 {
     string table, names;
 
@@ -331,7 +322,7 @@ int ClusterPool::add_to_cluster(PoolObjectSQL::ObjectType type, Cluster* cluster
 /* -------------------------------------------------------------------------- */
 
 int ClusterPool::del_from_cluster(PoolObjectSQL::ObjectType type, Cluster* cluster,
-                                          int resource_id, string& error_msg)
+                                  int resource_id, string& error_msg)
 {
     string table;
 
@@ -364,7 +355,7 @@ int ClusterPool::del_from_cluster(PoolObjectSQL::ObjectType type, Cluster* clust
         oss << "DELETE FROM " << table << " WHERE cid = "
             << cluster->get_oid() << " AND oid = " << resource_id;
 
-        int rc = db->exec_wr(oss);
+        rc = db->exec_wr(oss);
 
         if (rc != 0)
         {
@@ -380,7 +371,3 @@ int ClusterPool::del_from_cluster(PoolObjectSQL::ObjectType type, Cluster* clust
 
     return 0;
 }
-
-/* -------------------------------------------------------------------------- */
-/* -------------------------------------------------------------------------- */
-

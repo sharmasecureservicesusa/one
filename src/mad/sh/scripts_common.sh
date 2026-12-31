@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -37,7 +37,6 @@ LVS=${LVS:-lvs}
 LN=${LN:-ln}
 MD5SUM=${MD5SUM:-md5sum}
 MKFS=${MKFS:-mkfs}
-MKISOFS=${MKISOFS:-genisoimage}
 MKSWAP=${MKSWAP:-mkswap}
 QEMU_IMG=${QEMU_IMG:-qemu-img}
 RADOS=${RADOS:-rados}
@@ -45,7 +44,7 @@ RBD=${RBD:-rbd}
 READLINK=${READLINK:-readlink}
 RM=${RM:-rm}
 CP=${CP:-cp}
-SED=${SED:-sed}
+SED=${SED:-sed -r}
 SSH=${SSH:-ssh}
 SSH_FWD=${SSH_FWD:-ssh -o ForwardAgent=yes -o ControlMaster=no -o ControlPath=none}
 SUDO=${SUDO:-sudo -n}
@@ -59,14 +58,20 @@ VGDISPLAY=${VGDISPLAY:-vgdisplay}
 VMKFSTOOLS=${VMKFSTOOLS:-vmkfstools}
 WGET=${WGET:-wget}
 
-if [ "x$(uname -s)" = "xLinux" ]; then
-    SED="$SED -r"
-else
-    SED="/usr/bin/sed -E"
-fi
-
 # Used for log messages
 SCRIPT_NAME=`basename -- $0`
+
+
+# ------------------------------------------------------------------------------
+# Set environment for the drivers (bash-based)
+# ------------------------------------------------------------------------------
+if [ -z "$ONE_LOCATION" ]; then
+    ONE_LOCAL_VAR=/var/lib/one
+else
+    ONE_LOCAL_VAR="$ONE_LOCATION/var"
+fi
+DS_DIR="${DS_DIR:-$ONE_LOCAL_VAR/datastores}"
+
 
 # ------------------------------------------------------------------------------
 # Path manipulation functions
@@ -76,7 +81,7 @@ SCRIPT_NAME=`basename -- $0`
 # /some//path///somewhere/ -> /some/path/somewhere
 function fix_dir_slashes
 {
-    dirname "$1/file" | $SED 's/\/\+/\//g'
+    dirname "$1/file" | $SED 's:/+:/:g'
 }
 
 # ------------------------------------------------------------------------------
@@ -123,12 +128,9 @@ function log_debug
 # This function is used to pass error message to the mad
 function error_message
 {
-    (
-        echo "ERROR MESSAGE --8<------"
-        echo "$1"
-        echo "ERROR MESSAGE ------>8--"
-    ) 1>&2
+    echo "$1" 1>&2
 }
+
 
 # Ensures the code is executed exclusively
 function exclusive
@@ -161,36 +163,46 @@ function exclusive
 }
 
 # Retries if command fails and STDERR matches
+# exit on error
 function retry_if
 {
+    retry_if_no_error "$@" || exit $?
+    exit 0
+}
+
+# Retries if command fails and STDERR matches
+# Keep this function self-contained: SSH drivers send its definition to the host.
+function retry_if_no_error
+(
     MATCH=$1
     TRIES=$2
     SLEEP=$3
     shift 3
 
-    unset TSTD TERR RC
+    [ "$TRIES" -gt 0 ] || return 1
+    RETRY_DIR=$(mktemp -d) || return 1
+    trap 'rm -rf -- "$RETRY_DIR"' EXIT
 
     while [ $TRIES -gt 0 ]; do
         TRIES=$(( TRIES - 1 ))
 
-        eval "$( ("$@" ) \
-                2> >(TERR=$(cat); typeset -p TERR) \
-                 > >(TSTD=$(cat); typeset -p TSTD); RC=$?; typeset -p RC )"
+        RC=0
+        ("$@") > "$RETRY_DIR/stdout" 2> "$RETRY_DIR/stderr" || RC=$?
 
         [ $RC -eq 0 ] && break
 
-        if echo "$TERR" | grep -q "$MATCH"; then
-            sleep $SLEEP;
+        if [ "$TRIES" -gt 0 ] && grep -q -- "$MATCH" "$RETRY_DIR/stderr"; then
+            sleep "$SLEEP"
             continue
         fi
 
         break
     done
 
-    [ -n "$TERR" ] && echo $TERR >&2
-    [ -n "$TSTD" ] && echo $TSTD
+    cat -- "$RETRY_DIR/stderr" >&2 || return 1
+    cat -- "$RETRY_DIR/stdout" || return 1
     return $RC
-}
+)
 
 # Executes a command, if it fails returns error message and exits
 # If a second parameter is present it is used as the error message when
@@ -441,7 +453,12 @@ function mkfs_command {
 
         # Image create is required because of old MKFS version in c7
         echo "$QEMU_IMG create -f raw ${DST} ${SIZE}M"
-        echo "$MKFS -F -t ${FS} ${FS_OPTS} ${DST}"
+
+        if [ $FS == xfs ]; then
+            echo "$MKFS.xfs -f ${FS_OPTS} ${DST}"
+        else
+            echo "$MKFS -F -t ${FS} ${FS_OPTS} ${DST}"
+        fi
 
         if [ "$FORMAT" = "qcow2" ]; then
             echo "$QEMU_IMG convert -f raw -O qcow2 ${DST} ${DST}.qcow2"
@@ -580,25 +597,63 @@ set -e -o pipefail
 if [ ! -d $2 ]; then
     mkdir -p $2
 fi
-
-# create or update .monitor content
-if [ -n "$3" ]; then
-    MONITOR_FN="\$(dirname $2)/.monitor"
-
-    MONITOR=''
-    if [ -f "\\${MONITOR_FN}" ]; then
-        MONITOR="\\$(cat "\\${MONITOR_FN}" 2>/dev/null)"
-    fi
-
-    if [ "x\\${MONITOR}" != "x$3" ]; then
-        echo "$3" > "\\${MONITOR_FN}"
-    fi
-fi
 EOF`
     SSH_EXEC_RC=$?
 
     if [ $SSH_EXEC_RC -ne 0 ]; then
         error_message "Error creating directory $2 at $1: $SSH_EXEC_ERR"
+
+        exit $SSH_EXEC_RC
+    fi
+}
+
+# Enables local monitoring for host $2 and DS $1, by creating the corresponding
+# .monitor file containing the $3 ( the driver name) (e.g ssh)
+function enable_local_monitoring
+{
+    SSH_EXEC_ERR=`$SSH $1 bash -s 2>&1 1>/dev/null <<EOF
+set -e -o pipefail
+
+MONITOR_FN="\$(dirname $2)/.monitor"
+
+# create or update .monitor content
+MONITOR=''
+if [ -f "\\${MONITOR_FN}" ]; then
+    MONITOR="\\$(cat "\\${MONITOR_FN}" 2>/dev/null)"
+fi
+
+if [ "x\\${MONITOR}" != "x$3" ]; then
+    echo "$3" > "\\${MONITOR_FN}"
+fi
+EOF`
+
+    SSH_EXEC_RC=$?
+
+    if [ $SSH_EXEC_RC -ne 0 ]; then
+        error_message "Error creating $2/.monitor at $1: $SSH_EXEC_ERR"
+
+        exit $SSH_EXEC_RC
+    fi
+}
+
+# Disables local monitoring for host $2 and DS $1, by removing the corresponding
+# .monitor file
+function disable_local_monitoring
+{
+    SSH_EXEC_ERR=`$SSH $1 bash -s 2>&1 1>/dev/null <<EOF
+set -e -o pipefail
+
+MONITOR_FN="\$(dirname $2)/.monitor"
+
+# remove .monitor file
+rm -f "\\${MONITOR_FN}"
+
+EOF`
+
+    SSH_EXEC_RC=$?
+
+    if [ $SSH_EXEC_RC -ne 0 ]; then
+        error_message "Error creating $2/.monitor at $1: $SSH_EXEC_ERR"
 
         exit $SSH_EXEC_RC
     fi
@@ -757,8 +812,12 @@ function iqn_get_host {
 # This function builds the XML necessary for attach-disk operations
 # that require declaration of host sources
 #   @param $1 - Space separated list of hosts
+#   @param $2 - Optional transport attribute
 #   @return The XML via STDOUT
 function get_source_xml {
+    SOURCE_HOST=""
+    SOURCE_TRANSPORT="$2"
+
     for host in $1 ; do
         BCK_IFS=$IFS
         IFS=':'
@@ -769,10 +828,14 @@ function get_source_xml {
             HOST_PARTS[k++]="$part"
         done
 
-        SOURCE_HOST="$SOURCE_HOST<host name='${HOST_PARTS[0]}'"
+        SOURCE_HOST="$SOURCE_HOST<host name='$(xml_esc "${HOST_PARTS[0]}")'"
 
         if [ -n "${HOST_PARTS[1]}" ]; then
-            SOURCE_HOST="$SOURCE_HOST port='${HOST_PARTS[1]}'"
+            SOURCE_HOST="$SOURCE_HOST port='$(xml_esc "${HOST_PARTS[1]}")'"
+        fi
+
+        if [ -n "${SOURCE_TRANSPORT}" ]; then
+            SOURCE_HOST="$SOURCE_HOST transport='$(xml_esc "${SOURCE_TRANSPORT}")'"
         fi
 
         SOURCE_HOST="$SOURCE_HOST/>"
@@ -796,6 +859,10 @@ function get_source_xml {
 # The variables set are as follows:
 #
 # * VMID
+# * VCPU
+# * SD_DISK_BUS
+# * MACHINE
+# * VIRTIO_BLK_QUEUES
 # * DRIVER
 # * TYPE
 # * READONLY
@@ -808,7 +875,10 @@ function get_source_xml {
 # * CEPH_HOST
 # * CEPH_SECRET
 # * CEPH_USER
+# * GLUSTER_HOST
+# * GLUSTER_VOLUME
 # * LUKS_SECRET
+# * SHEEPDOG_HOST
 # * ISCSI_HOST
 # * ISCSI_USAGE
 # * ISCSI_USER
@@ -846,8 +916,9 @@ function get_source_xml {
 # * SOURCE_ARGS: ex. protocol='rbd'
 # * SOURCE_HOST
 # * AUTH: auth xml for libvirt
+# * VIRTIO_SCSI_QUEUES
 #
-# This function was originaly in attach_disk action
+# This function was originally in attach_disk action
 
 function get_disk_information {
     FILTER="$1"
@@ -863,6 +934,10 @@ function get_disk_information {
     while IFS= read -r -d '' element; do
         XPATH_ELEMENTS[i++]="$element"
     done < <($CMD       /VMM_DRIVER_ACTION_DATA/VM/ID \
+                        /VMM_DRIVER_ACTION_DATA/VM/TEMPLATE/VCPU \
+                        /VMM_DRIVER_ACTION_DATA/VM/TEMPLATE/OS/SD_DISK_BUS \
+                        /VMM_DRIVER_ACTION_DATA/VM/TEMPLATE/OS/MACHINE \
+                        /VMM_DRIVER_ACTION_DATA/VM/TEMPLATE/FEATURES/VIRTIO_BLK_QUEUES \
                         $DISK_XPATH/DRIVER \
                         $DISK_XPATH/TYPE \
                         $DISK_XPATH/READONLY \
@@ -875,7 +950,10 @@ function get_disk_information {
                         $DISK_XPATH/CEPH_HOST \
                         $DISK_XPATH/CEPH_SECRET \
                         $DISK_XPATH/CEPH_USER \
+                        $DISK_XPATH/GLUSTER_HOST \
+                        $DISK_XPATH/GLUSTER_VOLUME \
                         $DISK_XPATH/LUKS_SECRET \
+                        $DISK_XPATH/SHEEPDOG_HOST \
                         $DISK_XPATH/ISCSI_HOST \
                         $DISK_XPATH/ISCSI_USAGE \
                         $DISK_XPATH/ISCSI_USER \
@@ -906,9 +984,15 @@ function get_disk_information {
                         $DISK_XPATH/WRITE_IOPS_SEC_MAX \
                         $DISK_XPATH/WRITE_IOPS_SEC_MAX_LENGTH \
                         $DISK_XPATH/SIZE_IOPS_SEC \
-                        $DISK_XPATH/IOTHREAD )
+                        $DISK_XPATH/VIRTIO_BLK_QUEUES \
+                        $DISK_XPATH/IOTHREAD \
+                        $DISK_XPATH/SERIAL )
 
     VMID="${XPATH_ELEMENTS[j++]}"
+    VCPU="${XPATH_ELEMENTS[j++]:-1}"
+    SD_DISK_BUS="${XPATH_ELEMENTS[j++]}"
+    MACHINE="${XPATH_ELEMENTS[j++]}"
+    VM_VIRTIO_BLK_QUEUES="${XPATH_ELEMENTS[j++]}"
     DRIVER="${XPATH_ELEMENTS[j++]:-$DEFAULT_TYPE}"
     TYPE="${XPATH_ELEMENTS[j++]}"
     READONLY="${XPATH_ELEMENTS[j++]}"
@@ -921,7 +1005,10 @@ function get_disk_information {
     CEPH_HOST="${XPATH_ELEMENTS[j++]}"
     CEPH_SECRET="${XPATH_ELEMENTS[j++]}"
     CEPH_USER="${XPATH_ELEMENTS[j++]}"
+    GLUSTER_HOST="${XPATH_ELEMENTS[j++]}"
+    GLUSTER_VOLUME="${XPATH_ELEMENTS[j++]}"
     LUKS_SECRET="${XPATH_ELEMENTS[j++]}"
+    SHEEPDOG_HOST="${XPATH_ELEMENTS[j++]}"
     ISCSI_HOST="${XPATH_ELEMENTS[j++]}"
     ISCSI_USAGE="${XPATH_ELEMENTS[j++]}"
     ISCSI_USER="${XPATH_ELEMENTS[j++]}"
@@ -952,7 +1039,9 @@ function get_disk_information {
     WRITE_IOPS_SEC_MAX="${XPATH_ELEMENTS[j++]}"
     WRITE_IOPS_SEC_MAX_LENGTH="${XPATH_ELEMENTS[j++]}"
     SIZE_IOPS_SEC="${XPATH_ELEMENTS[j++]}"
+    VIRTIO_BLK_QUEUES="${XPATH_ELEMENTS[j++]}"
     IOTHREAD="${XPATH_ELEMENTS[j++]}"
+    DISK_SERIAL="${XPATH_ELEMENTS[j++]}"
 
     TYPE=$(echo "$TYPE"|tr A-Z a-z)
     READONLY=$(echo "$READONLY"|tr A-Z a-z)
@@ -967,10 +1056,14 @@ function get_disk_information {
     fi
 
     case "$TYPE" in
-    block)
+    block|block_cdrom)
         TYPE_SOURCE="dev"
         TYPE_XML="block"
-        DEVICE="disk"
+        if [ "$TYPE" = "block_cdrom" ]; then
+            DEVICE="cdrom"
+        else
+            DEVICE="disk"
+        fi
         ;;
     iscsi)
         TYPE_SOURCE="name"
@@ -993,8 +1086,16 @@ function get_disk_information {
         fi
         ;;
     cdrom)
-        TYPE_SOURCE="file"
-        TYPE_XML="file"
+        case "$DISK_TYPE" in
+        BLOCK)
+            TYPE_SOURCE="dev"
+            TYPE_XML="block"
+            ;;
+        *)
+            TYPE_SOURCE="file"
+            TYPE_XML="file"
+            ;;
+        esac
         DEVICE="cdrom"
         ;;
     rbd*)
@@ -1007,10 +1108,16 @@ function get_disk_information {
             DEVICE="disk"
         fi
 
-        if [ "$CLONE" = "YES" ]; then
-            SOURCE="${IMG_SRC}-${VMID}-${DISK_ID}"
-        else
+        if [ -n "$IMG_SRC" ]; then
             SOURCE="${IMG_SRC}"
+        elif [ -n "$POOL_NAME" ]; then
+            SOURCE="${POOL_NAME}/one-sys"
+        else
+            SOURCE="one/one-sys"
+        fi
+
+        if [ "$CLONE" = "YES" ] || [ -z "$IMG_SRC" ]; then
+            SOURCE="${SOURCE}-${VMID}-${DISK_ID}"
         fi
 
         SOURCE_ARGS="protocol='rbd'"
@@ -1021,6 +1128,46 @@ function get_disk_information {
                     <secret type='ceph' uuid='$CEPH_SECRET'/>\
                   </auth>"
         fi
+        ;;
+    sheepdog*)
+        TYPE_SOURCE="name"
+        TYPE_XML="network"
+
+        if [ "$TYPE" = "sheepdog_cdrom" ]; then
+            DEVICE="cdrom"
+        else
+            DEVICE="disk"
+        fi
+
+        SOURCE="${IMG_SRC}"
+
+        if [ "$CLONE" = "YES" ]; then
+            SOURCE="${SOURCE}-${VMID}-${DISK_ID}"
+        fi
+
+        SOURCE_ARGS="protocol='sheepdog'"
+        SOURCE_HOST=$(get_source_xml "$SHEEPDOG_HOST" "tcp")
+        ;;
+    gluster*)
+        TYPE_SOURCE="name"
+        TYPE_XML="network"
+
+        if [ "$TYPE" = "gluster_cdrom" ]; then
+            DEVICE="cdrom"
+        else
+            DEVICE="disk"
+        fi
+
+        SOURCE="${GLUSTER_VOLUME}/"
+
+        if [ "$CLONE" = "YES" ]; then
+            SOURCE="${SOURCE}${VMID}/disk.${DISK_ID}"
+        else
+            SOURCE="${SOURCE}${IMG_SRC##*/}"
+        fi
+
+        SOURCE_ARGS="protocol='gluster'"
+        SOURCE_HOST=$(get_source_xml "$GLUSTER_HOST" "tcp")
         ;;
     *)
         #NOTE: This includes TYPE=FS and TYPE=SWAP
@@ -1035,7 +1182,7 @@ function get_disk_information {
             NAME="${RBD_SOURCE}"
             SOURCE_ARGS="protocol='rbd'"
 
-            SOURCE_HOST=$(get_source_xml $CEPH_HOST)
+            SOURCE_HOST=$(get_source_xml "$CEPH_HOST")
 
             if [ -n "$CEPH_USER" -a -n "$CEPH_SECRET" ]; then
                 AUTH="<auth username='$CEPH_USER'>\
@@ -1043,19 +1190,45 @@ function get_disk_information {
                       </auth>"
             fi
             ;;
+        BLOCK)
+            TYPE_SOURCE="dev"
+            TYPE_XML="block"
+            DEVICE="disk"
+            ;;
+        SHEEPDOG | SHEEPDOG_CDROM)
+            TYPE_SOURCE="name"
+            TYPE_XML="network"
+            DEVICE="disk"
+
+            SOURCE="${IMG_SRC}"
+
+            if [ "$CLONE" = "YES" ]; then
+                SOURCE="${SOURCE}-${VMID}-${DISK_ID}"
+            fi
+
+            SOURCE_ARGS="protocol='sheepdog'"
+            SOURCE_HOST=$(get_source_xml "$SHEEPDOG_HOST" "tcp")
+            ;;
+        GLUSTER)
+            TYPE_SOURCE="name"
+            TYPE_XML="network"
+            DEVICE="disk"
+
+            SOURCE="${GLUSTER_VOLUME}/"
+
+            if [ "$CLONE" = "YES" ]; then
+                SOURCE="${SOURCE}${VMID}/disk.${DISK_ID}"
+            else
+                SOURCE="${SOURCE}${IMG_SRC##*/}"
+            fi
+
+            SOURCE_ARGS="protocol='gluster'"
+            SOURCE_HOST=$(get_source_xml "$GLUSTER_HOST" "tcp")
+            ;;
         *)
-            case "$DISK_TM_MAD" in
-            fs_lvm)
-                TYPE_SOURCE="dev"
-                TYPE_XML="block"
-                DEVICE="disk"
-                ;;
-            *)
-                TYPE_SOURCE="file"
-                TYPE_XML="file"
-                DEVICE="disk"
-                ;;
-            esac
+            TYPE_SOURCE="file"
+            TYPE_XML="file"
+            DEVICE="disk"
             ;;
 
         esac
@@ -1182,17 +1355,22 @@ function send_to_monitor {
     fi
 
     # Read monitord config
-    if [ -z "${ONE_LOCATION}" ]; then
-        mon_conf=/etc/one/monitord.conf
+    if [ -f "/var/lib/one-remotes-db/etc/monitord.conf" ]; then
+        mon_conf="/var/lib/one-remotes-db/etc/monitord.conf"
+    elif [ -f "/etc/one/monitord.conf" ]; then
+        mon_conf="/etc/one/monitord.conf"
+    elif [ -n "$ONE_LOCATION" ] && [ -f "$ONE_LOCATION/etc/monitord.conf" ]; then
+        mon_conf="$ONE_LOCATION/etc/monitord.conf"
     else
-        mon_conf=$ONE_LOCATION/etc/monitord.conf
+        # No config found, fallback to regular updates (No error)
+        return 0
     fi
 
-    mon_config=$(augtool -L -l $mon_conf ls /files/$mon_conf/NETWORK)
-    mon_address=$(echo "$mon_config" | grep MONITOR_ADDRESS | awk '{print $3}')
-    mon_port=$(echo "$mon_config" | grep PORT | awk '{print $3}')
-    mon_key=$(echo "$mon_config" | grep PUBKEY | awk '{print $3}' | \
-        sed 's/^"\(.*\)"$/\1/')
+    mon_address=$(cat $mon_conf | grep MONITOR_ADDRESS | cut -d , -f1 | \
+        awk '{print $3}' | sed 's/^"\(.*\)"$/\1/')
+    mon_port=$(cat $mon_conf | grep PORT | cut -d , -f1 | awk '{print $3}')
+    mon_key=$(cat $mon_conf | grep PUBKEY | cut -d , -f1 | awk '{print $3}' | \
+         sed 's/^"\(.*\)"$/\1/')
 
     if [[ $mon_address == *"auto"* ]]; then
         mon_address="127.0.0.1"
@@ -1232,4 +1410,109 @@ function send_to_monitor {
     # Send message
     echo "$msg_type $msg_result $msg_oid $msg_ts $payload_b64" |
         nc -u -w1 $mon_address $mon_port
+}
+
+######################################################
+# AutoNFS functionality
+######################################################
+
+# For security (to prevent other files from being modified), only this exact command is allowed
+# by sudoers. The sed expression is passed as stdin.
+SUDO_SED_FSTAB='flock -w 5 /etc/fstab sudo sed -i -f /proc/self/fd/0 /etc/fstab'
+
+#-------------------------------------------------------------------------------
+# Return a command that upon execution will undo local setup for no-longer-used AutoNFS datastores,
+# that is, which have NFS_AUTO_ENABLE set to 'false', or no longer exist anymore.
+#    @return string representation of the command
+#-------------------------------------------------------------------------------
+function autonfs_cleanup_command {
+    ANFS_DATASTORES="$(onedatastore list --json | jq -r '.DATASTORE_POOL.DATASTORE[] | select(.TEMPLATE.NFS_AUTO_ENABLE // "no" | ascii_downcase == "yes").ID')"
+
+    cat <<EOF
+autonfs_remove_fstab() {
+    DS_BASE_PATH="\$1"
+
+    FSTAB_LINE_REGEX="\\S\\+ \$DS_BASE_PATH nfs .*"
+    # sed cmd must use custom regex delimiters (e.g., |) because FSTAB_LINE_REGEX contains slashes (/).
+    echo "\|^\${FSTAB_LINE_REGEX}$|d" | $SUDO_SED_FSTAB
+}
+
+# Clean no-longer-existing datastores
+NFS_MOUNTED_DSS="\$({ findmnt -nt nfs4; findmnt -nt nfs; } | grep '^$DS_DIR/[0-9]\\+\\s' | cut -f1 -d' ' | awk -F/ '{print \$NF}')" || true
+for ds in \$NFS_MOUNTED_DSS; do
+    DS_BASE_PATH="$DS_DIR/\$ds"
+    if test -f "\$DS_BASE_PATH/.automounted" && ! echo "$ANFS_DATASTORES" | grep -q "^\$ds$"; then
+        timeout -s KILL 30s sudo umount "\$DS_BASE_PATH" || continue
+        autonfs_remove_fstab \$DS_BASE_PATH
+        rmdir "\$DS_BASE_PATH"
+    fi
+done
+EOF
+}
+
+#-------------------------------------------------------------------------------
+# Return a command that upon execution will mount an AutoNFS datastore, if configured. Configuration
+# is persisted in fstab.
+# Additionally, mount cleanup is performed.
+#    @param $1    - Datastore ID
+#    @param $2-$5 - AutoNFS attributes: NFS_AUTO_{ENABLE,HOST,PATH,OPTS}
+#    @return string representation of the command, empty if AutoNFS not enabled
+#-------------------------------------------------------------------------------
+function autonfs_mount_command {
+    DSID="$1"
+    ANFS_ENABLE="$2"
+    ANFS_HOST="$3"
+    ANFS_PATH="$4"
+    ANFS_OPTS="$5"
+
+    DS_BASE_PATH="$DS_DIR/$DSID"
+    FSTAB_LINE="$ANFS_HOST:$ANFS_PATH $DS_BASE_PATH nfs ${ANFS_OPTS:-defaults} 0 0"
+
+    cat <<EOF
+`autonfs_cleanup_command`
+
+set -e
+# Mount the required datastore
+if [ "${ANFS_ENABLE,,}" = 'yes' ]; then
+    # Remove old entries of DS_BASE_PATH from /etc/fstab before adding the new one
+    autonfs_remove_fstab $DS_BASE_PATH
+
+    # Add FSTAB_LINE to /etc/fstab using sed's "a" command.
+    grep -qe "^$FSTAB_LINE$" /etc/fstab || echo "\\\$a\\
+    $FSTAB_LINE" | $SUDO_SED_FSTAB
+    mkdir -p "$DS_BASE_PATH"
+    timeout -s KILL 30s sudo mount "$DS_BASE_PATH"
+    touch "$DS_BASE_PATH/.automounted"
+fi
+set +e
+EOF
+}
+
+#-------------------------------------------------------------------------------
+# Return a command that upon execution will temporarily mount an AutoNFS
+# datastore, if configured.
+#    @param $1    - Datastore base_path
+#    @param $2-$5 - AutoNFS attributes: NFS_AUTO_{ENABLE,HOST,PATH,OPTS}
+#    @return string representation of the command, empty if AutoNFS not enabled
+#-------------------------------------------------------------------------------
+function autonfs_tmpsetup_command {
+    DS_BASE_PATH="$1"
+    ANFS_ENABLE="$2"
+    ANFS_HOST="$3"
+    ANFS_PATH="$4"
+    ANFS_OPTS="$5"
+    if [ -n "$ANFS_OPTS" ]; then
+        ANFS_OPTS="-o '$ANFS_OPTS'"
+    fi
+    if [ "${ANFS_ENABLE,,}" = 'yes' ]; then
+        cat <<EOF
+`autonfs_cleanup_command`
+
+# If not already mounted, do it
+if ! findmnt --source "$ANFS_HOST:$ANFS_PATH" --mountpoint "$DS_BASE_PATH" > /dev/null; then
+    timeout -s KILL 30s sudo mount $ANFS_OPTS "$ANFS_HOST:$ANFS_PATH" "$DS_BASE_PATH"
+    touch "$DS_BASE_PATH/.automounted"
+fi
+EOF
+    fi
 }

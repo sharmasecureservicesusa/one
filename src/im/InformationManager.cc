@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -18,6 +18,10 @@
 #include "HostPool.h"
 #include "VirtualMachinePool.h"
 #include "Nebula.h"
+#include "Request.h"
+#include "RequestXRPC.h"
+#include "HookAPI.h"
+#include "HookManager.h"
 #include "LifeCycleManager.h"
 
 using namespace std;
@@ -34,16 +38,19 @@ int InformationManager::start()
     NebulaLog::info("InM", "Starting Information Manager...");
 
     register_action(InformationManagerMessages::UNDEFINED,
-            &InformationManager::_undefined);
+                    &InformationManager::_undefined);
 
     register_action(InformationManagerMessages::HOST_STATE,
-            bind(&InformationManager::_host_state, this, _1));
+                    bind(&InformationManager::_host_state, this, _1));
 
     register_action(InformationManagerMessages::HOST_SYSTEM,
-            bind(&InformationManager::_host_system, this, _1));
+                    bind(&InformationManager::_host_system, this, _1));
 
     register_action(InformationManagerMessages::VM_STATE,
-            bind(&InformationManager::_vm_state, this, _1));
+                    bind(&InformationManager::_vm_state, this, _1));
+
+    register_action(InformationManagerMessages::VM_EXEC,
+                    bind(&InformationManager::_vm_exec, this, _1));
 
     int rc = DriverManager::start(error);
 
@@ -95,7 +102,7 @@ int InformationManager::start_monitor(Host * host, bool update_remotes)
     ostringstream oss;
 
     oss << "Monitoring host "<< host->get_name()<< " ("<< host->get_oid()<< ")";
-    NebulaLog::log("InM",Log::DEBUG,oss);
+    NebulaLog::log("InM", Log::DEBUG, oss);
 
     auto imd = get_driver("monitord");
 
@@ -198,10 +205,20 @@ void InformationManager::raft_status(RaftManager::State state)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+void InformationManager::reconnected()
+{
+    auto rftm = Nebula::instance().get_raftm();
+    raft_status(rftm->get_state());
+}
+
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
 void InformationManager::_undefined(unique_ptr<im_msg_t> msg)
 {
     NebulaLog::warn("InM", "Received undefined message: " + msg->payload() +
-            "from host: " + to_string(msg->oid()));
+                    "from host: " + to_string(msg->oid()));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -210,8 +227,11 @@ void InformationManager::_undefined(unique_ptr<im_msg_t> msg)
 
 void InformationManager::_host_state(unique_ptr<im_msg_t> msg)
 {
-    NebulaLog::ddebug("InM", "HOST_STATE update from host: " +
-        to_string(msg->oid()) + ". Host information: " + msg->payload());
+    NebulaLog::ddebug("InM", [&](std::ostream& log)
+    {
+        log << "HOST_STATE update from host: " << msg->oid()
+            << ". Host information: " << msg->payload();
+    });
 
     string str_state;
     string err_message;
@@ -272,8 +292,11 @@ void InformationManager::_host_state(unique_ptr<im_msg_t> msg)
 
 void InformationManager::_host_system(unique_ptr<im_msg_t> msg)
 {
-    NebulaLog::ddebug("InM", "HOST_SYSTEM update from host: " +
-        to_string(msg->oid()) + ". Host information: " + msg->payload());
+    NebulaLog::ddebug("InM", [&](std::ostream& log)
+    {
+        log << "HOST_SYSTEM update from host: " << msg->oid()
+            << ". Host information: " << msg->payload();
+    });
 
     char *   error_msg;
     Template tmpl;
@@ -313,7 +336,26 @@ void InformationManager::_host_system(unique_ptr<im_msg_t> msg)
     hpool->update(host.get());
 
     NebulaLog::debug("InM", "Host " + host->get_name() + " (" +
-         to_string(host->get_oid()) + ") successfully monitored.");
+                     to_string(host->get_oid()) + ") successfully monitored.");
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+static bool ignore_state_update(VirtualMachine * vm)
+{
+    time_t the_time = time(0);
+
+    // Prevent Monitor and VMM driver race condition.
+    // Ignore state updates for 30s after state changes
+    if ( the_time - vm->get_running_etime() < 30 ||
+         the_time - vm->get_running_stime() < 30 )
+    {
+        vm->log("VMM", Log::INFO, "Ignoring VM state update");
+        return true;
+    }
+
+    return false;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -321,6 +363,11 @@ void InformationManager::_host_system(unique_ptr<im_msg_t> msg)
 
 static void test_and_trigger(const string& state_str, VirtualMachine * vm)
 {
+    if (ignore_state_update(vm))
+    {
+        return;
+    }
+
     auto state = vm->get_state();
     auto lcm_state = vm->get_lcm_state();
     auto lcm = Nebula::instance().get_lcm();
@@ -390,6 +437,8 @@ static void test_and_trigger(const string& state_str, VirtualMachine * vm)
     }
 }
 
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
 
 void InformationManager::_vm_state(unique_ptr<im_msg_t> msg)
 {
@@ -433,23 +482,11 @@ void InformationManager::_vm_state(unique_ptr<im_msg_t> msg)
         vm_tmpl->vector_value("DEPLOY_ID", deploy_id);
         vm_tmpl->vector_value("STATE", state_str);
 
-        if (id < 0)
-        {
-            // Check wild VMs
-            id = vmpool->get_vmid(deploy_id);
-
-            if (id < 0)
-            {
-                // Not imported wild, ignore VM state
-                continue;
-            }
-        }
-
         hv_ids.insert(id);
 
         NebulaLog::debug("InM", "VM_STATE update from host: " +
-            to_string(msg->oid()) + ". VM id: " + to_string(id) + ", state: " +
-            state_str);
+                         to_string(msg->oid()) + ". VM id: " + to_string(id) + ", state: " +
+                         state_str);
 
         auto vm = vmpool->get(id);
 
@@ -465,11 +502,16 @@ void InformationManager::_vm_state(unique_ptr<im_msg_t> msg)
             continue;
         }
 
-        if (vm->get_deploy_id() != deploy_id)
+        if (vm->get_deploy_id() != deploy_id && state_str == "RUNNING")
         {
             vm->set_deploy_id(deploy_id);
             vmpool->update(vm.get());
         }
+
+        // Update monitoring date in history record
+        vm->set_vm_info();
+
+        vmpool->update_history(vm.get());
 
         /* ------------------------------------------------------------------ */
         /* Apply state changes                                                */
@@ -505,10 +547,10 @@ void InformationManager::_vm_state(unique_ptr<im_msg_t> msg)
     set<int> zombies;
 
     set_difference(host_ids.begin(), host_ids.end(), hv_ids.begin(),
-            hv_ids.end(), inserter(missing, missing.begin()));
+                   hv_ids.end(), inserter(missing, missing.begin()));
 
     set_difference(hv_ids.begin(), hv_ids.end(), host_ids.begin(),
-            host_ids.end(), inserter(zombies, zombies.begin()));
+                   host_ids.end(), inserter(zombies, zombies.begin()));
 
     host->update_zombies(zombies);
 
@@ -531,18 +573,23 @@ void InformationManager::_vm_state(unique_ptr<im_msg_t> msg)
         }
 
         if (vm->get_state() != VirtualMachine::ACTIVE || (
-             vm->get_lcm_state() != VirtualMachine::UNKNOWN &&
-             vm->get_lcm_state() != VirtualMachine::RUNNING &&
-             vm->get_lcm_state() != VirtualMachine::SHUTDOWN &&
-             vm->get_lcm_state() != VirtualMachine::SHUTDOWN_POWEROFF &&
-             vm->get_lcm_state() != VirtualMachine::SHUTDOWN_UNDEPLOY))
+                    vm->get_lcm_state() != VirtualMachine::UNKNOWN &&
+                    vm->get_lcm_state() != VirtualMachine::RUNNING &&
+                    vm->get_lcm_state() != VirtualMachine::SHUTDOWN &&
+                    vm->get_lcm_state() != VirtualMachine::SHUTDOWN_POWEROFF &&
+                    vm->get_lcm_state() != VirtualMachine::SHUTDOWN_UNDEPLOY))
         {
             continue;
         }
 
         NebulaLog::debug("InM", "VM_STATE update from host: " +
-            to_string(msg->oid()) + ". VM id: " + to_string(vm->get_oid()) +
-            ", state: " + missing_state);
+                         to_string(msg->oid()) + ". VM id: " + to_string(vm->get_oid()) +
+                         ", state: " + missing_state);
+
+        if (ignore_state_update(vm.get()))
+        {
+            continue;
+        }
 
         if (missing_state == "UNKNOWN")
         {
@@ -551,6 +598,93 @@ void InformationManager::_vm_state(unique_ptr<im_msg_t> msg)
         else
         {
             lcm->trigger_monitor_poweroff(vm->get_oid());
+        }
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+void InformationManager::_vm_exec(unique_ptr<im_msg_t> msg)
+{
+    char *error_msg;
+    Template tmpl;
+
+    int rc = tmpl.parse(msg->payload(), &error_msg);
+
+    if (rc != 0)
+    {
+        NebulaLog::error("InM", string("Error parsing QEMU_GA_EXEC message: ") + error_msg);
+        NebulaLog::error("InM", "Received message was: " + msg->payload());
+
+        free(error_msg);
+
+        return;
+    }
+
+    vector<VectorAttribute*> vms;
+    tmpl.get("VM", vms);
+
+    for (const auto& vm_tmpl : vms)
+    {
+        int id = -1;
+        vm_tmpl->vector_value("ID", id);
+
+        if (id == -1)
+        {
+            NebulaLog::warn("InM", "QEMU_GA_EXEC missing or invalid ID");
+            continue;
+        }
+
+        vm_tmpl->remove("ID");
+
+        auto vm = vmpool->get(id);
+
+        if (vm == nullptr)
+        {
+            NebulaLog::warn("InM", "Unable to find VM, id: " + to_string(id));
+            continue;
+        }
+
+        NebulaLog::debug("InM", "Updating QEMU_GA_EXEC for VM id: " + to_string(id));
+
+        rc = vm->update_vm_exec(*vm_tmpl);
+
+        if (rc != 0)
+        {
+            NebulaLog::error("InM", "Error updating QEMU_GA_EXEC for VM id: " + to_string(id));
+            continue;
+        }
+
+        vmpool->update(vm.get());
+
+        /* ------------------------------------------------------------------ */
+        /* Trigger internal hook event                                        */
+        /* ------------------------------------------------------------------ */
+        VectorAttribute* exec_attr = vm->get_vm_exec();
+        if (!exec_attr) continue;
+
+        xmlrpc_c::paramList plist;
+
+        for (const auto& it : exec_attr->value())
+        {
+            plist.add(xmlrpc_c::value_string(it.first + "=" + it.second));
+        }
+
+        std::set<int> hidden;
+        ParamListXRPC pl(&plist, hidden);
+
+        RequestAttributes att(AuthRequest::NONE);
+        att.success   = true;
+        att.retval_xml = "";
+        att.extra_xml  = "<VM_ID>" + std::to_string(vm->get_oid()) + "</VM_ID>";
+
+        std::string event = HookAPI::format_message("one.internal.vmmonitor", pl, att);
+
+        if (!event.empty())
+        {
+            auto hm = Nebula::instance().get_hm();
+            if (hm) hm->trigger_send_event(event);
         }
     }
 }

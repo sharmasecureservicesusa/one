@@ -1,0 +1,141 @@
+# NOTE: Validation schema for /etc/one/oneks-server.conf, installed to
+# /usr/lib/one/oneks/. Not a config file, do not add to onecfg files.yaml.
+
+:one_xmlrpc:
+  :required: true
+  :type: string
+
+:one_xmlrpc_tproxy:
+  :required: true
+  :type: string
+
+:server:
+  :required: true
+  :type: object
+  :allow_extra: true
+  :keys:
+    :environment:
+      :required: false
+      :type: string
+      :default: production
+      :allowed:
+        - production
+        - staging
+        - development
+    :bind:
+      :required: false
+      :type: address
+      :default: 0.0.0.0
+    :port:
+      :required: false
+      :type: integer
+      :default: 10780
+
+:subscriber_endpoint:
+  :required: true
+  :type: string
+
+:subscriber_timeout:
+  :required: true
+  :type: integer
+
+:appliance_auto_import:
+  :required: false
+  :type: boolean
+  :default: true
+
+:kubectl_path:
+  :required: true
+  :type: string
+
+:kubeconfig_path:
+  :required: true
+  :type: string
+
+:k8s_timeout:
+  :required: true
+  :type: integer
+
+:readiness:
+  :required: false
+  :type: object
+  :allow_extra: true
+  :keys:
+    :external_url:
+      :required: false
+      :type: string
+      :default: https://get.rke2.io
+    :timeout:
+      :required: false
+      :type: integer
+      :default: 120
+
+:retries:
+  :required: true
+  :type: integer
+
+:default_cooldown:
+  :required: true
+  :type: integer
+
+:concurrency:
+  :required: true
+  :type: integer
+
+:shutdown_timeout:
+  :required: false
+  :type: integer
+  :default: 30
+  :min: 1
+
+:base_name:
+  :required: true
+  :type: string
+
+:auth:
+  :required: true
+  :type: string
+:core_auth:
+  :required: true
+  :type: string
+  :allowed:
+    - cipher
+    - x509
+
+:monitor:
+  :required: false
+  :type: object
+  :keys:
+    :endpoint:
+      :required: true
+      :type: string
+    :chart_repo:
+      :required: true
+      :type: string
+    :chart_version:
+      :required: true
+      :type: string
+
+:expire_delta:
+  :required: false
+  :type: integer
+  :default: 3600
+
+:log:
+  :required: true
+  :type: object
+  :keys:
+    :level:
+      :required: true
+      :type: integer
+      :allowed:
+        - 0
+        - 1
+        - 2
+        - 3
+    :system:
+      :required: true
+      :type: string
+      :allowed:
+        - system
+        - file

@@ -1,6 +1,6 @@
 
 /* ------------------------------------------------------------------------ */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems              */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems              */
 /*                                                                          */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may  */
 /* not use this file except in compliance with the License. You may obtain  */
@@ -54,9 +54,9 @@ public:
     /* ---------------------------------------------------------------------- */
     /*  Rule Constructors                                                     */
     /* ---------------------------------------------------------------------- */
-    VMGroupRule():policy(VMGroupPolicy::NONE),roles(){};
+    VMGroupRule():policy(VMGroupPolicy::NONE), roles() {};
 
-    VMGroupRule(VMGroupPolicy p, std::set<int> roles_id):policy(p)
+    VMGroupRule(VMGroupPolicy p, const std::set<int>& roles_id):policy(p)
     {
         for ( auto rid : roles_id )
         {
@@ -67,13 +67,12 @@ public:
         }
     };
 
-    VMGroupRule(VMGroupPolicy p, role_bitset _roles):policy(p), roles(_roles){};
+    VMGroupRule(VMGroupPolicy p, const role_bitset& _roles)
+        : policy(p)
+        , roles(_roles)
+    {}
 
-    VMGroupRule(const VMGroupRule& other)
-    {
-        policy = other.policy;
-        roles  = other.roles;
-    }
+    VMGroupRule(const VMGroupRule& other) = default;
 
     /* ---------------------------------------------------------------------- */
     /* Rule operators                                                         */

@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -31,7 +31,7 @@ int ImageManager::load_drivers(const std::vector<const VectorAttribute*>& _mads)
 {
     const VectorAttribute * vattr = 0;
 
-    NebulaLog::log("ImM",Log::INFO,"Loading Image Manager driver.");
+    NebulaLog::log("ImM", Log::INFO, "Loading Image Manager driver.");
 
     if (_mads.size() > 0)
     {
@@ -40,11 +40,11 @@ int ImageManager::load_drivers(const std::vector<const VectorAttribute*>& _mads)
 
     if (vattr == nullptr)
     {
-        NebulaLog::log("ImM",Log::INFO,"Failed to load Image Manager driver.");
+        NebulaLog::log("ImM", Log::INFO, "Failed to load Image Manager driver.");
         return -1;
     }
 
-    VectorAttribute image_conf("IMAGE_MAD",vattr->value());
+    VectorAttribute image_conf("IMAGE_MAD", vattr->value());
 
     image_conf.replace("NAME", image_driver_name);
 
@@ -67,37 +67,43 @@ int ImageManager::start()
     using namespace std::placeholders; // for _1
 
     register_action(ImageManagerMessages::UNDEFINED,
-            &ImageManager::_undefined);
+                    &ImageManager::_undefined);
 
     register_action(ImageManagerMessages::STAT,
-            bind(&ImageManager::_stat, this, _1));
+                    bind(&ImageManager::_stat, this, _1));
 
     register_action(ImageManagerMessages::CP,
-            bind(&ImageManager::_cp, this, _1));
+                    bind(&ImageManager::_cp, this, _1));
 
     register_action(ImageManagerMessages::CLONE,
-            bind(&ImageManager::_clone, this, _1));
+                    bind(&ImageManager::_clone, this, _1));
 
     register_action(ImageManagerMessages::MKFS,
-            bind(&ImageManager::_mkfs, this, _1));
+                    bind(&ImageManager::_mkfs, this, _1));
 
     register_action(ImageManagerMessages::RM,
-            bind(&ImageManager::_rm, this, _1));
+                    bind(&ImageManager::_rm, this, _1));
 
     register_action(ImageManagerMessages::MONITOR,
-            bind(&ImageManager::_monitor, this, _1));
+                    bind(&ImageManager::_monitor, this, _1));
 
     register_action(ImageManagerMessages::SNAP_DELETE,
-            bind(&ImageManager::_snap_delete, this, _1));
+                    bind(&ImageManager::_snap_delete, this, _1));
 
     register_action(ImageManagerMessages::SNAP_REVERT,
-            bind(&ImageManager::_snap_revert, this, _1));
+                    bind(&ImageManager::_snap_revert, this, _1));
 
     register_action(ImageManagerMessages::SNAP_FLATTEN,
-            bind(&ImageManager::_snap_flatten, this, _1));
+                    bind(&ImageManager::_snap_flatten, this, _1));
+
+    register_action(ImageManagerMessages::RESTORE,
+                    bind(&ImageManager::_restore, this, _1));
+
+    register_action(ImageManagerMessages::INCREMENT_FLATTEN,
+                    bind(&ImageManager::_increment_flatten, this, _1));
 
     register_action(ImageManagerMessages::LOG,
-            &ImageManager::_log);
+                    &ImageManager::_log);
 
     NebulaLog::info("ImM", "Starting Image Manager...");
 
@@ -105,7 +111,7 @@ int ImageManager::start()
     if (DriverManager::start(error) != 0)
     {
         NebulaLog::error("ImM", "Unable to start Image Manager driver: "
-            + error);
+                         + error);
         return -1;
     }
 
@@ -125,9 +131,11 @@ void ImageManager::timer_action()
 
     if ( mark >= 600 )
     {
-        NebulaLog::log("ImM",Log::INFO,"--Mark--");
+        NebulaLog::log("ImM", Log::INFO, "--Mark--");
         mark = 0;
     }
+
+    check_time_outs_action();
 
     if ( tics < monitor_period )
     {
@@ -141,7 +149,6 @@ void ImageManager::timer_action()
     vector<int>           datastores;
 
     Nebula& nd             = Nebula::instance();
-    DatastorePool * dspool = nd.get_dspool();
     RaftManager * raftm    = nd.get_raftm();
 
     if ( !raftm->is_leader() && !raftm->is_solo() )
@@ -170,13 +177,12 @@ void ImageManager::timer_action()
 
 void ImageManager::monitor_datastore(int ds_id)
 {
-    static map<int,int> monitor_vm_disk_counter;
+    static map<int, int> monitor_vm_disk_counter;
     string  ds_data, ds_location, ds_name;
 
     bool shared;
 
     Nebula& nd             = Nebula::instance();
-    DatastorePool * dspool = nd.get_dspool();
 
     Datastore::DatastoreType ds_type;
 
@@ -188,12 +194,14 @@ void ImageManager::monitor_datastore(int ds_id)
     {
         oss << "Error getting ImageManagerDriver";
 
-        NebulaLog::log("InM", Log::ERROR, oss);
+        NebulaLog::log("ImM", Log::ERROR, oss);
         return;
     }
 
     if ( auto ds = dspool->get_ro(ds_id) )
     {
+        ds->decrypt();
+
         ds->to_xml(ds_data);
 
         shared  = ds->is_shared();
@@ -238,6 +246,7 @@ void ImageManager::monitor_datastore(int ds_id)
 
         case Datastore::FILE_DS:
         case Datastore::IMAGE_DS:
+        case Datastore::BACKUP_DS:
             break;
     }
 
@@ -246,7 +255,7 @@ void ImageManager::monitor_datastore(int ds_id)
     oss.str("");
     oss << "Monitoring datastore " << ds_name  << " (" << ds_id << ")";
 
-    NebulaLog::log("InM", Log::DEBUG, oss);
+    NebulaLog::log("ImM", Log::DEBUG, oss);
 
     image_msg_t msg(ImageManagerMessages::MONITOR, "", ds_id, drv_msg);
     imd->write(msg);

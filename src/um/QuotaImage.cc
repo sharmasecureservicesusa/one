@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -22,9 +22,7 @@ using namespace std;
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-const char * QuotaImage::IMAGE_METRICS[] = {"RVMS"};
-
-const int QuotaImage::NUM_IMAGE_METRICS  = 1;
+const std::vector<std::string> QuotaImage::IMAGE_METRICS = {"RVMS"};
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
@@ -38,7 +36,7 @@ bool QuotaImage::check(Template * tmpl, Quotas& default_quotas, string& error)
 
     map<string, float> image_request;
 
-    image_request.insert(make_pair("RVMS",1));
+    image_request.insert(make_pair("RVMS", 1));
 
     num = tmpl->get("DISK", disk);
 
@@ -71,7 +69,7 @@ void QuotaImage::del(Template * tmpl)
 
     map<string, float> image_request;
 
-    image_request.insert(make_pair("RVMS",1));
+    image_request.insert(make_pair("RVMS", 1));
 
     num = tmpl->get("DISK", disk);
 
@@ -87,9 +85,9 @@ void QuotaImage::del(Template * tmpl)
 /* -------------------------------------------------------------------------- */
 
 int QuotaImage::get_default_quota(
-    const string& id,
-    Quotas& default_quotas,
-    VectorAttribute **va)
+        const string& id,
+        Quotas& default_quotas,
+        VectorAttribute **va)
 {
     return default_quotas.image_get(id, va);
 }

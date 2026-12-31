@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -29,7 +29,7 @@ using namespace std;
 /* -------------------------------------------------------------------------- */
 
 unique_ptr<Image> ImageManager::acquire_image(int vm_id, int image_id,
-        bool attach, string& error)
+                                              bool attach, string& error)
 {
     int     rc;
 
@@ -57,11 +57,11 @@ unique_ptr<Image> ImageManager::acquire_image(int vm_id, int image_id,
 /* -------------------------------------------------------------------------- */
 
 unique_ptr<Image> ImageManager::acquire_image(int vm_id, const string& name, int uid,
-        bool attach, string& error)
+                                              bool attach, string& error)
 {
     int     rc;
 
-    auto img = ipool->get(name,uid);
+    auto img = ipool->get(name, uid);
 
     if (!img)
     {
@@ -99,11 +99,13 @@ int ImageManager::acquire_image(int vm_id, Image *img, bool attach, string& erro
         case Image::OS:
         case Image::DATABLOCK:
         case Image::CDROM:
+        case Image::FILESYSTEM:
             break;
 
         case Image::KERNEL:
         case Image::RAMDISK:
         case Image::CONTEXT:
+        case Image::BACKUP:
             oss << "Image " << img->get_oid() << " (" << img->get_name() << ") "
                 << "of type " << Image::type_to_str(img->get_type())
                 << " cannot be used as DISK.";
@@ -114,7 +116,7 @@ int ImageManager::acquire_image(int vm_id, Image *img, bool attach, string& erro
 
     img->get_template_attribute("PERSISTENT_TYPE", persistent_type);
 
-    shareable = one_util::toupper(persistent_type) == "SHAREABLE";
+    shareable = one_util::icasecmp(persistent_type, "SHAREABLE");
 
     switch (img->get_state())
     {
@@ -131,7 +133,7 @@ int ImageManager::acquire_image(int vm_id, Image *img, bool attach, string& erro
             }
 
             ipool->update(img);
-        break;
+            break;
 
         case Image::LOCKED:
             if (attach)
@@ -157,7 +159,7 @@ int ImageManager::acquire_image(int vm_id, Image *img, bool attach, string& erro
 
                 ipool->update(img);
             }
-        break;
+            break;
 
         case Image::USED_PERS:
             if (!shareable)
@@ -169,11 +171,11 @@ int ImageManager::acquire_image(int vm_id, Image *img, bool attach, string& erro
                 rc    = -1;
                 break;
             }
-            // Fallthrough
+        // Fallthrough
         case Image::USED:
             img->inc_running(vm_id);
             ipool->update(img);
-        break;
+            break;
 
         case Image::LOCKED_USED_PERS:
             if (!shareable)
@@ -185,7 +187,7 @@ int ImageManager::acquire_image(int vm_id, Image *img, bool attach, string& erro
                 rc    = -1;
                 break;
             }
-            // Fallthrough
+        // Fallthrough
         case Image::LOCKED_USED:
             if (attach)
             {
@@ -200,19 +202,19 @@ int ImageManager::acquire_image(int vm_id, Image *img, bool attach, string& erro
                 img->inc_running(vm_id);
                 ipool->update(img);
             }
-        break;
+            break;
 
         case Image::INIT:
         case Image::DISABLED:
         case Image::ERROR:
         case Image::DELETE:
         case Image::CLONE:
-           oss << "Cannot acquire image " << img->get_oid()
-               <<", it is in state: " << Image::state_to_str(img->get_state());
+            oss << "Cannot acquire image " << img->get_oid()
+                <<", it is in state: " << Image::state_to_str(img->get_state());
 
-           error = oss.str();
-           rc    = -1;
-        break;
+            error = oss.str();
+            rc    = -1;
+            break;
     }
 
     return rc;
@@ -237,50 +239,56 @@ void ImageManager::release_image(int vm_id, int iid, bool failed)
         case Image::OS:
         case Image::DATABLOCK:
         case Image::CDROM:
+        case Image::FILESYSTEM:
             break;
 
         case Image::KERNEL:
         case Image::RAMDISK:
         case Image::CONTEXT:
+        case Image::BACKUP:
             NebulaLog::log("ImM", Log::ERROR, "Trying to release a KERNEL, "
-                "RAMDISK or CONTEXT image");
+                           "RAMDISK, BACKUP or CONTEXT image");
             return;
     }
 
     switch (img->get_state())
     {
         case Image::USED_PERS:
+        {
+            int num_vms = img->dec_running(vm_id);
+
+            img->update_modification_time();
+
+            if (failed)
             {
-                int num_vms = img->dec_running(vm_id);
-
-                if (failed)
-                {
-                    img->set_state(Image::ERROR);
-                }
-                else if (num_vms == 0)
-                {
-                    img->set_state(Image::READY);
-                }
-
-                ipool->update(img.get());
+                img->set_state(Image::ERROR);
             }
+            else if (num_vms == 0)
+            {
+                img->set_state(Image::READY);
+            }
+
+            ipool->update(img.get());
+        }
         break;
 
         case Image::LOCKED_USED_PERS:
+        {
+            int num_vms = img->dec_running(vm_id);
+
+            img->update_modification_time();
+
+            if (failed)
             {
-                int num_vms = img->dec_running(vm_id);
-
-                if (failed)
-                {
-                    img->set_state(Image::ERROR);
-                }
-                else if (num_vms == 0)
-                {
-                    img->set_state(Image::LOCKED);
-                }
-
-                ipool->update(img.get());
+                img->set_state(Image::ERROR);
             }
+            else if (num_vms == 0)
+            {
+                img->set_state(Image::LOCKED);
+            }
+
+            ipool->update(img.get());
+        }
         break;
 
         case Image::USED:
@@ -290,7 +298,7 @@ void ImageManager::release_image(int vm_id, int iid, bool failed)
             }
 
             ipool->update(img.get());
-        break;
+            break;
 
         case Image::LOCKED_USED:
             if ( img->dec_running(vm_id) == 0  && img->get_cloning() == 0 )
@@ -299,14 +307,14 @@ void ImageManager::release_image(int vm_id, int iid, bool failed)
             }
 
             ipool->update(img.get());
-        break;
+            break;
 
         case Image::LOCKED:
             oss << "Releasing image in wrong state: "
                 << Image::state_to_str(img->get_state());
 
             NebulaLog::log("ImM", Log::ERROR, oss.str());
-        break;
+            break;
 
         case Image::CLONE:
         case Image::DELETE:
@@ -314,11 +322,11 @@ void ImageManager::release_image(int vm_id, int iid, bool failed)
         case Image::DISABLED:
         case Image::READY:
         case Image::ERROR:
-           oss << "Releasing image in wrong state: "
-               << Image::state_to_str(img->get_state());
+            oss << "Releasing image in wrong state: "
+                << Image::state_to_str(img->get_state());
 
-           NebulaLog::log("ImM", Log::ERROR, oss.str());
-        break;
+            NebulaLog::log("ImM", Log::ERROR, oss.str());
+            break;
     }
 }
 
@@ -345,8 +353,10 @@ void ImageManager::release_cloning_resource(
         case Image::KERNEL:
         case Image::RAMDISK:
         case Image::CONTEXT:
-            NebulaLog::log("ImM", Log::ERROR, "Trying to release a cloning "
-                "KERNEL, RAMDISK or CONTEXT image");
+        case Image::BACKUP:
+        case Image::FILESYSTEM:
+            NebulaLog::log("ImM", Log::ERROR, "Trying to release a cloning " +
+                           img->type_to_str(img->get_type()) + " image");
             return;
     }
 
@@ -372,7 +382,7 @@ void ImageManager::release_cloning_resource(
         case Image::LOCKED_USED:
         case Image::LOCKED_USED_PERS:
             NebulaLog::log("ImM", Log::ERROR, "Release cloning image"
-                " in wrong state");
+                           " in wrong state");
             break;
     }
 }
@@ -393,6 +403,12 @@ int ImageManager::enable_image(int iid, bool to_enable, string& error_str)
         return -1;
     }
 
+    if ( img->get_type() == Image::BACKUP )
+    {
+        error_str = "Backup images cannot be enabled or disabled.";
+        return -1;
+    }
+
     if ( to_enable == true )
     {
         switch (img->get_state())
@@ -400,20 +416,20 @@ int ImageManager::enable_image(int iid, bool to_enable, string& error_str)
             case Image::DISABLED:
                 img->set_state(Image::READY);
                 ipool->update(img.get());
-            break;
+                break;
             case Image::ERROR:
                 img->set_state_unlock();
                 ipool->update(img.get());
-            break;
+                break;
             case Image::READY:
-            break;
+                break;
             default:
                 oss << "Image cannot be in state "
                     << Image::state_to_str(img->get_state()) << ".";
                 error_str = oss.str();
 
                 rc = -1;
-            break;
+                break;
         }
     }
     else
@@ -424,16 +440,16 @@ int ImageManager::enable_image(int iid, bool to_enable, string& error_str)
             case Image::ERROR:
                 img->set_state(Image::DISABLED);
                 ipool->update(img.get());
-            break;
+                break;
             case Image::DISABLED:
-            break;
+                break;
             default:
                 oss << "Image cannot be in state "
                     << Image::state_to_str(img->get_state()) << ".";
                 error_str = oss.str();
 
                 rc = -1;
-            break;
+                break;
         }
     }
 
@@ -449,14 +465,11 @@ int ImageManager::delete_image(int iid, string& error_str)
     string   img_tmpl;
     string   ds_data;
 
-    long long size;
-    long long snap_size;
     int ds_id;
-
-    int uid;
-    int gid;
     int cloning_id = -1;
     int vm_saving_id = -1;
+
+    bool cforget;
 
     ostringstream oss;
 
@@ -472,12 +485,16 @@ int ImageManager::delete_image(int iid, string& error_str)
 
     if (auto ds = dspool->get_ro(ds_id))
     {
+        ds->decrypt();
+
         ds->to_xml(ds_data);
+
+        cforget = ds->is_concurrent_forget();
     }
     else
     {
-       error_str = "Datastore no longer exists cannot remove image";
-       return -1;
+        error_str = "Datastore no longer exists cannot remove image";
+        return -1;
     }
 
     auto img = ipool->get(iid);
@@ -488,24 +505,52 @@ int ImageManager::delete_image(int iid, string& error_str)
         return -1;
     }
 
+    // Check associted VM state for backups. Note VM can no longer exist
+    // Fai if VM is in BACKUP and INCREMENT mode or FULL with no CONCURRENT_FORGET
+    if ( img->get_type() == Image::BACKUP )
+    {
+        auto ids   = img->get_running_ids();
+        auto first = ids.cbegin();
+
+        if (first != ids.cend())
+        {
+            VirtualMachinePool* vmpool = Nebula::instance().get_vmpool();
+
+            if (auto vm = vmpool->get_ro(*first))
+            {
+                auto lstate = vm->get_lcm_state();
+                auto bmode  = vm->backups().mode();
+
+                if (vm->backups().active_flatten() ||
+                    ((lstate == VirtualMachine::BACKUP ||
+                      lstate == VirtualMachine::BACKUP_POWEROFF) &&
+                     (bmode == Backups::INCREMENT || !cforget)))
+                {
+                    error_str = "Active backup on the associated VM. Wait till "
+                                "it finish to delete the backup Image";
+                    return -1;
+                }
+            }
+        }
+    }
+
     switch (img->get_state())
     {
         case Image::READY:
-            if ( img->get_running() != 0 )
+            if ( img->get_running() != 0 && img->get_type() != Image::BACKUP)
             {
                 oss << "There are " << img->get_running() << " VMs using it.";
                 error_str = oss.str();
 
                 return -1; //Cannot remove images in use
             }
-        break;
+            break;
 
         case Image::CLONE:
             oss << "There are " << img->get_cloning() << " active clone operations.";
             error_str = oss.str();
 
             return -1; //Cannot remove images in use
-        break;
 
         case Image::USED:
         case Image::USED_PERS:
@@ -515,13 +560,12 @@ int ImageManager::delete_image(int iid, string& error_str)
             error_str = oss.str();
 
             return -1; //Cannot remove images in use
-        break;
 
         case Image::INIT:
         case Image::DISABLED:
         case Image::ERROR:
         case Image::DELETE:
-        break;
+            break;
 
         case Image::LOCKED:
             cloning_id = img->get_cloning_id();
@@ -530,7 +574,7 @@ int ImageManager::delete_image(int iid, string& error_str)
             {
                 img->get_template_attribute("SAVED_VM_ID", vm_saving_id);
             }
-        break;
+            break;
 
     }
 
@@ -546,10 +590,6 @@ int ImageManager::delete_image(int iid, string& error_str)
     }
 
     source  = img->get_source();
-    size    = img->get_size();
-    ds_id   = img->get_ds_id();
-    uid     = img->get_uid();
-    gid     = img->get_gid();
 
     if (source.empty())
     {
@@ -560,8 +600,25 @@ int ImageManager::delete_image(int iid, string& error_str)
 
         if ( rc < 0 )
         {
-            NebulaLog::log("ImM",Log::ERROR,
-                "Image could not be removed from DB");
+            NebulaLog::log("ImM", Log::ERROR,
+                           "Image could not be removed from DB");
+
+            return -1;
+        }
+
+        int uid = img->get_uid();
+        int gid = img->get_gid();
+        long long size = img->get_size() + img->get_snapshots().total_size();
+
+        img.reset();
+
+        Quotas::ds_del(uid, gid, ds_id, size);
+
+        // Remove Image reference from Datastore
+        if ( auto ds = dspool->get(ds_id) )
+        {
+            ds->del_image(iid);
+            dspool->update(ds.get());
         }
     }
     else
@@ -577,32 +634,15 @@ int ImageManager::delete_image(int iid, string& error_str)
         img->clear_cloning_id();
 
         ipool->update(img.get());
+
+        img.reset();
     }
-
-    snap_size = (img->get_snapshots()).get_total_size();
-
-    img.reset();
-
-    /* -------------------- Update Group & User quota counters -------------- */
-
-    Template img_usage;
-
-    img_usage.add("DATASTORE", ds_id);
-    img_usage.add("SIZE", size + snap_size);
-
-    Quotas::ds_del(uid, gid, &img_usage);
 
     /* --------------- Update cloning image if needed ----------------------- */
 
     if ( cloning_id != -1 )
     {
         release_cloning_image(cloning_id, iid);
-    }
-
-    if ( auto ds = dspool->get(ds_id) )
-    {
-        ds->del_image(iid);
-        dspool->update(ds.get());
     }
 
     /* --------------- Release VM in hotplug -------------------------------- */
@@ -640,6 +680,12 @@ int ImageManager::can_clone_image(int cloning_id, ostringstream&  oss_error)
         return -1;
     }
 
+    if (img->get_type() == Image::BACKUP)
+    {
+        oss_error << "Cannoe clone backup images";
+        return -1;
+    }
+
     Image::ImageState state = img->get_state();
 
     switch(state)
@@ -653,17 +699,17 @@ int ImageManager::can_clone_image(int cloning_id, ostringstream&  oss_error)
         case Image::LOCKED_USED:
         case Image::LOCKED_USED_PERS:
             oss_error << "Cannot clone image in state: "
-                << Image::state_to_str(state);
+                      << Image::state_to_str(state);
 
             return -1;
-        break;
+            break;
 
         case Image::CLONE:
         case Image::READY:
         case Image::USED:
         default:
             return 0;
-        break;
+            break;
     }
 }
 
@@ -679,6 +725,12 @@ int ImageManager::set_clone_state(
     if (!img)
     {
         error = "Cannot clone image, it does not exist";
+        return -1;
+    }
+
+    if (img->get_type() == Image::BACKUP)
+    {
+        error = "Cannoe clone backup images";
         return -1;
     }
 
@@ -734,7 +786,6 @@ int ImageManager::clone_image(int   new_id,
 
     ostringstream oss;
 
-    string  path;
     string  img_tmpl;
 
     if ( imd == nullptr )
@@ -786,14 +837,10 @@ int ImageManager::register_image(int iid,
 
     ostringstream oss;
 
-    string        path;
-    string        img_tmpl;
-
-
     if ( imd == nullptr )
     {
         error = "Could not get datastore driver";
-        NebulaLog::log("ImM",Log::ERROR, error);
+        NebulaLog::log("ImM", Log::ERROR, error);
         return -1;
     }
 
@@ -801,14 +848,16 @@ int ImageManager::register_image(int iid,
 
     if (!img)
     {
-        error = "Image deleted during copy operation";
+        error = "Image deleted during register operation";
         return -1;
     }
 
-    string drv_msg(format_message(img->to_xml(img_tmpl), ds_data, extra_data));
-    path    = img->get_path();
+    string img_tmpl;
+    string path = img->get_path();
 
-    if ( path.empty() == true ) //NO PATH
+    string drv_msg(format_message(img->to_xml(img_tmpl), ds_data, extra_data));
+
+    if ( path.empty() ) //NO PATH
     {
         string source = img->get_source();
 
@@ -821,13 +870,13 @@ int ImageManager::register_image(int iid,
                 << " from template for image " << img->get_name();
         }
         else if ( img->is_saving() || img->get_type() == Image::DATABLOCK
-                || img->get_type() == Image::OS)
+                  || img->get_type() == Image::OS)
         {
             image_msg_t msg(ImageManagerMessages::MKFS, "", img->get_oid(), drv_msg);
             imd->write(msg);
 
-            oss << "Creating disk at " << source << " of "<<  img->get_size()
-                << "Mb (format: " <<  img->get_format() << ")";
+            oss << "Creating disk at " << img->get_ds_name() << ", size " <<  img->get_size()
+                << "MB (format: " <<  img->get_format() << ")";
         }
     }
     else //PATH -> COPY TO REPOSITORY AS SOURCE
@@ -838,7 +887,7 @@ int ImageManager::register_image(int iid,
         oss << "Copying " << path <<" to repository for image "<<img->get_oid();
     }
 
-    NebulaLog::log("ImM",Log::INFO,oss);
+    NebulaLog::log("ImM", Log::INFO, oss);
 
     return 0;
 }
@@ -860,7 +909,7 @@ int ImageManager::stat_image(Template*     img_tmpl,
     if ( imd == nullptr )
     {
         res = "Could not get datastore driver";
-        NebulaLog::log("ImM",Log::ERROR, res);
+        NebulaLog::log("ImM", Log::ERROR, res);
         return -1;
     }
 
@@ -868,6 +917,32 @@ int ImageManager::stat_image(Template*     img_tmpl,
 
     switch (Image::str_to_type(type_att))
     {
+        case Image::FILESYSTEM:
+        {
+            img_tmpl->get("PATH", res);
+
+            if (res.empty())
+            {
+                res = "Missing PATH attribute.";
+                return -1;
+            }
+
+            img_data << "<IMAGE><PATH>"
+                     << one_util::xml_escape(res)
+                     << "</PATH></IMAGE>";
+            break;
+        }
+
+        case Image::BACKUP:
+            if ( img_tmpl->get("SIZE", res) )
+            {
+                return 0;
+            }
+
+            res = "";
+
+            return -1;
+
         case Image::CDROM:
         case Image::KERNEL:
         case Image::RAMDISK:
@@ -903,6 +978,7 @@ int ImageManager::stat_image(Template*     img_tmpl,
             break;
 
         case Image::OS:
+        case Image::DATABLOCK:
             img_tmpl->get("SOURCE", res);
 
             if (!res.empty()) //SOURCE in Image
@@ -920,7 +996,6 @@ int ImageManager::stat_image(Template*     img_tmpl,
                 return 0;
             }
 
-        case Image::DATABLOCK:
             img_tmpl->get("PATH", res);
 
             if (res.empty())//no PATH, created using mkfs
@@ -941,7 +1016,20 @@ int ImageManager::stat_image(Template*     img_tmpl,
             {
                 img_data << "<IMAGE><PATH>"
                          << one_util::xml_escape(res)
-                         << "</PATH></IMAGE>";
+                         << "</PATH>";
+
+                img_tmpl->get("SIZE", res);
+
+                img_data << "<SIZE>" << one_util::xml_escape(res) << "</SIZE>";
+
+                img_tmpl->get("BACKUP_JOB_ID", res);
+
+                if (!res.empty())
+                {
+                    img_data << "<BACKUP_JOB_ID>" << res << "</BACKUP_JOB_ID>";
+                }
+
+                img_data << "</IMAGE>";
             }
             break;
     }
@@ -971,9 +1059,9 @@ int ImageManager::stat_image(Template*     img_tmpl,
 /* -------------------------------------------------------------------------- */
 
 string ImageManager::format_message(
-    const string& img_data,
-    const string& ds_data,
-    const string& extra_data)
+        const string& img_data,
+        const string& ds_data,
+        const string& extra_data)
 {
     ostringstream oss;
 
@@ -1011,6 +1099,8 @@ void ImageManager::set_image_snapshots(int iid, const Snapshots& s)
         case Image::RAMDISK:
         case Image::CONTEXT:
         case Image::CDROM:
+        case Image::BACKUP:
+        case Image::FILESYSTEM:
             return;
     }
 
@@ -1063,6 +1153,8 @@ void ImageManager::set_image_size(int iid, long long size)
         case Image::RAMDISK:
         case Image::CONTEXT:
         case Image::CDROM:
+        case Image::BACKUP:
+        case Image::FILESYSTEM:
             return;
     }
 
@@ -1086,7 +1178,7 @@ int ImageManager::delete_snapshot(int iid, int sid, string& error)
     if ( imd == nullptr )
     {
         error = "Could not get datastore driver";
-        NebulaLog::log("ImM",Log::ERROR, error);
+        NebulaLog::log("ImM", Log::ERROR, error);
 
         return -1;
     }
@@ -1107,12 +1199,14 @@ int ImageManager::delete_snapshot(int iid, int sid, string& error)
 
     if (auto ds = dspool->get_ro(ds_id))
     {
+        ds->decrypt();
+
         ds->to_xml(ds_data);
     }
     else
     {
-       error = "Datastore no longer exists";
-       return -1;
+        error = "Datastore no longer exists";
+        return -1;
     }
 
     /* ---------------------------------------------------------------------- */
@@ -1128,6 +1222,13 @@ int ImageManager::delete_snapshot(int iid, int sid, string& error)
         return -1;
     }
 
+    if ( img->get_type() != Image::OS && img->get_type() != Image::DATABLOCK )
+    {
+        error = "IMAGES of type KERNEL, RAMDISK, BACKUP, FILESYSTEM and "
+                "CONTEXT does not have snapshots.";
+        return -1;
+    }
+
     if (img->get_state() != Image::READY)
     {
         error = "Cannot delete snapshot in state " + Image::state_to_str(img->get_state());
@@ -1136,7 +1237,7 @@ int ImageManager::delete_snapshot(int iid, int sid, string& error)
 
     const Snapshots& snaps = img->get_snapshots();
 
-    if (!snaps.test_delete(sid, error))
+    if (!snaps.test_delete_image(sid, error))
     {
         return -1;
     }
@@ -1170,7 +1271,7 @@ int ImageManager::revert_snapshot(int iid, int sid, string& error)
     if ( imd == nullptr )
     {
         error = "Could not get datastore driver";
-        NebulaLog::log("ImM",Log::ERROR, error);
+        NebulaLog::log("ImM", Log::ERROR, error);
 
         return -1;
     }
@@ -1191,12 +1292,14 @@ int ImageManager::revert_snapshot(int iid, int sid, string& error)
 
     if (auto ds = dspool->get_ro(ds_id))
     {
+        ds->decrypt();
+
         ds->to_xml(ds_data);
     }
     else
     {
-       error = "Datastore no longer exists";
-       return -1;
+        error = "Datastore no longer exists";
+        return -1;
     }
 
     /* ---------------------------------------------------------------------- */
@@ -1213,6 +1316,13 @@ int ImageManager::revert_snapshot(int iid, int sid, string& error)
         return -1;
     }
 
+    if ( img->get_type() != Image::OS && img->get_type() != Image::DATABLOCK )
+    {
+        error = "IMAGES of type KERNEL, RAMDISK, BACKUP, FILESYSTEM and "
+                "CONTEXT does not have snapshots.";
+        return -1;
+    }
+
     if (img->get_state() != Image::READY)
     {
         error = "Cannot revert to snapshot in state " + Image::state_to_str(img->get_state());
@@ -1224,13 +1334,6 @@ int ImageManager::revert_snapshot(int iid, int sid, string& error)
     if (!snaps.exists(sid))
     {
         error = "Snapshot does not exist";
-
-        return -1;
-    }
-
-    if (snaps.get_active_id() == sid)
-    {
-        error = "Snapshot is already the active one";
 
         return -1;
     }
@@ -1264,7 +1367,7 @@ int ImageManager::flatten_snapshot(int iid, int sid, string& error)
     if ( imd == nullptr )
     {
         error = "Could not get datastore driver";
-        NebulaLog::log("ImM",Log::ERROR, error);
+        NebulaLog::log("ImM", Log::ERROR, error);
 
         return -1;
     }
@@ -1285,12 +1388,14 @@ int ImageManager::flatten_snapshot(int iid, int sid, string& error)
 
     if (auto ds = dspool->get_ro(ds_id))
     {
+        ds->decrypt();
+
         ds->to_xml(ds_data);
     }
     else
     {
-       error = "Datastore no longer exists";
-       return -1;
+        error = "Datastore no longer exists";
+        return -1;
     }
 
     /* ---------------------------------------------------------------------- */
@@ -1304,6 +1409,13 @@ int ImageManager::flatten_snapshot(int iid, int sid, string& error)
     if ( img == nullptr )
     {
         error = "Image does not exist";
+        return -1;
+    }
+
+    if ( img->get_type() != Image::OS && img->get_type() != Image::DATABLOCK )
+    {
+        error = "IMAGES of type KERNEL, RAMDISK, BACKUP, FILESYSTEM and "
+                "CONTEXT does not have snapshots.";
         return -1;
     }
 
@@ -1342,3 +1454,150 @@ int ImageManager::flatten_snapshot(int iid, int sid, string& error)
     return 0;
 }
 
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int ImageManager::flatten_increments(int iid, int ds_id, const string& edata, string& error)
+{
+    const auto* imd = get();
+
+    if ( imd == nullptr )
+    {
+        error = "Could not get datastore driver";
+        return -1;
+    }
+
+    string ds_data;
+
+    if (auto ds = dspool->get_ro(ds_id))
+    {
+        ds->decrypt();
+
+        ds->to_xml(ds_data);
+    }
+    else
+    {
+        error = "Datastore no longer exists";
+        return -1;
+    }
+
+    auto img = ipool->get(iid);
+
+    if ( img == nullptr )
+    {
+        error = "Image does not exist";
+        return -1;
+    }
+
+    if ( img->get_type() != Image::BACKUP )
+    {
+        error = "Image is not of type BACKUP";
+        return -1;
+    }
+
+    if (img->get_state() != Image::READY)
+    {
+        error = "Cannot flatten increments in state " + Image::state_to_str(img->get_state());
+        return -1;
+    }
+
+    /* ---------------------------------------------------------------------- */
+    /*  Format message and send action to driver                              */
+    /* ---------------------------------------------------------------------- */
+    string img_tmpl;
+    string drv_msg(format_message(img->to_xml(img_tmpl), ds_data, edata));
+
+    image_msg_t msg(ImageManagerMessages::INCREMENT_FLATTEN, "", iid, drv_msg);
+
+    imd->write(msg);
+
+    img->set_state(Image::LOCKED);
+
+    ipool->update(img.get());
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+int ImageManager::restore_image(int iid, int dst_ds_id, const std::string& txml,
+                                std::string& result)
+{
+    const auto* imd = get();
+    std::string image_data, ds_data;
+
+    int ds_id;
+
+    if ( imd == nullptr )
+    {
+        result = "Could not get datastore driver";
+
+        NebulaLog::log("ImM", Log::ERROR, result);
+        return -1;
+    }
+
+    if (auto img = ipool->get_ro(iid))
+    {
+        img->to_xml(image_data);
+
+        if ( img->get_type() != Image::BACKUP )
+        {
+            result = "Can only restore images of type BACKUP";
+            return -1;
+        }
+
+        ds_id = img->get_ds_id();
+    }
+    else
+    {
+        result = "Image does not exist";
+        return -1;
+    }
+
+    if (auto ds = dspool->get_ro(ds_id))
+    {
+        ds->decrypt();
+
+        ds->to_xml(ds_data);
+    }
+    else
+    {
+        result = "Datastore does not exist";
+        return -1;
+    }
+
+    if (auto ds = dspool->get_ro(dst_ds_id))
+    {
+        if ( ds->get_type() != Datastore:: IMAGE_DS )
+        {
+            result = "Destination can be only an image datastore";
+            return -1;
+        }
+    }
+    else
+    {
+        result = "Destination datastore does not exist";
+        return -1;
+    }
+
+    ostringstream oss;
+
+    oss << "<DESTINATION_DS_ID>" << dst_ds_id << "</DESTINATION_DS_ID>"
+        << txml;
+
+    SyncRequest sr;
+
+    add_request(&sr);
+
+    string drv_msg(format_message(image_data, ds_data, oss.str()));
+
+    image_msg_t msg(ImageManagerMessages::RESTORE, "", sr.id, drv_msg);
+
+    imd->write(msg);
+
+    sr.wait(180);
+
+    result = sr.message;
+
+    return sr.result ? 0 : -1;
+}

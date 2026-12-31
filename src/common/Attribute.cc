@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -25,6 +25,7 @@ using namespace std;
 
 const char * VectorAttribute::magic_sep      = "@^_^@";
 const int    VectorAttribute::magic_sep_size = 5;
+const string Attribute::EMPTY_ATTRIBUTE = "";
 
 string VectorAttribute::marshall(const char * _sep) const
 {
@@ -42,7 +43,7 @@ string VectorAttribute::marshall(const char * _sep) const
 
     if ( attribute_value.size() == 0 )
     {
-        return 0;
+        return {};
     }
 
     auto it = attribute_value.begin();
@@ -79,6 +80,38 @@ void VectorAttribute::to_xml(ostringstream &oss) const
     oss << "</"<< name() << ">";
 }
 
+void VectorAttribute::to_xml(ostringstream &oss,
+                             const std::map<std::string, std::set<std::string>> &hidden) const
+{
+    oss << "<" << name() << ">";
+
+    auto hidden_it = hidden.find(name());
+
+    for (auto it=attribute_value.begin(); it!=attribute_value.end(); it++)
+    {
+        if ( it->first.empty())
+        {
+            continue;
+        }
+
+        oss << "<" << it->first << ">";
+
+        if (hidden_it != hidden.end() &&
+            hidden_it->second.find(it->first) != hidden_it->second.end())
+        {
+            oss << "***";
+        }
+        else
+        {
+            oss << one_util::escape_xml(it->second);
+        }
+
+        oss << "</" << it->first << ">";
+    }
+
+    oss << "</"<< name() << ">";
+}
+
 void VectorAttribute::to_json(std::ostringstream& s) const
 {
     if ( attribute_value.empty() )
@@ -87,14 +120,13 @@ void VectorAttribute::to_json(std::ostringstream& s) const
         return;
     }
 
-    auto it = attribute_value.begin();
     bool is_first = true;
 
     s << "{";
 
-    for (++it; it!=attribute_value.end(); it++)
+    for (const auto& it : attribute_value)
     {
-        if ( it->first.empty() )
+        if ( it.first.empty() )
         {
             continue;
         }
@@ -108,27 +140,11 @@ void VectorAttribute::to_json(std::ostringstream& s) const
             is_first = false;
         }
 
-        s << "\"" << it->first << "\": ";
-        one_util::escape_json(it->second, s);
+        s << "\"" << it.first << "\": ";
+        one_util::escape_json(it.second, s);
     }
 
     s << "}";
-}
-
-void VectorAttribute::to_token(std::ostringstream& s) const
-{
-    for (auto it=attribute_value.begin(); it!=attribute_value.end(); it++)
-    {
-        if (it->first.empty() || it->second.empty())
-        {
-            continue;
-        }
-
-        one_util::escape_token(it->first, s);
-        s << "=";
-        one_util::escape_token(it->second, s);
-        s << std::endl;
-    }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -136,7 +152,7 @@ void VectorAttribute::to_token(std::ostringstream& s) const
 
 void VectorAttribute::unmarshall(const string& sattr, const char * _sep)
 {
-    size_t  bpos=0,epos,mpos;
+    size_t  bpos=0, epos, mpos;
     string  tmp;
     bool    cont = true;
 
@@ -156,7 +172,7 @@ void VectorAttribute::unmarshall(const string& sattr, const char * _sep)
 
     while(cont)
     {
-        epos=sattr.find(my_sep,bpos);
+        epos=sattr.find(my_sep, bpos);
 
         if (epos == string::npos)
         {
@@ -165,7 +181,7 @@ void VectorAttribute::unmarshall(const string& sattr, const char * _sep)
         }
         else
         {
-            tmp  = sattr.substr(bpos,epos-bpos);
+            tmp  = sattr.substr(bpos, epos-bpos);
             bpos = epos + my_sep_size;
         }
 
@@ -178,11 +194,11 @@ void VectorAttribute::unmarshall(const string& sattr, const char * _sep)
 
         if ( mpos + 1 == tmp.size() )
         {
-            attribute_value.insert(make_pair(tmp.substr(0,mpos),""));
+            attribute_value.insert(make_pair(tmp.substr(0, mpos), ""));
         }
         else
         {
-            attribute_value.insert(make_pair(tmp.substr(0,mpos),
+            attribute_value.insert(make_pair(tmp.substr(0, mpos),
                                              tmp.substr(mpos+1)));
         }
     }
@@ -190,41 +206,35 @@ void VectorAttribute::unmarshall(const string& sattr, const char * _sep)
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-void VectorAttribute::replace(const map<string,string>& attr)
+void VectorAttribute::merge(const VectorAttribute* vattr, bool replace)
 {
-    attribute_value = attr;
-}
-/* -------------------------------------------------------------------------- */
-/* -------------------------------------------------------------------------- */
-
-void VectorAttribute::merge(VectorAttribute* vattr, bool replace)
-{
-    const map<string,string>& source_values = vattr->value();
+    const map<string, string, std::less<>>& source_values = vattr->value();
 
     for (auto it=source_values.begin(); it!=source_values.end(); it++)
     {
-        auto jt = attribute_value.find(it->first);
-
-        if (jt != attribute_value.end())
+        if (replace)
         {
-            if (replace)
-            {
-                attribute_value.erase(jt);
-            }
-            else
-            {
-                continue;
-            }
+            attribute_value.insert_or_assign(it->first, it->second);
         }
-
-        attribute_value.insert(make_pair(it->first,it->second));
+        else
+        {
+            attribute_value.insert(make_pair(it->first, it->second));
+        }
     }
 }
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-void VectorAttribute::replace(const string& name, const string& value)
+void VectorAttribute::replace(const string& name, string value)
+{
+    attribute_value.insert_or_assign(name, std::move(value));
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+void VectorAttribute::remove(string_view name)
 {
     auto it = attribute_value.find(name);
 
@@ -232,33 +242,18 @@ void VectorAttribute::replace(const string& name, const string& value)
     {
         attribute_value.erase(it);
     }
-
-    attribute_value.insert(make_pair(name,value));
 }
 
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-void VectorAttribute::remove(const string& name)
-{
-    auto it = attribute_value.find(name);
-
-    if ( it != attribute_value.end() )
-    {
-        attribute_value.erase(it);
-    }
-}
-
-/* -------------------------------------------------------------------------- */
-/* -------------------------------------------------------------------------- */
-
-string VectorAttribute::vector_value(const string& name) const
+string VectorAttribute::vector_value(string_view name)
 {
     auto it = attribute_value.find(name);
 
     if ( it == attribute_value.end() )
     {
-        return "";
+        return EMPTY_ATTRIBUTE;
     }
     else
     {
@@ -269,7 +264,24 @@ string VectorAttribute::vector_value(const string& name) const
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int VectorAttribute::vector_value(const string& name, string& value) const
+const string& VectorAttribute::vector_value(string_view name) const
+{
+    auto it = attribute_value.find(name);
+
+    if ( it == attribute_value.end() )
+    {
+        return EMPTY_ATTRIBUTE;
+    }
+    else
+    {
+        return it->second;
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+
+int VectorAttribute::vector_value(string_view name, string& value) const
 {
     auto it = attribute_value.find(name);
 
@@ -286,7 +298,7 @@ int VectorAttribute::vector_value(const string& name, string& value) const
 /* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 
-int VectorAttribute::vector_value(const string& name, bool& value) const
+int VectorAttribute::vector_value(string_view name, bool& value) const
 {
     value = false;
     auto it = attribute_value.find(name);
@@ -301,14 +313,7 @@ int VectorAttribute::vector_value(const string& name, bool& value) const
         return -1;
     }
 
-    string tmp = it->second;
-
-    one_util::toupper(tmp);
-
-    if (tmp == "YES")
-    {
-        value = true;
-    }
+    value = one_util::icasecmp(it->second, "YES");
 
     return 0;
 }

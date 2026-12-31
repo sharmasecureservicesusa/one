@@ -1,5 +1,5 @@
 # -------------------------------------------------------------------------- #
-# Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                #
+# Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                #
 #                                                                            #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may    #
 # not use this file except in compliance with the License. You may obtain    #
@@ -15,651 +15,800 @@
 #--------------------------------------------------------------------------- #
 
 require 'json'
+require 'tempfile'
+require 'yaml'
 
-require 'oneprovision'
+require 'ods_helper'
+require 'cloud/CloudClient'
 
-# OneProvision Helper
-class OneProvisionHelper < OpenNebulaHelper::OneHelper
+# OneForm provision command helper
+class OneProvisionHelper < ODSHelper
 
-    TAG = OneProvision::Provision::TEMPLATE_TAG
+    UPDATE_ATTRS = [:name, :description]
 
-    ########################################################################
-    # Global Options
-    ########################################################################
-
-    ############################ Output Modes ##############################
-
-    VERBOSE = {
-        :name => 'verbose',
-        :short => '-d',
-        :large => '--verbose',
-        :description => 'Set verbose logging mode'
-    }
-
-    DEBUG = {
-        :name => 'debug',
-        :short => '-D',
-        :large => '--debug',
-        :description => 'Set debug logging mode',
-        :format => String
-    }
-
-    ############################# Run Modes ################################
-
-    BATCH = {
-        :name => 'batch',
-        :short => '-b',
-        :large => '--batch',
-        :description => 'Run in non-interactive mode (no questions)',
-        :format => String
-    }
-
-    FAIL_MODES = {
-        :name => 'fail_modes',
-        :large => '--fail-modes mode1,mode2',
-        :description => 'Fail modes to apply in order',
-        :format => Array,
-        :proc => lambda do |_, options|
-            options = options[:fail_modes].map do |v|
-                v = v.downcase.to_sym
-
-                unless OneProvision::DEFAULT_FAIL_MODES.include?(v)
-                    STDERR.puts "Wrong fail mode `#{v}`"
-                    exit(-1)
-                end
-
-                v
-            end
-
-            [0, options]
-        end
-    }
-
-    FAIL_RETRY = {
-        :name => 'fail_retry',
-        :large => '--fail-retry number',
-        :description => 'Set batch failover mode to number of retries',
-        :format => Integer
-    }
-
-    FAIL_CLEANUP = {
-        :name => 'fail_cleanup',
-        :large => '--fail-cleanup',
-        :description => 'Set batch failover mode to clean up and quit'
-    }
-
-    FAIL_SKIP = {
-        :name => 'fail_skip',
-        :large => '--fail-skip',
-        :description => 'Set batch failover mode to skip failing part'
-    }
-
-    FAIL_QUIT = {
-        :name => 'fail_quit',
-        :large => '--fail-quit',
-        :description => 'Set batch failover mode to quit (default)'
-    }
-
-    FAIL_SLEEP = {
-        :name => 'fail_sleep',
-        :large => '--fail-sleep seconds',
-        :description => 'Time in seconds between each fail mode is executed ' \
-                        'and between each retry',
-        :format => Integer
-    }
-
-    ############################## Create ##################################
-
-    PING_TIMEOUT = {
-        :name => 'ping_timeout',
-        :large => '--ping-timeout seconds',
-        :description => 'Set timeout for ping ' \
-                        "(default: #{OneProvision::PING_TIMEOUT_DEFAULT} secs)",
-        :format => Integer
-    }
-
-    PING_RETRIES = {
-        :name => 'ping_retries',
-        :large => '--ping-retries number',
-        :description => 'Set retries for ping ' \
-                        "(default: #{OneProvision::PING_RETRIES_DEFAULT})",
-        :format => Integer
-    }
-
-    SKIP_PROVISION = {
-        :name => 'skip_provision',
-        :large => '--skip-provision',
-        :description => 'Skip provision and configuration hosts phases'
-    }
-
-    SKIP_CONFIG = {
-        :name => 'skip_config',
-        :large => '--skip-config',
-        :description => 'Skip configuration hosts phase'
-    }
-
-    WAIT_READY = {
-        :name => 'wait_ready',
-        :large => '--wait-ready',
-        :description => 'Wait resources to be ready in OpenNebula'
-    }
-
-    WAIT_TIMEOUT = {
-        :name => 'wait_timeout',
-        :large => '--wait-timeout timeout',
-        :description => 'Timeout to wait objects to be ready',
-        :format      => Integer
-    }
-
-    PROVIDER = {
-        :name => 'provider',
-        :large => '--provider provider',
-        :description => 'Provider to deploy provision',
-        :format => String
-    }
-
-    USER_INPUTS = {
-        :name   => 'user_inputs',
-        :large  => '--user-inputs ui1,ui2,ui3',
-        :format => Array,
-        :description => 'Specify the user inputs values when deploying',
-        :proc => lambda do |_, options|
-            options[:inputs] = []
-
-            # escape values
-            options[:user_inputs].each do |user_input|
-                split = user_input.split('=')
-                options[:inputs] << { 'name' => split[0], 'value' => split[1] }
-            end
-
-            0
-        end
-    }
-
-    ########################################################################
-
-    THREADS = {
-        :name => 'threads',
-        :short => '-t threads',
-        :large => '--threads threads',
-        :description => 'Set threads for create (default: ' \
-                        "#{OneProvision::THREADS_DEFAULT})",
-        :format => Integer
-    }
-
-    FORCE = {
-        :name => 'force',
-        :short => '-F',
-        :large => '--force',
-        :description => 'Force configure to execute',
-        :format => String
-    }
-
-    HARD = {
-        :name => 'hard',
-        :short => '-H',
-        :large => '--hard',
-        :description => 'Reset the host',
-        :format => String
-    }
-
-    CLEANUP = {
-        :name => 'cleanup',
-        :large => '--cleanup',
-        :description => 'Delete all vms and images first, ' \
-                        'then delete the resources.'
-    }
-
-    CLEANUP_TIMEOUT = {
-        :name => 'cleanup_timeout',
-        :large => '--cleanup-timeout timeout',
-        :description => 'Change the default timeout when deleting VMs/Images.'
-    }
-
-    DUMP = {
-        :name => 'dump',
-        :large => '--dump',
-        :description => 'Dump the configuration file result.'
-    }
-
-    ########################################################################
-
-    MODES = CommandParser::OPTIONS - [CommandParser::VERBOSE] +
-            [VERBOSE,
-             DEBUG,
-             BATCH,
-             FAIL_RETRY,
-             FAIL_CLEANUP,
-             FAIL_SKIP,
-             FAIL_QUIT,
-             FAIL_MODES,
-             FAIL_SLEEP]
-
-    CREATE_OPTIONS = [THREADS,
-                      MODES,
-                      PING_TIMEOUT,
-                      PING_RETRIES,
-                      CLEANUP,
-                      CLEANUP_TIMEOUT,
-                      SKIP_PROVISION,
-                      SKIP_CONFIG,
-                      WAIT_READY,
-                      WAIT_TIMEOUT,
-                      PROVIDER,
-                      USER_INPUTS] + [OpenNebulaHelper::FORMAT]
-
-    ONE_OPTIONS = CommandParser::OPTIONS +
-                  CLIHelper::OPTIONS +
-                  OpenNebulaHelper::OPTIONS
-
-    # Resource name
-    def self.rname
-        'DOCUMENT'
-    end
-
-    # Configuration file name
+    # Configuration file
     def self.conf_file
         'oneprovision.yaml'
     end
 
-    # Parse user CLI options
-    #
-    # @param options [Hash] User CLI options
-    def parse_options(options)
-        OneProvision::OneProvisionLogger.get_logger(options)
-        OneProvision::Mode.get_run_mode(options)
-        OneProvision::Options.get_run_options(options)
-        OneProvision::ObjectOptions.get_obj_options(options)
+    def self.client_class
+        OneForm::Client
     end
 
-    # Format pool for CLI list operation
-    def format_pool(_)
+    def self.template_tag
+        :PROVISION_BODY
+    end
+
+    # Build the provision pool table
+    def format_provision_pool
         config_file = self.class.table_conf
 
         CLIHelper::ShowTable.new(config_file, self) do
-            column :ID, 'Identifier for the Provision', :size => 4 do |p|
-                p['ID']
+            column :ID, 'ID', :size => 10 do |d|
+                d[:ID]
             end
 
-            column :NAME, 'Name of the Provision', :left, :size => 25 do |p|
-                p['NAME']
+            column :USER, 'Username', :left, :size => 15 do |d|
+                d[:UNAME]
             end
 
-            column :CLUSTERS, 'Number of Clusters', :size => 8 do |p|
-                p.extend(CLIHelper::HashWithSearch)
-                p = JSON.parse(p.dsearch("TEMPLATE/#{TAG}"))
-
-                p['provision']['infrastructure']['clusters'].size rescue 0
+            column :GROUP, 'Group', :left, :size => 15 do |d|
+                d[:GNAME]
             end
 
-            column :HOSTS, 'Number of Hosts', :size => 5 do |p|
-                p.extend(CLIHelper::HashWithSearch)
-                p = JSON.parse(p.dsearch("TEMPLATE/#{TAG}"))
-
-                p['provision']['infrastructure']['hosts'].size rescue 0
+            column :NAME, 'Name', :left, :expand => true do |d|
+                d[:NAME]
             end
 
-            column :NETWORKS, 'Number of Networks', :size => 8 do |p|
-                p.extend(CLIHelper::HashWithSearch)
-                p = JSON.parse(p.dsearch("TEMPLATE/#{TAG}"))
-
-                p['provision']['infrastructure']['networks'].size rescue 0
+            column :STATE, 'State', :left, :size => 35 do |d|
+                provision_body = d[:TEMPLATE][:PROVISION_BODY]
+                provision_body[:state] ||= 'N/A'
             end
 
-            column :DATASTORES, 'Number of Datastores', :size => 10 do |p|
-                p.extend(CLIHelper::HashWithSearch)
-                p = JSON.parse(p.dsearch("TEMPLATE/#{TAG}"))
+            column :REGTIME,
+                   'Registration time of the Provision',
+                   :size => 15 do |d|
+                begin
+                    provision_body = d[:TEMPLATE][:PROVISION_BODY]
+                    timestamp      = provision_body[:registration_time]
 
-                p['provision']['infrastructure']['datastores'].size rescue 0
+                    OpenNebulaHelper.time_to_str(timestamp)
+                rescue NoMethodError, KeyError, TypeError
+                    'N/A'
+                end
             end
 
-            column :STAT, 'Provision state', :size => 12 do |p|
-                p.extend(CLIHelper::HashWithSearch)
-                p = JSON.parse(p.dsearch("TEMPLATE/#{TAG}"))
-
-                OneProvision::Provision::STATE_STR[p['state']] rescue '-'
-            end
-
-            default :ID, :NAME, :CLUSTERS, :HOSTS, :NETWORKS, :DATASTORES, :STAT
+            default :ID, :USER, :GROUP, :NAME, :STATE, :REGTIME
         end
     end
 
-    # Shows provision information
+    # List provision pool
     #
-    # @param id      [Integer] Provision ID
-    # @param options [Hash]    User CLI options
-    #
-    # @return [Array] [rc, information to show]
-    def show_resource(_, options)
-        # Add body paremter to get resource in hash format
-        options[:body] = true
-        info           = super
+    # @param client  [Service::Client] Petition client
+    # @param options [Hash]            CLI options
+    def list(client, options)
+        params = {}
+        params[:include_sensitive] = true if options[:sensitive]
+        response = client.list_provisions(params)
 
-        return info if info[0] != 0
-
-        if options[:json]
-            info[1]['DOCUMENT']['TEMPLATE'][TAG] = JSON.parse(
-                info[1]['DOCUMENT']['TEMPLATE'][TAG]
-            )
-            info[1] = JSON.pretty_generate(info[1])
-        elsif options[:yaml]
-            yaml = YAML.safe_load(info[1])
-            yaml['DOCUMENT']['TEMPLATE'][TAG] = JSON.parse(
-                yaml['DOCUMENT']['TEMPLATE'][TAG]
-            )
-            info[1] = yaml.to_yaml(:indent => 4)
-        end
-
-        info
-    end
-
-    # Format resource to output it in show command
-    #
-    # @param provision [Hash] Provision information
-    def format_resource(provision, _)
-        str_h1 = '%-80s'
-        id     = provision['ID']
-        body   = provision.body
-
-        CLIHelper.print_header(str_h1 % "PROVISION #{id} INFORMATION")
-        puts format('ID        : %<s>s', :s => id)
-        puts format('NAME      : %<s>s', :s => provision['NAME'])
-        puts format('STATE     : %<s>s',
-                    :s => OneProvision::Provision::STATE_STR[body['state']])
-        puts format('PROVIDER  : %<s>s', :s => body['provider'])
-
-        infrastructure = provision.infrastructure_objects
-        resource       = provision.resource_objects
-
-        if infrastructure
-            show_resources(OneProvision::Provision::FULL_CLUSTER,
-                           infrastructure,
-                           'Infrastructure')
-        end
-
-        return if !resource || resource.empty?
-
-        show_resources(OneProvision::Provision::RESOURCES, resource, 'Resource')
-    end
-
-    #######################################################################
-    # Helper provision functions
-    #######################################################################
-
-    # Creates a new provision
-    #
-    # @param config   [String]         Path to deployment file
-    # @param cleanup  [Boolean]        True to cleanup everything
-    # @param timeout  [Integer]        Timeout in seconds to connect to hosts
-    # @param skip     [Symbol]         Skip provision, configuration or anything
-    # @param provider [String/Integer] Provider to deploy the provision
-    #
-    # @param [Intenger] New provision ID
-    def create(config, cleanup, timeout, skip, provider)
-        xml       = OneProvision::Provision.build_xml
-        provision = OneProvision::Provision.new(xml, @client)
-
-        # If user has sepcified a provider, get it from the pool
-        if provider
-            provider = OneProvision::Provider.by_name(@client, provider)
-
-            return provider if OpenNebula.is_error?(provider)
-
-            return OpenNebula::Error.new('Provider not found') unless provider
-        end
-
-        provision.deploy(config, cleanup, timeout, skip, provider)
-    end
-
-    # Configures provision hosts
-    #
-    # @param id    [Integer] Provision ID
-    # @param force [Boolean] True to configure hosts anyway
-    def configure(id, force)
-        provision = OneProvision::Provision.new_with_id(id, @client)
-
-        rc = provision.info
-
-        return rc if OpenNebula.is_error?(rc)
-
-        provision.configure(force)
-    end
-
-    # Deletes an existing provision
-    #
-    # @param id      [Intenger] Provision ID
-    # @param cleanup [Boolean]  True to delete VMs and images
-    # @param timeout [Intenger] Timeout in seconds to wait in delete
-    def delete(id, cleanup, timeout)
-        provision = OneProvision::Provision.new_with_id(id, @client)
-
-        rc = provision.info
-
-        return rc if OpenNebula.is_error?(rc)
-
-        provision.synchronize(3) do
-            provision.delete(cleanup, timeout)
-        end
-    end
-
-    #######################################################################
-    # Helper host functions
-    #######################################################################
-
-    # Executes an operation in a host
-    #
-    # @param host      [OpenNebula::Host]
-    # @param operation [String]  Operation to perform
-    # @param args      [Array]   Operation arguments
-    def host_operation(host, operation, args)
-        p_id = host['TEMPLATE/PROVISION/ID']
-
-        return OpenNebula::Error.new('No provision ID found') unless p_id
-
-        provision = OneProvision::Provision.new_with_id(p_id, @client)
-
-        rc = provision.info
-
-        return rc if OpenNebula.is_error?(rc)
-
-        id   = host['ID']
-        host = OneProvision::Host.new(provision.provider['NAME'])
-        host.info(id)
-
-        case operation[:operation]
-        when 'delete'
-            provision.update_objects('hosts', :remove, host.one['ID'])
-        when 'configure'
-            host.configure
-        when 'ssh'
-            host.ssh(args)
-        end
-    end
-
-    #######################################################################
-    # Helper resource functions
-    #######################################################################
-
-    # Executes an operation in a resource
-    #
-    # @param args      [Array]   Operation arguments
-    # @param operation [String]  Operation to perform
-    # @param options   [Hash]    User CLI options
-    # @param type      [String]  Object type
-    def resources_operation(args, operation, options, type)
-        parse_options(options)
-
-        OneProvision::Utils.print_cmd("#{type} #{operation[:operation]}",
-                                      options)
-
-        objects = names_to_ids(args[0], type)
-
-        return [-1, objects.message] if OpenNebula.is_error?(objects)
-
-        helper(type).perform_actions(objects,
-                                     options,
-                                     operation[:message]) do |obj|
-            rc = obj.info
-
-            return [-1, rc.message] if OpenNebula.is_error?(rc)
-
-            case type
-            when 'HOSTS'
-                host_operation(obj, operation, args[1])
+        if CloudClient.is_error?(response)
+            [response[:err_code], response[:message]]
+        else
+            if options[:json]
+                [0, JSON.pretty_generate(response)]
+            elsif options[:yaml]
+                [0, response.to_yaml(:indent => 4)]
             else
-                msg = "Deleting #{type} #{obj['ID']}"
+                table = format_provision_pool
 
-                OneProvision::OneProvisionLogger.info(msg)
+                table.show(response, options)
+                table.describe_columns if options[:describe]
 
-                if type != 'FLOWTEMPLATES'
-                    p_id = obj['TEMPLATE/PROVISION/ID']
-                else
-                    p_id = JSON.parse(obj.template)['PROVISION']['ID']
-                end
-
-                unless p_id
-                    return [-1, 'No provision ID found']
-                end
-
-                provision = OneProvision::Provision.new_with_id(p_id, @client)
-
-                rc = provision.info
-
-                return [-1, rc.message] if OpenNebula.is_error?(rc)
-
-                provision.update_objects(type.downcase, :remove, obj['ID'])
+                0
             end
         end
     end
 
-    # List provision obects
+    # List provision pool continuously
     #
-    # @param type    [Symbol]  Object to list
-    # @param options [Hash]    User CLI options
-    # @param top     [Boolean] True to list objects continuously
-    def list_objects(type, options, top = false)
-        unless options[:filter]
-            if OneProvision::Provision::FULL_CLUSTER.include?(type.downcase)
-                path = 'infrastructure'
-            else
-                path = 'resource'
+    # @param client  [Service::Client] Petition client
+    # @param options [Hash]            CLI options
+    def top(client, options)
+        options[:delay] ? delay = options[:delay] : delay = 4
+
+        begin
+            loop do
+                CLIHelper.scr_cls
+                CLIHelper.scr_move(0, 0)
+
+                list(client, options)
+
+                sleep delay
             end
-
-            pool = factory_pool(options)
-            rc   = pool.info
-
-            return rc if OpenNebula.is_error?(rc)
-
-            pool = pool.map do |e|
-                e.info(true)
-                e.to_hash['DOCUMENT']
-            end
-
-            pool = [pool].flatten
-
-            options[:filter]   = []
-            options[:operator] = 'OR'
-
-            # Iterate over pool to get IDs and get the filter option
-            pool.each do |obj|
-                obj.extend(CLIHelper::HashWithSearch)
-                body = JSON.parse(obj.dsearch("TEMPLATE/#{TAG}"))
-
-                next unless body['provision'][path][type.downcase]
-
-                body['provision'][path][type.downcase].each do |e|
-                    options[:filter] << "ID=#{e['id']}"
-                end
-            end
-        end
-
-        # if filter is empty, add fake filter to avoid showing anything
-        options[:filter] << 'ID=nil' if options[:filter].empty?
-
-        helper = helper(type)
-
-        if OpenNebula.is_error?(helper)
-            STDERR.puts helper.message
+        rescue StandardError => e
+            STDERR.puts e.message
             exit(-1)
         end
-
-        helper.list_pool(options, top)
 
         0
     end
 
-    private
-
-    # Get object IDs from name
+    # Show provision detailed information
     #
-    # @param objects [Array]  Objects name
-    # @param type    [String] Object type class
-    def names_to_ids(objects, type)
-        [objects].flatten.map do |obj|
-            rc = OpenNebulaHelper.rname_to_id(obj.to_s, type)
+    # @param client       [OneForm::Client] Petition client
+    # @param provision_id [Integer] Provision ID
+    # @param options      [Hash] CLI options
+    def show(client, provision_id, options)
+        params = {}
+        params[:include_sensitive] = true if options[:sensitive]
+        response = client.get_provision(provision_id, params)
 
-            return OpenNebula::Error.new(rc[1]) unless rc[0] == 0
-
-            rc[1]
-        end
-    end
-
-    # Returns a new provision object
-    #
-    # @param id [Integer] Provision ID
-    def factory(id = nil)
-        if id
-            OneProvision::Provision.new_with_id(id, @client)
+        if CloudClient.is_error?(response)
+            [response[:err_code], response[:message]]
         else
-            OneProvision::Provision.new(OneProvision::Provision.build_xml,
-                                        @client)
-        end
-    end
+            if options[:json]
+                [0, JSON.pretty_generate(response)]
+            elsif options[:yaml]
+                [0, response.to_yaml(:indent => 4)]
+            else
+                str    = '%-20s: %-20s'
+                str_h1 = '%-80s'
 
-    # Returns provision pool
-    def factory_pool(_)
-        OneProvision::ProvisionPool.new(@client)
-    end
+                body     = response[:TEMPLATE][:PROVISION_BODY]
+                reg_time = OpenNebulaHelper.time_to_str(body[:registration_time])
 
-    # Returns helper and filter depending on type
-    #
-    # @param type [String] Helper type
-    #
-    # @returns [OpenNebula::Helper] Helper
-    def helper(type)
-        case type
-        when 'HOSTS'         then helper = OneHostHelper.new
-        when 'DATASTORES'    then helper = OneDatastoreHelper.new
-        when 'NETWORKS'      then helper = OneVNetHelper.new
-        when 'CLUSTERS'      then helper = OneClusterHelper.new
-        when 'IMAGES'        then helper = OneImageHelper.new
-        when 'TEMPLATES'     then helper = OneTemplateHelper.new
-        when 'VNTEMPLATES'   then helper = OneVNTemplateHelper.new
-        when 'FLOWTEMPLATES' then helper = OneFlowTemplateHelper.new
-        end
+                CLIHelper.print_header(
+                    str_h1 % "PROVISION #{response[:ID]} INFORMATION"
+                )
 
-        helper.set_client({})
-        helper
-    end
+                puts Kernel.format str, 'ID',   response[:ID]
+                puts Kernel.format str, 'NAME', response[:NAME]
+                puts Kernel.format str, 'DESCRIPTION', body[:description]
+                puts Kernel.format str, 'USER', response[:UNAME]
+                puts Kernel.format str, 'GROUP', response[:GNAME]
+                puts Kernel.format str, 'STATE', body[:state]
+                puts Kernel.format str, 'PROVIDER ID', body[:provider_id]
+                puts Kernel.format str, 'REGISTRATION TIME', reg_time
 
-    # Shows resources
-    #
-    # @param resources_names [Array]  Resources types
-    # @param resources       [Array]  Resources information
-    # @param type            [String] Resource or Infrastructure resources
-    def show_resources(resources_names, resources, type)
-        puts
-        CLIHelper.print_header("Provision #{type} Resources")
+                puts
 
-        resources_names.sort.each do |r|
-            next if !resources[r] || resources[r].empty?
+                if body[:error]
+                    error = body[:error]
+                    time  = OpenNebulaHelper.time_to_str(error[:timestamp])
 
-            puts
-            CLIHelper.print_header(format('%<s>s', :s => r.upcase))
-            resources[r].each do |i|
-                puts format('%<s>s', :s => "#{i['id']}: #{i['name']}")
+                    puts "#{CLIHelper::ANSI_RED}ERROR#{CLIHelper::ANSI_RESET}: " \
+                         "#{error[:message]} (#{time})"
+                    puts
+                end
+
+                CLIHelper.print_header(str_h1 % 'PERMISSIONS', false)
+
+                ['OWNER', 'GROUP', 'OTHER'].each do |e|
+                    mask = '---'
+                    permissions_hash = response[:PERMISSIONS]
+                    mask[0] = 'u' if permissions_hash["#{e}_U".to_sym] == '1'
+                    mask[1] = 'm' if permissions_hash["#{e}_M".to_sym] == '1'
+                    mask[2] = 'a' if permissions_hash["#{e}_A".to_sym] == '1'
+
+                    puts Kernel.format str, e, mask
+                end
+
+                puts
+
+                CLIHelper.print_header(str_h1 % 'PROVISION VALUES', false)
+
+                user_input_values = body[:user_inputs_values].sort.to_h
+                user_input_values.each do |key, value|
+                    puts Kernel.format(str, key.to_s, value.to_s)
+                end
+
+                puts
+
+                unless body[:tags].nil? || body[:tags].empty?
+                    CLIHelper.print_header(str_h1 % 'TAGS', false)
+
+                    body[:tags].each do |k, v|
+                        puts Kernel.format(str, k.capitalize, v)
+                    end
+
+                    puts
+                end
+
+                CLIHelper.print_header(str_h1 % 'OPENNEBULA RESOURCES', false)
+
+                resources = body[:one_objects]
+
+                # Cluster
+                cluster = resources[:cluster]
+
+                CLIHelper.print_header(str_h1 % 'CLUSTER', false)
+                puts Kernel.format(str, 'ID', cluster[:id] || 'N/A')
+                puts Kernel.format(str, 'NAME', cluster[:name])
+
+                puts
+
+                # Hosts
+                hosts = resources[:hosts]
+
+                CLIHelper.print_header(str_h1 % 'HOSTS', false)
+                CLIHelper::ShowTable.new(nil, self) do
+                    column :ID, '', :left, :size => 4 do |d|
+                        d[:id]
+                    end
+
+                    column :NAME, '', :left, :size => 15, :adjust => true do |d|
+                        d[:name]
+                    end
+
+                    column :UUID, '', :left, :size => 50 do |d|
+                        d[:uuid]
+                    end
+
+                    default :ID, :NAME, :UUID
+                end.show(hosts, {})
+
+                puts
+
+                # Networks
+                networks = resources[:networks]
+
+                CLIHelper.print_header(str_h1 % 'NETWORKS', false)
+                CLIHelper::ShowTable.new(nil, self) do
+                    column :ID, '', :left, :size => 4 do |d|
+                        d[:id] || 'N/A'
+                    end
+
+                    column :TYPE, '', :left, :size => 15, :adjust => true do |d|
+                        d[:template][:vn_mad]
+                    end
+
+                    column :NAME, '', :left, :size => 50 do |d|
+                        d[:name]
+                    end
+
+                    default :ID, :TYPE, :NAME
+                end.show(networks, {})
+
+                puts
+
+                # Datastores
+                datastores = resources[:datastores]
+
+                CLIHelper.print_header('DATASTORES', false)
+                CLIHelper::ShowTable.new(nil, self) do
+                    column :ID, '', :left, :size => 4 do |d|
+                        d[:id] || 'N/A'
+                    end
+
+                    column :TYPE, '', :left, :size => 15, :adjust => true do |d|
+                        d[:template][:type].downcase
+                    end
+
+                    column :NAME, '', :left, :size => 50 do |d|
+                        d[:name]
+                    end
+
+                    default :ID, :TYPE, :NAME
+                end.show(datastores, {})
+
+                puts
+
+                CLIHelper.print_header('PROVISION HISTORIC', false)
+                CLIHelper::ShowTable.new(nil, self) do
+                    column :ACTION, '', :left, :size => 30, :adjust => true do |d|
+                        d[:action]
+                    end
+
+                    column :DESCRIPTION, '', :left, :size => 50, :expand => true do |d|
+                        d[:description]
+                    end
+
+                    column :TIME, '', :left, :size => 15 do |d|
+                        OpenNebulaHelper.time_to_str(d[:time])
+                    end
+
+                    default :TIME, :ACTION, :DESCRIPTION
+                end.show(body[:historic], {})
+
+                remaining = body.reject do |k, _|
+                    [
+                        :name,
+                        :description,
+                        :fireedge,
+                        :state,
+                        :deployment_file,
+                        :user_inputs,
+                        :user_inputs_values,
+                        :provider_id,
+                        :registration_time,
+                        :error,
+                        :tags,
+                        :historic,
+                        :one_objects,
+                        :active_job
+                    ].include?(k)
+                end
+
+                if remaining.any?
+                    puts
+                    CLIHelper.print_header('USER TEMPLATE', false)
+                    puts JSON.pretty_generate(remaining)
+                end
+
+                0
             end
         end
     end
+
+    # Show the Terraform state of a provision
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param provision_id [Integer] Provision ID
+    # @param options [Hash] CLI options, including :decode
+    # @return [Integer, Array] CLI result
+    def tfstate(client, provision_id, options)
+        response = client.get_provision_tfstate(provision_id, options[:decode] || false)
+
+        render_data(response, options)
+    end
+
+    # Show the active jobs of a provision
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param provision_id [Integer] Provision ID
+    # @param options [Hash] CLI options
+    # @return [Integer, Array] CLI result
+    def jobs(client, provision_id, options)
+        unless options[:watch]
+            return render_jobs(client.get_provision_jobs(provision_id), options, provision_id, true)
+        end
+
+        loop do
+            CLIHelper.scr_cls
+            CLIHelper.scr_move(0, 0)
+
+            result = render_jobs(client.get_provision_jobs(provision_id), options, provision_id)
+
+            return result if result.is_a?(Array) && !result[0].zero?
+
+            puts result[1] if result.is_a?(Array)
+
+            sleep 4
+        end
+    rescue StandardError => e
+        STDERR.puts e.message
+        exit(-1)
+    end
+
+    def render_jobs(response, options, provision_id, detailed = false)
+        if CloudClient.is_error?(response)
+            [response[:err_code], response[:message]]
+        elsif options[:json]
+            [0, JSON.pretty_generate(response)]
+        elsif options[:yaml]
+            [0, response.to_yaml(:indent => 4)]
+        elsif detailed
+            active_job = response.first
+            return 0 unless active_job
+
+            str    = '%-20s: %-20s'
+            str_h1 = '%-80s'
+
+            CLIHelper.print_header(
+                str_h1 % "ACTIVE PROVISION #{provision_id} JOB INFORMATION"
+            )
+
+            puts Kernel.format(str, 'ID', active_job[:id] || 'N/A')
+            puts Kernel.format(str, 'ATTEMPT', active_job[:attempt] || 'N/A')
+            puts Kernel.format(str, 'STEP', active_job[:step] || 'N/A')
+            puts Kernel.format(str, 'STATUS', active_job[:status] || 'N/A')
+            puts Kernel.format(str, 'EXTERNAL USER', active_job[:external_user] || 'N/A')
+
+            created_at = active_job[:created_at]
+            created_at = OpenNebulaHelper.time_to_str(created_at) if created_at
+            puts Kernel.format(str, 'CREATED AT', created_at || 'N/A')
+
+            cancellation = active_job[:cancellation]
+            if cancellation
+                puts
+                CLIHelper.print_header(str_h1 % 'CANCELLATION', false)
+
+                puts Kernel.format(
+                    str, 'REQUESTED BY', cancellation[:requested_by] || 'N/A'
+                )
+
+                requested_at = cancellation[:requested_at]
+                requested_at = OpenNebulaHelper.time_to_str(requested_at) if requested_at
+                puts Kernel.format(str, 'REQUESTED AT', requested_at || 'N/A')
+                puts Kernel.format(str, 'STATUS', cancellation[:status] || 'N/A')
+
+                cancelled_at = cancellation[:cancelled_at]
+                cancelled_at = OpenNebulaHelper.time_to_str(cancelled_at) if cancelled_at
+                puts Kernel.format(str, 'CANCELLED AT', cancelled_at || 'N/A')
+            end
+
+            if active_job[:args] && !active_job[:args].empty?
+                puts
+                CLIHelper.print_header(str_h1 % 'ARGUMENTS', false)
+                puts JSON.pretty_generate(active_job[:args])
+            end
+
+            command = active_job[:command]
+            if command
+                puts
+                CLIHelper.print_header(str_h1 % 'COMMAND', false)
+
+                puts Kernel.format(str, 'ID', command[:id] || 'N/A')
+                puts Kernel.format(str, 'STATUS', command[:status] || 'N/A')
+                puts Kernel.format(str, 'OPERATION', command[:operation] || 'N/A')
+
+                argv = Array(command[:argv]).join(' ')
+                puts Kernel.format(str, 'COMMAND', argv.empty? ? 'N/A' : argv)
+                puts Kernel.format(str, 'EXIT CODE', command[:exit_code] || 'N/A')
+            end
+
+            0
+        else
+            CLIHelper::ShowTable.new(nil, self) do
+                column :JOB, 'Lifecycle step', :left, :size => 20, :expand => true do |job|
+                    job[:step].to_s
+                end
+
+                column :STATUS, 'Job status', :left, :size => 12 do |job|
+                    job[:status].to_s.upcase
+                end
+
+                column :COMMAND, 'Command operation', :left, :size => 20 do |job|
+                    job.dig(:command, :operation) if job[:command]
+                end
+
+                column :REQUESTED_BY, 'External user', :left, :size => 15 do |job|
+                    job[:external_user]
+                end
+
+                default :JOB, :STATUS, :COMMAND, :REQUESTED_BY
+            end.show(response, {})
+
+            0
+        end
+    end
+
+    # Cancel the active operation of a provision
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param ids [Array<Integer>] Provision IDs
+    # @return [Integer, Array] CLI result
+    def cancel(client, ids)
+        ids.each do |id|
+            response = client.cancel_provision(id)
+            return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+        end
+
+        0
+    end
+
+    # Create a provision from a driver
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param driver_name [String] Driver name
+    # @param file_path [String, nil] Optional JSON input path
+    # @param options [Hash] Creation options, including :provider_id and :deployment_type
+    # @return [Integer, Array] CLI result
+    def create(client, driver_name, file_path, options = {})
+        provider_id     = options[:provider_id]
+        deployment_type = options[:deployment]
+        doc = client.get_driver(driver_name)
+        return [doc[:err_code], doc[:message]] if CloudClient.is_error?(doc)
+
+        deployments = doc[:deployment_confs]
+        deployment = if deployment_type
+                         deployments.find {|conf| conf[:inventory] == deployment_type }
+                     elsif deployments.size == 1
+                         deployments.first
+                     else
+                         ask_deployment(deployments)
+                     end
+
+        unless deployment
+            return [-1, "Deployment type '#{deployment_type}' not found"] if deployment_type
+
+            return [-1, 'No deployment types available']
+        end
+
+        body = self.class.read_json_input(file_path) || {}
+
+        unless body[:user_inputs_values]
+            dinputs = client.get_driver_inputs(driver_name, deployment[:inventory])
+            return [dinputs[:err_code], dinputs[:message]] if CloudClient.is_error?(dinputs)
+
+            body[:user_inputs_values] = get_user_values(dinputs)
+        end
+
+        response = client.create_provision(driver_name, deployment[:inventory], provider_id, body)
+        return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+
+        provision_id = response[:ID]
+        puts "ID: #{provision_id}"
+
+        if options[:wait] && provision_id
+            puts '---'
+            logs(client, provision_id, :follow => true, :all => true)
+        end
+
+        0
+    end
+
+    # Update a provision from a file or editor
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param provision_id [Integer] Provision ID
+    # @param file_path [String, nil] Optional JSON input path
+    # @return [Integer, Array] CLI result
+    def update(client, provision_id, file_path)
+        if file_path
+            path = file_path
+        else
+            response = client.get_provision(provision_id)
+            return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+
+            body = response[:TEMPLATE][:PROVISION_BODY].select do |key, _|
+                UPDATE_ATTRS.include?(key.to_sym)
+            end
+
+            tmp  = Tempfile.new("provider_#{provision_id}_tmp")
+            path = tmp.path
+
+            tmp.write(JSON.pretty_generate(body))
+            tmp.flush
+
+            if ENV['EDITOR']
+                editor_path = ENV['EDITOR']
+            else
+                editor_path = OpenNebulaHelper::EDITOR_PATH
+            end
+
+            system("#{editor_path} #{path}")
+
+            unless $CHILD_STATUS.exitstatus.zero?
+                STDERR.puts 'Editor not defined'
+                exit(-1)
+            end
+
+            tmp.close
+        end
+
+        body     = self.class.read_json_input(path)
+        response = client.update_provision(provision_id, body)
+
+        if CloudClient.is_error?(response)
+            [response[:err_code], response[:message]]
+        else
+            0
+        end
+    end
+
+    # Rename a provision
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param provision_id [Integer] Provision ID
+    # @param name [String] New name
+    # @return [Integer, Array] CLI result
+    def rename(client, provision_id, name)
+        response = client.update_provision(provision_id, { 'name' => name })
+        return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+
+        0
+    end
+
+    # Change the group of provisions
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param ids [Array<Integer>] Provision IDs
+    # @param group_id [Integer] New group ID
+    # @return [Integer, Array] CLI result
+    def chgrp(client, ids, group_id)
+        ids.each do |id|
+            response = client.chgrp_provision(id, group_id)
+            return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+        end
+
+        0
+    end
+
+    # Change the owner and optional group of provisions
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param ids [Array<Integer>] Provision IDs
+    # @param user_id [Integer] New owner ID
+    # @param group_id [Integer, nil] Optional group ID
+    # @return [Integer, Array] CLI result
+    def chown(client, ids, user_id, group_id = nil)
+        ids.each do |id|
+            response = client.chown_provision(id, user_id, group_id)
+            return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+        end
+
+        0
+    end
+
+    # Change provision permissions
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param ids [Array<Integer>] Provision IDs
+    # @param octet [Integer] Permission octet
+    # @return [Integer, Array] CLI result
+    def chmod(client, ids, octet)
+        ids.each do |id|
+            response = client.chmod_provision(id, octet)
+            return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+        end
+
+        0
+    end
+
+    # Recover failed provisions
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param ids [Array<Integer>] Provision IDs
+    # @param force [Boolean] Force recovery
+    # @return [Integer, Array] CLI result
+    def recover(client, ids, force = false)
+        ids.each do |id|
+            response = client.recover_provision(id, force)
+            return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+        end
+
+        0
+    end
+
+    # Add hosts to a provision
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param provision_id [Integer] Provision ID
+    # @param amount [Integer, nil] Number of hosts
+    # @param hosts [Array<String>, nil] On-prem host addresses
+    # @return [Integer, Array] CLI result
+    def add_host(client, provision_id, amount = nil, hosts = nil)
+        response = client.add_provision_hosts(
+            provision_id, :amount => hosts ? nil : (amount || 1), :hosts => hosts
+        )
+        return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+
+        0
+    end
+
+    # Remove hosts from a provision
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param provision_id [Integer] Provision ID
+    # @param host_ids [Array<Integer>] OpenNebula host IDs
+    # @return [Integer, Array] CLI result
+    def del_hosts(client, provision_id, host_ids)
+        response = client.delete_provision_hosts(provision_id, host_ids)
+        return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+
+        0
+    end
+
+    # Add public IPs to a provision
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param provision_id [Integer] Provision ID
+    # @param amount [Integer] Number of IPs
+    # @return [Integer, Array] CLI result
+    def add_ip(client, provision_id, amount = 1)
+        response = client.add_ip_provision(provision_id, amount)
+        return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+
+        0
+    end
+
+    # Remove a public IP address range from a provision
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param provision_id [Integer] Provision ID
+    # @param ar_id [Integer] Address range ID
+    # @return [Integer, Array] CLI result
+    def del_ip(client, provision_id, ar_id)
+        response = client.remove_ip_provision(provision_id, ar_id)
+        return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+
+        0
+    end
+
+    # Delete provisions
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param ids [Array<Integer>] Provision IDs
+    # @param force [Boolean] Force deletion
+    # @param from_db [Boolean] Delete only provision documents
+    # @return [Integer, Array] CLI result
+    def delete(client, ids, force = false, from_db = false)
+        ids.each do |id|
+            response = client.delete_provision(id, force, from_db)
+            return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+        end
+
+        0
+    end
+
+    # Show or follow provision logs
+    #
+    # @param client [OneForm::Client] Petition client
+    # @param provision_id [Integer] Provision ID
+    # @param options [Hash] Log options
+    # @return [Integer, Array] CLI result
+    def logs(client, provision_id, options = {})
+        all_logs = options[:all] || false
+        follow   = options[:follow] || false
+
+        response = client.get_provision_logs(provision_id, all_logs, :follow => follow)
+        return [response[:err_code], response[:message]] if CloudClient.is_error?(response)
+
+        Array(response&.dig(:lines)).each do |entry|
+            level = entry[:level] || entry['level'] || 'info'
+            text  = entry[:text]  || entry['text']  || ''
+
+            if $stdout.tty? && level == 'error'
+                puts "#{CLIHelper::ANSI_RED}#{text}#{CLIHelper::ANSI_RESET}"
+            elsif $stdout.tty? && level == 'warn'
+                puts "#{CLIHelper::ANSI_YELLOW}#{text}#{CLIHelper::ANSI_RESET}"
+            else
+                puts text
+            end
+        end
+
+        0
+    end
+
+    def render_data(response, options)
+        if CloudClient.is_error?(response)
+            [response[:err_code], response[:message]]
+        elsif options[:yaml]
+            [0, response.to_yaml(:indent => 4)]
+        else
+            [0, JSON.pretty_generate(response)]
+        end
+    end
+
+    def get_user_values(user_inputs)
+        super || {}
+    end
+
+    def ask_deployment(deployment_confs)
+        return if deployment_confs.nil? || deployment_confs.empty?
+
+        puts 'Please select a deployment configuration for this provision:'
+
+        deployment_confs.each_with_index do |conf, index|
+            name = conf[:name]
+            puts "    #{index}: #{name}"
+        end
+        puts
+
+        selected = nil
+
+        loop do
+            print '    Please type the selection number: '
+            input = STDIN.readline.strip
+
+            if input =~ /\A\d+\z/
+                index = input.to_i
+
+                if index >= 0 && index < deployment_confs.size
+                    selected = deployment_confs[index]
+                    break
+                end
+            end
+
+            puts '    Invalid selection, please try again.'
+        end
+
+        puts
+        selected
+    end
+
+    private :format_provision_pool, :render_jobs, :render_data,
+            :get_user_values, :ask_deployment, :ask_user_inputs
 
 end

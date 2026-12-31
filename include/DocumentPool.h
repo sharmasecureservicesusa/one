@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------- */
-/* Copyright 2002-2021, OpenNebula Project, OpenNebula Systems                */
+/* Copyright 2002-2026, OpenNebula Project, OpenNebula Systems                */
 /*                                                                            */
 /* Licensed under the Apache License, Version 2.0 (the "License"); you may    */
 /* not use this file except in compliance with the License. You may obtain    */
@@ -28,12 +28,11 @@ class DocumentPool : public PoolSQL
 {
 public:
 
-    DocumentPool(SqlDB * db, std::vector<const SingleAttribute *>& ea) :
-        PoolSQL(db, one_db::doc_table) {
+    DocumentPool(SqlDB * db, const std::vector<const SingleAttribute *>& ea) :
+        PoolSQL(db, one_db::doc_table)
+    {
         DocumentTemplate::parse_encrypted(ea);
     };
-
-    ~DocumentPool(){};
 
     /**
      *  Allocates a new object, writing it in the pool database. No memory is
@@ -60,10 +59,10 @@ public:
                  int *                    oid,
                  std::string&             error_str)
     {
-        *oid = PoolSQL::allocate(
-            new Document(-1, uid, gid, uname, gname, umask, type,
-                         std::move(template_contents)),
-            error_str);
+        Document doc {-1, uid, gid, uname, gname, umask, type,
+                      std::move(template_contents)};
+
+        *oid = PoolSQL::allocate(doc, error_str);
 
         return *oid;
     }
@@ -103,7 +102,7 @@ public:
      *  @return 0 on success
      */
     int dump(std::string& oss, const std::string& where, int sid, int eid,
-        bool desc)
+             bool desc) override
     {
         return PoolSQL::dump(oss, "DOCUMENT_POOL", "body", one_db::doc_table,
                              where, sid, eid, desc);
@@ -123,9 +122,9 @@ private:
      *  Factory method to produce Image objects
      *    @return a pointer to the new Image
      */
-    PoolObjectSQL * create()
+    PoolObjectSQL * create() override
     {
-        return new Document(-1,-1,-1,"","",0,0,0);
+        return new Document(-1, -1, -1, "", "", 0, 0, 0);
     };
 };
 
